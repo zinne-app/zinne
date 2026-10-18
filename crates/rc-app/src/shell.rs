@@ -110,7 +110,13 @@ impl Shell {
     }
 
     fn command_palette(&mut self, _: &CommandPalette, window: &mut Window, cx: &mut Context<Self>) {
-        let palette = Palette::open(self.model.clone(), self.focus.clone(), window, cx);
+        let palette = Palette::open(
+            self.model.clone(),
+            self.sidebar.clone(),
+            self.focus.clone(),
+            window,
+            cx,
+        );
         self.palette = Some(palette.downgrade());
     }
 
