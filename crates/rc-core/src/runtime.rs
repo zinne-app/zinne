@@ -81,8 +81,14 @@ impl RuntimeVars {
                 env: self.env.clone(),
             },
         });
-        let text = match existing.and_then(|t| t.parse::<DocumentMut>().ok()) {
-            Some(mut doc) => {
+        let text = match existing {
+            Some(t) => {
+                let mut doc = t.parse::<DocumentMut>().map_err(|e| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("{STATE_FILE} is malformed, not overwriting: {e}"),
+                    )
+                })?;
                 reconcile(&mut doc, &fresh, &StateSchema);
                 doc.to_string()
             }

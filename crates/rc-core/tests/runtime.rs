@@ -117,3 +117,16 @@ fn malformed_state_reports_line() {
     let err = RuntimeVars::load(dir.path()).unwrap_err();
     assert_eq!(err.line, Some(2));
 }
+
+#[test]
+fn save_refuses_to_overwrite_malformed_state() {
+    let dir = TempDir::new().unwrap();
+    fs::create_dir_all(dir.path().join(".local")).unwrap();
+    let bad = "[ui]\ndock = \"right\"\n[runtime\n";
+    fs::write(state_path(&dir), bad).unwrap();
+    let mut vars = RuntimeVars::default();
+    vars.set_env("local", "token", "A".into());
+    let err = vars.save(dir.path()).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+    assert_eq!(fs::read_to_string(state_path(&dir)).unwrap(), bad);
+}
