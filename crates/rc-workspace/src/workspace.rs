@@ -136,6 +136,15 @@ impl Tab {
             self.draft.name.clone()
         }
     }
+
+    /// Where the request resolves inherited settings from: its file, or for
+    /// an unsaved draft `untitled.toml` at the collection root, so it
+    /// inherits the collection's settings.
+    pub fn effective_location(&self) -> RelPath {
+        self.location
+            .clone()
+            .unwrap_or_else(|| RelPath::root().join("untitled.toml"))
+    }
 }
 
 /// A collection read from disk with its runtime values and HTTP engine, so

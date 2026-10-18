@@ -6,7 +6,6 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use rc_core::collection::RelPath;
 use rc_core::runtime::RuntimeVars;
 use rc_runner::{RunInput, RunResult, apply_captures, run};
 use tokio::runtime::{Handle, Runtime};
@@ -73,11 +72,7 @@ impl Workspace {
     pub fn start_run(&mut self, tab: TabId, rt: &Handle) -> Option<RunTicket> {
         let t = self.tab(tab)?;
         let request = t.draft.clone();
-        // Unsaved drafts sit at the collection root so they inherit its settings.
-        let location = t
-            .location
-            .clone()
-            .unwrap_or_else(|| RelPath::root().join("untitled.toml"));
+        let location = t.effective_location();
         let open = self.collection(t.collection)?;
         let collection = Arc::clone(&open.collection);
         let runtime = open.runtime.clone();

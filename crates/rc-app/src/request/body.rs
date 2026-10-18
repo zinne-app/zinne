@@ -1,11 +1,14 @@
 //! The Body sub-tab: a type select and the editor for that type.
 
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState};
+use gpui_kit::component::notification::Notification;
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
-use gpui_kit::component::{ActiveTheme as _, IndexPath, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, IndexPath, Sizable as _, WindowExt as _, h_flex, v_flex,
+};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _,
     IntoElement, ParentElement as _, PathPromptOptions, Render, StatefulInteractiveElement as _,
@@ -13,7 +16,9 @@ use gpui_kit::{
 };
 use rc_core::model::{Body, KeyValue, Part, PartValue};
 
-use super::kv_table::{KvTable, all_empty, delete_button, enabled_box};
+use super::kv_table::{
+    BlankRowTable, KvTable, all_empty, delete_button, enabled_box, on_row_input,
+};
 
 /// The body types, as the select names them.
 pub const BODY_KINDS: [&str; 7] = [
@@ -52,8 +57,26 @@ fn empty_body(kind: &str) -> Body {
     }
 }
 
-/// Ask for one file, off the UI thread, and hand its path to `f`.
+/// `picked` relative to the collection `root`, with `/` separators, when it
+/// is inside it; `None` when it is outside. Requests resolve file paths
+/// against the root, so a relative path works in every checkout.
+pub fn collection_relative(root: &Path, picked: &Path) -> Option<PathBuf> {
+    let rel = picked.strip_prefix(root).ok()?;
+    let parts = rel
+        .components()
+        .map(|c| match c {
+            Component::Normal(part) => Some(part.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()?;
+    (!parts.is_empty()).then(|| PathBuf::from(parts.join("/")))
+}
+
+/// Ask for one file, off the UI thread, and hand `f` the path to store:
+/// relative to the collection `root` when inside it. A file outside it keeps
+/// its absolute path, with a warning that teammates won't have it.
 fn pick_file<T: 'static>(
+    root: Option<PathBuf>,
     window: &mut Window,
     cx: &mut Context<T>,
     f: impl FnOnce(&mut T, PathBuf, &mut Window, &mut Context<T>) + 'static,
@@ -68,10 +91,26 @@ fn pick_file<T: 'static>(
         let Ok(Ok(Some(paths))) = paths.await else {
             return;
         };
-        if let Some(path) = paths.into_iter().next() {
-            this.update_in(cx, |this, window, cx| f(this, path, window, cx))
-                .ok();
-        }
+        let Some(path) = paths.into_iter().next() else {
+            return;
+        };
+        this.update_in(cx, |this, window, cx| {
+            let stored = match root.and_then(|root| collection_relative(&root, &path)) {
+                Some(rel) => rel,
+                None => {
+                    let name = path
+                        .file_name()
+                        .unwrap_or(path.as_os_str())
+                        .to_string_lossy();
+                    let message =
+                        format!("{name} is outside the collection; teammates won't have it");
+                    window.push_notification(Notification::warning(message), cx);
+                    path
+                }
+            };
+            f(this, stored, window, cx)
+        })
+        .ok();
     })
     .detach();
 }
@@ -85,6 +124,8 @@ pub struct BodyEditor {
     file: Entity<InputState>,
     /// What the editor holds: the last body emitted or set.
     body: Body,
+    /// The collection root picked files are stored relative to.
+    root: Option<PathBuf>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -137,6 +178,7 @@ impl BodyEditor {
             parts,
             file,
             body: Body::None,
+            root: None,
             _subscriptions: subscriptions,
         }
     }
@@ -158,6 +200,12 @@ impl BodyEditor {
 
     pub fn form(&self) -> &Entity<KvTable> {
         &self.form
+    }
+
+    /// The root of the shown tab's collection.
+    pub fn set_root(&mut self, root: Option<PathBuf>, cx: &mut Context<Self>) {
+        self.parts.update(cx, |t, _| t.root = root.clone());
+        self.root = root;
     }
 
     /// Show `body`. Emits nothing.
@@ -209,7 +257,7 @@ impl BodyEditor {
     }
 
     fn pick_body_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        pick_file(window, cx, |this, path, window, cx| {
+        pick_file(self.root.clone(), window, cx, |this, path, window, cx| {
             let text = path.to_string_lossy().into_owned();
             this.file.update(cx, |s, cx| s.set_value(text, window, cx));
             this.emit(Body::File(path), cx);
@@ -232,14 +280,11 @@ impl BodyEditor {
             Body::File(_) => h_flex()
                 .gap_2()
                 .child(div().flex_1().child(Input::new(&self.file).small()))
-                .child(
-                    Button::new("body-file-pick")
-                        .label("Choose…")
-                        .small()
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.pick_body_file(window, cx)),
-                        ),
-                )
+                .child(div().id("body-file-pick").test_support().child(
+                    Button::new("button").label("Choose…").small().on_click(
+                        cx.listener(|this, _, window, cx| this.pick_body_file(window, cx)),
+                    ),
+                ))
                 .into_any_element(),
         }
     }
@@ -267,6 +312,7 @@ impl Render for BodyEditor {
 pub struct PartsTable {
     rows: Vec<PartRow>,
     parts: Vec<Part>,
+    root: Option<PathBuf>,
 }
 
 struct PartRow {
@@ -284,6 +330,7 @@ impl PartsTable {
         let mut table = PartsTable {
             rows: Vec::new(),
             parts: Vec::new(),
+            root: None,
         };
         table.push_row(None, window, cx);
         table
@@ -314,24 +361,9 @@ impl PartsTable {
             name.update(cx, |s, cx| s.set_value(part.name.clone(), window, cx));
             value.update(cx, |s, cx| s.set_value(text, window, cx));
         }
-        let on_change = |this: &mut Self,
-                         input: &Entity<InputState>,
-                         event: &InputEvent,
-                         window: &mut Window,
-                         cx: &mut Context<Self>| {
-            if let InputEvent::Change = event {
-                let last = this.rows.last().expect("there is always a blank row");
-                if (last.name == *input || last.value == *input)
-                    && !all_empty(&[&last.name, &last.value], cx)
-                {
-                    this.push_row(None, window, cx);
-                }
-                this.changed(cx);
-            }
-        };
         let subscriptions = [
-            cx.subscribe_in(&name, window, on_change),
-            cx.subscribe_in(&value, window, on_change),
+            cx.subscribe_in(&name, window, on_row_input::<Self>),
+            cx.subscribe_in(&value, window, on_row_input::<Self>),
         ];
         self.rows.push(PartRow {
             enabled: part.is_none_or(|p| p.enabled),
@@ -354,17 +386,33 @@ impl PartsTable {
     }
 
     fn pick(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        pick_file(window, cx, move |this, path, window, cx| {
-            let Some(row) = this.rows.get(ix) else {
-                return;
-            };
-            let text = path.to_string_lossy().into_owned();
-            row.value.update(cx, |s, cx| s.set_value(text, window, cx));
-            if ix + 1 == this.rows.len() {
-                this.push_row(None, window, cx);
-            }
-            this.changed(cx);
-        });
+        pick_file(
+            self.root.clone(),
+            window,
+            cx,
+            move |this, path, window, cx| {
+                let Some(row) = this.rows.get(ix) else {
+                    return;
+                };
+                let text = path.to_string_lossy().into_owned();
+                row.value.update(cx, |s, cx| s.set_value(text, window, cx));
+                if ix + 1 == this.rows.len() {
+                    this.push_row(None, window, cx);
+                }
+                this.changed(cx);
+            },
+        );
+    }
+}
+
+impl BlankRowTable for PartsTable {
+    fn last_inputs(&self) -> [&Entity<InputState>; 2] {
+        let last = self.rows.last().expect("there is always a blank row");
+        [&last.name, &last.value]
+    }
+
+    fn push_blank_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.push_row(None, window, cx);
     }
 
     fn changed(&mut self, cx: &mut Context<Self>) {

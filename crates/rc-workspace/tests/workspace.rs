@@ -107,6 +107,8 @@ fn draft_save_needs_location_then_save_as() {
     let t = ws.new_draft(c);
     assert_eq!(ws.tab(t).unwrap().title(), "Untitled");
     assert!(ws.tab(t).unwrap().location.is_none());
+    // An unsaved draft resolves inherited settings at the collection root.
+    assert_eq!(ws.tab(t).unwrap().effective_location(), p("untitled.toml"));
     assert!(ws.tab(t).unwrap().is_dirty());
     assert!(matches!(ws.save_tab(t), Err(WorkspaceError::NeedsLocation)));
 
@@ -119,6 +121,7 @@ fn draft_save_needs_location_then_save_as() {
     ws.save_tab_as(t, p("users/ping.toml")).unwrap();
     let tab = ws.tab(t).unwrap();
     assert_eq!(tab.location, Some(p("users/ping.toml")));
+    assert_eq!(tab.effective_location(), p("users/ping.toml"));
     assert!(!tab.is_dirty());
     assert!(read(dir.path(), "users/ping.toml").contains("https://example.com/ping"));
 

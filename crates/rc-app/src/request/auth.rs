@@ -79,6 +79,8 @@ impl AuthEditor {
         let input = |placeholder: &'static str, window: &mut Window, cx: &mut Context<Self>| {
             cx.new(|cx| InputState::new(window, cx).placeholder(placeholder))
         };
+        // The token and the API key value stay plain: they normally hold a
+        // `{{var}}` reference, and the secret itself is masked where it lives.
         let token = input("Token", window, cx);
         let username = input("Username", window, cx);
         let password = cx.new(|cx| {
@@ -146,6 +148,11 @@ impl AuthEditor {
             .into_iter()
             .map(|(label, input)| (label, input.read(cx).value().to_string()))
             .collect()
+    }
+
+    /// Whether the password shows as dots.
+    pub fn password_masked(&self, cx: &App) -> bool {
+        self.password.read(cx).presentation().is_masked()
     }
 
     fn fields(&self) -> Vec<(&'static str, &Entity<InputState>)> {
@@ -249,11 +256,25 @@ impl Render for AuthEditor {
         let fields: Vec<_> = self
             .fields()
             .into_iter()
-            .map(|(label, input)| {
+            .enumerate()
+            .map(|(ix, (label, input))| {
+                // The password is masked, with a button to reveal it.
+                let password = *input == self.password;
                 h_flex()
                     .gap_2()
                     .child(div().w(px(100.)).flex_none().child(label))
-                    .child(div().flex_1().child(Input::new(input).small()))
+                    .child(
+                        div()
+                            .id(("auth-field", ix))
+                            .aria_label(label)
+                            .test_support()
+                            .flex_1()
+                            .child(
+                                Input::new(input)
+                                    .small()
+                                    .when(password, |i| i.mask_toggle()),
+                            ),
+                    )
             })
             .collect();
         let api_key = matches!(self.auth, Auth::ApiKey { .. });

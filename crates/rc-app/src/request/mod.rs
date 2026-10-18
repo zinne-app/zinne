@@ -21,7 +21,6 @@ use gpui_kit::{
     MouseButton, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
     Styled as _, Subscription, TestSupportExt as _, Window, div, prelude::FluentBuilder as _, px,
 };
-use rc_core::collection::RelPath;
 use rc_core::inherit::{InheritedHeader, inherited_auth, inherited_headers};
 use rc_core::model::{KeyValue, Request};
 use rc_workspace::workspace::{CloseOutcome, Tab, TabId, Workspace};
@@ -454,20 +453,17 @@ impl RequestEditor {
         .map(|_| (d.asserts.clone(), d.captures.clone()));
         // Inherited values change only with the collection or the tab.
         let at = (tab.id, ws.collections_revision());
-        let inherited = (self.inherited_at != Some(at))
-            .then(|| ws.collection(tab.collection))
-            .flatten()
-            .map(|c| {
-                // Unsaved drafts sit at the collection root, as when sent.
-                let location = tab
-                    .location
-                    .clone()
-                    .unwrap_or_else(|| RelPath::root().join("untitled.toml"));
+        // `Some(None)` when the tab's collection is gone.
+        let inherited = (self.inherited_at != Some(at)).then(|| {
+            ws.collection(tab.collection).map(|c| {
+                let location = tab.effective_location();
                 (
                     inherited_headers(&c.collection, &location),
                     inherited_auth(&c.collection, &location),
+                    c.collection.root.clone(),
                 )
-            });
+            })
+        });
         self.shown = Some(tab.id);
 
         if let Some(v) = params {
@@ -491,11 +487,15 @@ impl RequestEditor {
         if let Some((a, c)) = asserts {
             self.asserts.update(cx, |e, cx| e.set(&a, &c, window, cx));
         }
-        if let Some((headers, auth)) = inherited {
+        if let Some(found) = inherited {
+            let (headers, auth, root) = match found {
+                Some((headers, auth, root)) => (headers, Some(auth), Some(root)),
+                None => (Vec::new(), None, None),
+            };
             self.inherited_at = Some(at);
             self.inherited = headers;
-            self.auth
-                .update(cx, |e, cx| e.set_inherited(Some(auth), cx));
+            self.auth.update(cx, |e, cx| e.set_inherited(auth, cx));
+            self.body.update(cx, |e, cx| e.set_root(root, cx));
         }
         cx.notify();
     }

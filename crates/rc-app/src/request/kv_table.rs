@@ -37,6 +37,33 @@ pub(crate) fn all_empty(inputs: &[&Entity<InputState>], cx: &App) -> bool {
     inputs.iter().all(|i| i.read(cx).value().is_empty())
 }
 
+/// A table of input rows that always ends with one blank row.
+pub(crate) trait BlankRowTable: Sized + 'static {
+    /// The text inputs of the last row.
+    fn last_inputs(&self) -> [&Entity<InputState>; 2];
+    fn push_blank_row(&mut self, window: &mut Window, cx: &mut Context<Self>);
+    /// Emit the table's value if it changed.
+    fn changed(&mut self, cx: &mut Context<Self>);
+}
+
+/// The handler for a row input's events: typing into the blank last row
+/// makes it a real one, so a new blank row is added; then the table emits.
+pub(crate) fn on_row_input<T: BlankRowTable>(
+    this: &mut T,
+    input: &Entity<InputState>,
+    event: &InputEvent,
+    window: &mut Window,
+    cx: &mut Context<T>,
+) {
+    if let InputEvent::Change = event {
+        let last = this.last_inputs();
+        if last.contains(&input) && !all_empty(&last, cx) {
+            this.push_blank_row(window, cx);
+        }
+        this.changed(cx);
+    }
+}
+
 impl KvTable {
     /// `id` is the table's element id; `placeholders` label the name and
     /// value columns.
@@ -98,18 +125,9 @@ impl KvTable {
             name.update(cx, |s, cx| s.set_value(kv.name.clone(), window, cx));
             value.update(cx, |s, cx| s.set_value(kv.value.clone(), window, cx));
         }
-        let on_change = |this: &mut Self,
-                         input: &Entity<InputState>,
-                         event: &InputEvent,
-                         window: &mut Window,
-                         cx: &mut Context<Self>| {
-            if let InputEvent::Change = event {
-                this.input_changed(input, window, cx);
-            }
-        };
         let subscriptions = [
-            cx.subscribe_in(&name, window, on_change),
-            cx.subscribe_in(&value, window, on_change),
+            cx.subscribe_in(&name, window, on_row_input::<Self>),
+            cx.subscribe_in(&value, window, on_row_input::<Self>),
         ];
         self.rows.push(KvRow {
             enabled: kv.is_none_or(|kv| kv.enabled),
@@ -117,22 +135,6 @@ impl KvTable {
             value,
             _subscriptions: subscriptions,
         });
-    }
-
-    fn input_changed(
-        &mut self,
-        input: &Entity<InputState>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        // Typing into the blank last row makes it a real one: add a new blank.
-        let last = self.rows.last().expect("there is always a blank row");
-        if (last.name == *input || last.value == *input)
-            && !all_empty(&[&last.name, &last.value], cx)
-        {
-            self.push_row(None, window, cx);
-        }
-        self.changed(cx);
     }
 
     fn set_enabled(&mut self, row: usize, enabled: bool, cx: &mut Context<Self>) {
@@ -148,6 +150,17 @@ impl KvTable {
             self.rows.remove(row);
             self.changed(cx);
         }
+    }
+}
+
+impl BlankRowTable for KvTable {
+    fn last_inputs(&self) -> [&Entity<InputState>; 2] {
+        let last = self.rows.last().expect("there is always a blank row");
+        [&last.name, &last.value]
+    }
+
+    fn push_blank_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.push_row(None, window, cx);
     }
 
     /// Emit the entries if they changed.

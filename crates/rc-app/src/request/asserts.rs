@@ -1,7 +1,7 @@
 //! The Asserts & Captures sub-tab: an asserts table (enabled, expression,
 //! operator, value) and a captures table (enabled, variable, source).
 
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::{IndexPath, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
@@ -12,7 +12,9 @@ use gpui_kit::{
 use rc_core::model::{Assert, AssertOp, Capture, KeyValue};
 use serde_json::Value;
 
-use super::kv_table::{KvTable, all_empty, delete_button, enabled_box};
+use super::kv_table::{
+    BlankRowTable, KvTable, all_empty, delete_button, enabled_box, on_row_input,
+};
 
 /// The operators, as the select names them.
 pub const ASSERT_OPS: [(&str, AssertOp); 8] = [
@@ -192,24 +194,9 @@ impl AssertsEditor {
             expr.update(cx, |s, cx| s.set_value(assert.expr.clone(), window, cx));
             value.update(cx, |s, cx| s.set_value(text, window, cx));
         }
-        let on_change = |this: &mut Self,
-                         input: &Entity<InputState>,
-                         event: &InputEvent,
-                         window: &mut Window,
-                         cx: &mut Context<Self>| {
-            if let InputEvent::Change = event {
-                let last = this.rows.last().expect("there is always a blank row");
-                if (last.expr == *input || last.value == *input)
-                    && !all_empty(&[&last.expr, &last.value], cx)
-                {
-                    this.push_row(None, window, cx);
-                }
-                this.changed(cx);
-            }
-        };
         let subscriptions = [
-            cx.subscribe_in(&expr, window, on_change),
-            cx.subscribe_in(&value, window, on_change),
+            cx.subscribe_in(&expr, window, on_row_input::<Self>),
+            cx.subscribe_in(&value, window, on_row_input::<Self>),
             cx.subscribe_in(&op_select, window, |this, select, event, window, cx| {
                 let SelectEvent::Confirm(Some(name)) = event else {
                     return;
@@ -230,6 +217,17 @@ impl AssertsEditor {
             op_select,
             _subscriptions: subscriptions,
         });
+    }
+}
+
+impl BlankRowTable for AssertsEditor {
+    fn last_inputs(&self) -> [&Entity<InputState>; 2] {
+        let last = self.rows.last().expect("there is always a blank row");
+        [&last.expr, &last.value]
+    }
+
+    fn push_blank_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.push_row(None, window, cx);
     }
 
     /// Emit the asserts if they changed.

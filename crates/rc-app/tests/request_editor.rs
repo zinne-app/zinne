@@ -9,6 +9,7 @@ use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
 use rc_app::actions::keymap;
 use rc_app::model::{ModelEvent, WorkspaceModel};
 use rc_app::request::asserts::parse_assert_value;
+use rc_app::request::body::collection_relative;
 use rc_app::request::{RequestEditor, SubTab};
 use rc_app::shell::Shell;
 use rc_app::theme::load_themes;
@@ -417,6 +418,20 @@ fn auth_inherit_shows_resolved_source(cx: &mut TestAppContext) {
         auth.read_with(s.vcx, |a, cx| a.visible_fields(cx)),
         [("Username", String::new()), ("Password", String::new())]
     );
+
+    // The password is masked, with a toggle at the field's end to reveal it.
+    assert!(auth.read_with(s.vcx, |a, cx| a.password_masked(cx)));
+    s.vcx.update(|window, cx| {
+        window.render_frame(cx);
+        let field = window.within("auth").find(("auth-field", 1usize));
+        let size = field.bounds().size;
+        let at = gpui_kit::point(size.width - gpui_kit::px(10.), size.height / 2.);
+        window
+            .within("auth")
+            .click_at(("auth-field", 1usize), at, cx);
+    });
+    s.vcx.run_until_parked();
+    assert!(!auth.read_with(s.vcx, |a, cx| a.password_masked(cx)));
 }
 
 #[gpui_kit::test]
@@ -488,4 +503,84 @@ fn multipart_rows_switch_between_text_and_file(cx: &mut TestAppContext) {
     );
     assert!(label(&mut s, ("part-pick", 1usize)).is_some());
     assert!(label(&mut s, ("part-pick", 0usize)).is_none());
+}
+
+#[test]
+fn picked_paths_are_stored_relative_to_the_collection() {
+    let root = Path::new("/work/api");
+    assert_eq!(
+        collection_relative(root, Path::new("/work/api/data/a.bin")),
+        Some(PathBuf::from("data/a.bin"))
+    );
+    assert_eq!(
+        collection_relative(root, Path::new("/work/api/a.bin")),
+        Some(PathBuf::from("a.bin"))
+    );
+    assert_eq!(
+        collection_relative(root, Path::new("/work/other/a.bin")),
+        None
+    );
+    assert_eq!(
+        collection_relative(root, Path::new("/work/api-2/a.bin")),
+        None
+    );
+    assert_eq!(
+        collection_relative(root, Path::new("/work/api/../a.bin")),
+        None
+    );
+    assert_eq!(collection_relative(root, root), None);
+}
+
+#[gpui_kit::test]
+fn picked_body_file_is_collection_relative(cx: &mut TestAppContext) {
+    let mut s = open(cx, |_| {});
+    let t = open_tab(&mut s, "auth/refresh.toml");
+    select(&mut s, SubTab::Body);
+    let body = s.vcx.update(|_, cx| s.editor.read(cx).body().clone());
+    body.update_in(s.vcx, |b, window, cx| b.choose_kind("file", window, cx));
+    s.vcx.run_until_parked();
+
+    let inside = s.dir.path().join("data").join("a.bin");
+    s.vcx
+        .update(|window, cx| window.click("body-file-pick", cx));
+    s.vcx.run_until_parked();
+    assert!(s.vcx.did_prompt_for_paths());
+    s.vcx
+        .simulate_path_prompt_response(move |_| Some(vec![inside]));
+    s.vcx.run_until_parked();
+    assert_eq!(draft(&mut s, t).body, Body::File("data/a.bin".into()));
+
+    // A file outside the collection keeps its absolute path.
+    let outside = TempDir::new().unwrap();
+    let elsewhere = outside.path().join("b.bin");
+    let expected = elsewhere.clone();
+    s.vcx
+        .update(|window, cx| window.click("body-file-pick", cx));
+    s.vcx.run_until_parked();
+    s.vcx
+        .simulate_path_prompt_response(move |_| Some(vec![elsewhere]));
+    s.vcx.run_until_parked();
+    assert_eq!(draft(&mut s, t).body, Body::File(expected));
+
+    // A multipart file part too.
+    body.update_in(s.vcx, |b, window, cx| {
+        b.choose_kind("multipart", window, cx)
+    });
+    s.vcx.run_until_parked();
+    click(&mut s, "parts-table", ("part-name", 0));
+    input(&mut s, "upload");
+    click(&mut s, "parts-table", ("part-kind", 0));
+    click(&mut s, "parts-table", ("part-pick", 0));
+    let inside = s.dir.path().join("files").join("c.txt");
+    s.vcx
+        .simulate_path_prompt_response(move |_| Some(vec![inside]));
+    s.vcx.run_until_parked();
+    assert_eq!(
+        draft(&mut s, t).body,
+        Body::Multipart(vec![Part {
+            name: "upload".into(),
+            value: PartValue::File("files/c.txt".into()),
+            enabled: true,
+        }])
+    );
 }
