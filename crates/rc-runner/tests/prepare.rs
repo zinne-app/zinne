@@ -35,6 +35,7 @@ fn collection(vars: &[(&str, &str)]) -> Collection {
         environments: vec![],
         secrets: HashMap::new(),
         problems: vec![],
+        fingerprints: HashMap::new(),
     }
 }
 

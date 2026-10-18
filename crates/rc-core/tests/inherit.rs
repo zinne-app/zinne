@@ -53,6 +53,7 @@ fn build(cmeta: FolderMeta, fmeta: FolderMeta) -> Collection {
         environments: Vec::new(),
         secrets: HashMap::new(),
         problems: Vec::new(),
+        fingerprints: HashMap::new(),
     }
 }
 

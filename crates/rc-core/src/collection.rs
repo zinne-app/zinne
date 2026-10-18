@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::fs;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -135,6 +136,35 @@ pub struct LoadProblem {
     pub error: FormatError,
 }
 
+/// A hash of a request file's bytes. Only comparable within one process.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Fingerprint(u64);
+
+impl Fingerprint {
+    fn of(bytes: &[u8]) -> Self {
+        let mut h = DefaultHasher::new();
+        bytes.hash(&mut h);
+        Fingerprint(h.finish())
+    }
+}
+
+/// The fingerprint of the file at `path`, or `None` when it does not exist.
+pub fn fingerprint_file(path: &Path) -> io::Result<Option<Fingerprint>> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(Fingerprint::of(&bytes))),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+#[derive(Debug, Error)]
+pub enum SaveError {
+    #[error("file changed on disk")]
+    Conflict,
+    #[error(transparent)]
+    Io(#[from] io::Error),
+}
+
 #[derive(Debug)]
 pub struct Collection {
     pub root: PathBuf,
@@ -143,6 +173,8 @@ pub struct Collection {
     pub environments: Vec<Environment>,
     pub secrets: HashMap<String, IndexMap<String, String>>,
     pub problems: Vec<LoadProblem>,
+    /// Fingerprint of each request file as loaded or last saved by us.
+    pub fingerprints: HashMap<RelPath, Fingerprint>,
 }
 
 impl Collection {
@@ -171,7 +203,14 @@ impl Collection {
         if let Some(m) = read_folder_meta(root, &RelPath::root(), &mut problems) {
             root_meta.order = m.order;
         }
-        let children = load_children(root, &RelPath::root(), &root_meta.order, &mut problems);
+        let mut fingerprints = HashMap::new();
+        let children = load_children(
+            root,
+            &RelPath::root(),
+            &root_meta.order,
+            &mut problems,
+            &mut fingerprints,
+        );
         let tree = Folder {
             path: RelPath::root(),
             name: meta.name.clone(),
@@ -188,7 +227,13 @@ impl Collection {
             environments,
             secrets,
             problems,
+            fingerprints,
         })
+    }
+
+    /// The fingerprint of the request file as loaded or last saved by us.
+    pub fn fingerprint(&self, path: &RelPath) -> Option<Fingerprint> {
+        self.fingerprints.get(path).copied()
     }
 
     pub fn request(&self, path: &RelPath) -> Option<&Request> {
@@ -214,7 +259,26 @@ impl Collection {
         let existing = read_existing(&file)?;
         write_atomic(&file, &write_request(req, existing.as_deref()))?;
         insert_request(&mut self.tree, path, req.clone());
+        if let Some(fp) = fingerprint_file(&file)? {
+            self.fingerprints.insert(path.clone(), fp);
+        }
         Ok(())
+    }
+
+    /// Like [`Collection::save_request`], but refuses with `Conflict` (writing
+    /// nothing) unless the file on disk is still what we loaded or last saved,
+    /// or is absent and was never recorded (a new file).
+    pub fn save_request_if_unchanged(
+        &mut self,
+        path: &RelPath,
+        req: &Request,
+    ) -> Result<(), SaveError> {
+        path.validate_request_path()?;
+        let on_disk = fingerprint_file(&path.to_path(&self.root))?;
+        if on_disk != self.fingerprints.get(path).copied() {
+            return Err(SaveError::Conflict);
+        }
+        Ok(self.save_request(path, req)?)
     }
 
     /// Write `environments/<name>.toml` and update the in-memory environment.
@@ -438,6 +502,7 @@ fn load_children(
     dir: &RelPath,
     order: &[String],
     problems: &mut Vec<LoadProblem>,
+    fingerprints: &mut HashMap<RelPath, Fingerprint>,
 ) -> Vec<Node> {
     let mut found: Vec<(String, Node)> = Vec::new();
     let entries = match fs::read_dir(dir.to_path(root)) {
@@ -460,7 +525,7 @@ fn load_children(
                 continue;
             }
             let meta = read_folder_meta(root, &rel, problems).unwrap_or_default();
-            let children = load_children(root, &rel, &meta.order, problems);
+            let children = load_children(root, &rel, &meta.order, problems, fingerprints);
             found.push((
                 name.clone(),
                 Node::Folder(Folder {
@@ -477,9 +542,14 @@ fn load_children(
             if name == COLLECTION_FILE || name == FOLDER_FILE {
                 continue;
             }
-            let parsed = fs::read_to_string(entry.path())
+            let parsed = fs::read(entry.path())
                 .map_err(|e| FormatError::new(e.to_string()))
-                .and_then(|t| parse_request(&t));
+                .and_then(|bytes| {
+                    fingerprints.insert(rel.clone(), Fingerprint::of(&bytes));
+                    let text = String::from_utf8(bytes)
+                        .map_err(|e| FormatError::new(e.utf8_error().to_string()))?;
+                    parse_request(&text)
+                });
             match parsed {
                 Ok(request) => found.push((
                     stem.to_string(),
