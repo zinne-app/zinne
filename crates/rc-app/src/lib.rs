@@ -1,6 +1,8 @@
 //! The REST client's GPUI app: window, themes, layout, actions and keymap.
 
 pub mod actions;
+pub mod cookies;
+pub mod env;
 pub mod finder;
 pub mod model;
 pub mod palette;

@@ -1,0 +1,524 @@
+//! The variables editor dialog: one scope at a time (the collection or an
+//! environment), a row per variable, and an add row at the bottom. Edits
+//! apply when a field loses focus or on Enter, through the model's disk-op
+//! queue, so files are written off the UI thread.
+
+use std::cell::Cell;
+
+use gpui_kit::base::actions::Confirm;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::{
+    ActiveTheme as _, Icon, IconName, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
+};
+use gpui_kit::{
+    App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription,
+    TestSupportExt as _, Window, div, prelude::FluentBuilder as _, px,
+};
+use rc_workspace::env_edit::{EnvEdit, EnvRow, VarScope};
+use rc_workspace::sent_mask::MASK;
+use rc_workspace::workspace::{CollectionId, OpenCollection};
+
+use crate::env::current_collection;
+use crate::model::WorkspaceModel;
+use crate::request::kv_table::{delete_button, enabled_box};
+
+/// A variable row as shown.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EnvRowView {
+    pub name: String,
+    /// The value in the workspace (not what is being typed).
+    pub value: String,
+    pub secret: bool,
+    /// The value field shows dots.
+    pub masked: bool,
+    /// `overridden at runtime: <value>`, the value masked like the field.
+    pub marker: Option<String>,
+}
+
+/// `Collection`, then each environment of `open`.
+fn scopes_of(open: Option<&OpenCollection>) -> Vec<VarScope> {
+    let envs = open.iter().flat_map(|o| &o.collection.environments);
+    std::iter::once(VarScope::Collection)
+        .chain(envs.map(|e| VarScope::Environment(e.name.clone())))
+        .collect()
+}
+
+/// The marker text for a runtime override, masked unless `shown`.
+pub fn runtime_marker(value: &str, shown: bool) -> String {
+    let value = if shown { value } else { MASK };
+    format!("overridden at runtime: {value}")
+}
+
+struct RowInput {
+    name: String,
+    value: Entity<InputState>,
+    /// The user pressed the eye on this secret.
+    revealed: bool,
+    /// The value last queued, so Enter followed by a blur writes once.
+    pending: Option<String>,
+    _subscription: Subscription,
+}
+
+pub struct EnvEditor {
+    model: Entity<WorkspaceModel>,
+    c: CollectionId,
+    scopes: Vec<VarScope>,
+    scope: usize,
+    /// The scope's variables in the workspace, and an input per row.
+    data: Vec<EnvRow>,
+    inputs: Vec<RowInput>,
+    add_name: Entity<InputState>,
+    add_value: Entity<InputState>,
+    /// The collections revision and scope `data` was built from.
+    built: Option<(u64, usize)>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl EnvEditor {
+    /// Open the editor in a dialog for the current collection, on its active
+    /// environment. `None` when no collection is open.
+    pub fn open(
+        model: Entity<WorkspaceModel>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Entity<Self>> {
+        let c = current_collection(&model.read(cx).ws)?;
+        let editor = cx.new(|cx| EnvEditor::new(model, c, window, cx));
+        let view = editor.clone();
+        let first = Cell::new(true);
+        window.open_dialog(cx, move |dialog, window, cx| {
+            if first.replace(false) {
+                view.read(cx).add_name.focus_handle(cx).focus(window, cx);
+            }
+            dialog.title("Variables").w(px(760.)).child(view.clone())
+        });
+        Some(editor)
+    }
+
+    fn new(
+        model: Entity<WorkspaceModel>,
+        c: CollectionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let add_name = cx.new(|cx| InputState::new(window, cx).placeholder("New variable"));
+        let add_value = cx.new(|cx| InputState::new(window, cx).placeholder("Value"));
+        let subscriptions = vec![
+            cx.observe_in(&model, window, |this, _, window, cx| this.sync(window, cx)),
+            cx.subscribe_in(&add_name, window, Self::on_add_event),
+            cx.subscribe_in(&add_value, window, Self::on_add_event),
+        ];
+        let open = model.read(cx).ws.collection(c);
+        let scopes = scopes_of(open);
+        let active = open
+            .and_then(|o| o.active_env.clone())
+            .map(VarScope::Environment);
+        let scope = scopes
+            .iter()
+            .position(|s| Some(s) == active.as_ref())
+            .unwrap_or(0);
+        let mut editor = EnvEditor {
+            model,
+            c,
+            scopes,
+            scope,
+            data: Vec::new(),
+            inputs: Vec::new(),
+            add_name,
+            add_value,
+            built: None,
+            _subscriptions: subscriptions,
+        };
+        editor.sync(window, cx);
+        editor
+    }
+
+    /// `Collection`, then each environment.
+    pub fn scopes(&self) -> &[VarScope] {
+        &self.scopes
+    }
+
+    /// The scope shown.
+    pub fn scope(&self) -> &VarScope {
+        &self.scopes[self.scope]
+    }
+
+    /// The rows as shown, top to bottom.
+    pub fn rows(&self, cx: &App) -> Vec<EnvRowView> {
+        self.data
+            .iter()
+            .zip(&self.inputs)
+            .map(|(row, input)| EnvRowView {
+                name: row.name.clone(),
+                value: row.value.clone(),
+                secret: row.secret,
+                masked: input.value.read(cx).presentation().is_masked(),
+                marker: row
+                    .runtime_override
+                    .as_deref()
+                    .map(|v| runtime_marker(v, !row.secret || input.revealed)),
+            })
+            .collect()
+    }
+
+    pub fn focus_value(&self, row: usize, window: &mut Window, cx: &mut App) {
+        self.inputs[row].value.focus_handle(cx).focus(window, cx);
+    }
+
+    pub fn focus_add_name(&self, window: &mut Window, cx: &mut App) {
+        self.add_name.focus_handle(cx).focus(window, cx);
+    }
+
+    pub fn focus_add_value(&self, window: &mut Window, cx: &mut App) {
+        self.add_value.focus_handle(cx).focus(window, cx);
+    }
+
+    fn env(&self) -> Option<String> {
+        match self.scope() {
+            VarScope::Collection => None,
+            VarScope::Environment(env) => Some(env.clone()),
+        }
+    }
+
+    fn select_scope(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if ix < self.scopes.len() && ix != self.scope {
+            self.scope = ix;
+            self.sync(window, cx);
+        }
+    }
+
+    /// Rebuild the rows when the collection or the scope changed. A row keeps
+    /// its input while its variable exists, and a focused field is left
+    /// alone, so typing is not disturbed.
+    fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let ws = &self.model.read(cx).ws;
+        let revision = ws.collections_revision();
+        if self.built == Some((revision, self.scope)) {
+            return;
+        }
+        let scope_changed = self.built.is_some_and(|(_, s)| s != self.scope);
+        self.built = Some((revision, self.scope));
+        let scopes = scopes_of(ws.collection(self.c));
+        if scopes != self.scopes {
+            // An environment went away or came: keep showing the same scope.
+            let current = self.scope().clone();
+            self.scope = scopes.iter().position(|s| *s == current).unwrap_or(0);
+            self.scopes = scopes;
+        }
+        let data = ws.env_rows(self.c, self.scope());
+        let mut old = std::mem::take(&mut self.inputs);
+        if scope_changed {
+            old.clear();
+        }
+        for row in &data {
+            let mut input = match old.iter().position(|i| i.name == row.name) {
+                Some(ix) => old.remove(ix),
+                None => self.new_input(&row.name, window, cx),
+            };
+            input.pending = None;
+            let state = input.value.clone();
+            let focused = state.focus_handle(cx).is_focused(window);
+            let masked = row.secret && !input.revealed;
+            state.update(cx, |s, cx| {
+                if !focused && s.value() != row.value {
+                    s.set_value(row.value.clone(), window, cx);
+                }
+                if s.presentation().is_masked() != masked {
+                    s.set_masked(masked, window, cx);
+                }
+            });
+            if !row.secret {
+                input.revealed = false;
+            }
+            self.inputs.push(input);
+        }
+        self.data = data;
+        cx.notify();
+    }
+
+    fn new_input(&self, name: &str, window: &mut Window, cx: &mut Context<Self>) -> RowInput {
+        let value = cx.new(|cx| InputState::new(window, cx));
+        let key = name.to_string();
+        let subscription = cx.subscribe_in(&value, window, move |this, _, event, _, cx| {
+            if matches!(event, InputEvent::Blur | InputEvent::PressEnter { .. }) {
+                this.apply_value(&key, cx);
+            }
+        });
+        RowInput {
+            name: name.to_string(),
+            value,
+            revealed: false,
+            pending: None,
+            _subscription: subscription,
+        }
+    }
+
+    fn queue(&self, edit: EnvEdit, cx: &mut Context<Self>) {
+        let c = self.c;
+        self.model.update(cx, |m, cx| m.queue_env_edit(c, edit, cx));
+    }
+
+    /// Write the row's field if it differs from the workspace.
+    fn apply_value(&mut self, name: &str, cx: &mut Context<Self>) {
+        let Some(ix) = self.inputs.iter().position(|i| i.name == name) else {
+            return;
+        };
+        let value = self.inputs[ix].value.read(cx).value().to_string();
+        if self.data.get(ix).is_none_or(|r| r.value == value)
+            || self.inputs[ix].pending.as_ref() == Some(&value)
+        {
+            return;
+        }
+        self.inputs[ix].pending = Some(value.clone());
+        let edit = EnvEdit::SetVar {
+            scope: self.scope().clone(),
+            name: name.to_string(),
+            value,
+        };
+        self.queue(edit, cx);
+    }
+
+    /// Enter in either add field adds the variable; so does leaving the add
+    /// row, but not moving between its two fields.
+    fn on_add_event(
+        &mut self,
+        _: &Entity<InputState>,
+        event: &InputEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let leaving = matches!(event, InputEvent::Blur)
+            && ![&self.add_name, &self.add_value]
+                .iter()
+                .any(|i| i.focus_handle(cx).is_focused(window));
+        if !(leaving || matches!(event, InputEvent::PressEnter { .. })) {
+            return;
+        }
+        let name = self.add_name.read(cx).value().trim().to_string();
+        if name.is_empty() {
+            return;
+        }
+        let value = self.add_value.read(cx).value().to_string();
+        for input in [&self.add_name, &self.add_value] {
+            input.update(cx, |s, cx| s.set_value("", window, cx));
+        }
+        if matches!(event, InputEvent::PressEnter { .. }) {
+            self.add_name.focus_handle(cx).focus(window, cx);
+        }
+        let edit = EnvEdit::SetVar {
+            scope: self.scope().clone(),
+            name,
+            value,
+        };
+        self.queue(edit, cx);
+    }
+
+    fn toggle_reveal(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(input) = self.inputs.get_mut(ix) else {
+            return;
+        };
+        input.revealed = !input.revealed;
+        let masked = !input.revealed;
+        input
+            .value
+            .update(cx, |s, cx| s.set_masked(masked, window, cx));
+        cx.notify();
+    }
+
+    fn render_row(&self, ix: usize, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let row = &self.data[ix];
+        let input = &self.inputs[ix];
+        let muted = cx.theme().muted_foreground;
+        let name = row.name.clone();
+        let env = self.env();
+        let secret_box = env.clone().map(|env| {
+            let (name, secret) = (name.clone(), row.secret);
+            enabled_box(
+                "env-secret",
+                ix,
+                secret,
+                cx.listener(move |this, _: &bool, _, cx| {
+                    let edit = EnvEdit::SetSecret {
+                        env: env.clone(),
+                        name: name.clone(),
+                        secret: !secret,
+                    };
+                    this.queue(edit, cx);
+                }),
+            )
+        });
+        let eye = row.secret.then(|| {
+            div()
+                .id(("env-eye", ix))
+                .aria_label(if input.revealed {
+                    "Hide value"
+                } else {
+                    "Show value"
+                })
+                .test_support()
+                .flex_none()
+                .cursor_pointer()
+                .text_color(muted)
+                .child(
+                    Icon::new(if input.revealed {
+                        IconName::EyeOff
+                    } else {
+                        IconName::Eye
+                    })
+                    .small(),
+                )
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.toggle_reveal(ix, window, cx)),
+                )
+        });
+        let marker = row.runtime_override.as_deref().map(|value| {
+            let text = runtime_marker(value, !row.secret || input.revealed);
+            let (env, name) = (env.clone(), name.clone());
+            h_flex()
+                .id(("env-runtime", ix))
+                .aria_label(text.clone())
+                .test_support()
+                .gap_2()
+                .pl(px(152.))
+                .text_xs()
+                .text_color(muted)
+                .child(text)
+                .child(
+                    div().id(("env-runtime-clear", ix)).test_support().child(
+                        Button::new("clear")
+                            .label("Clear")
+                            .ghost()
+                            .xsmall()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let edit = EnvEdit::ClearRuntimeVar {
+                                    env: env.clone(),
+                                    name: name.clone(),
+                                };
+                                this.queue(edit, cx);
+                            })),
+                    ),
+                )
+        });
+        let delete = {
+            let (scope, name) = (self.scope().clone(), name.clone());
+            delete_button(
+                "env-delete",
+                ix,
+                false,
+                cx.listener(move |this, _, _, cx| {
+                    let edit = EnvEdit::RemoveVar {
+                        scope: scope.clone(),
+                        name: name.clone(),
+                    };
+                    this.queue(edit, cx);
+                }),
+            )
+        };
+        v_flex()
+            .gap_0p5()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .w(px(140.))
+                            .flex_none()
+                            .truncate()
+                            .child(row.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .id(("env-value", ix))
+                            .aria_label(row.name.clone())
+                            .test_support()
+                            .flex_1()
+                            .child(Input::new(&input.value).small()),
+                    )
+                    .children(eye)
+                    .children(secret_box.map(|b| {
+                        h_flex()
+                            .gap_1()
+                            .flex_none()
+                            .child(b)
+                            .child(div().text_xs().child("Secret"))
+                    }))
+                    .child(delete),
+            )
+            .children(marker)
+    }
+}
+
+impl Render for EnvEditor {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let scopes = self
+            .scopes
+            .iter()
+            .enumerate()
+            .map(|(ix, scope)| {
+                let label = match scope {
+                    VarScope::Collection => "Collection".to_string(),
+                    VarScope::Environment(env) => env.clone(),
+                };
+                div().id(("env-scope", ix)).test_support().child(
+                    Button::new("scope")
+                        .label(label)
+                        .small()
+                        .ghost()
+                        .selected(ix == self.scope)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.select_scope(ix, window, cx)
+                        })),
+                )
+            })
+            .collect::<Vec<_>>();
+        let rows: Vec<_> = (0..self.data.len())
+            .map(|ix| self.render_row(ix, cx))
+            .collect();
+        let env = self.env();
+        let muted = cx.theme().muted_foreground;
+        v_flex()
+            .id("env-editor")
+            .test_support()
+            // Enter in a field applies it; it must not also close the dialog.
+            .on_action(|_: &Confirm, _, _| {})
+            .gap_3()
+            .child(h_flex().gap_1().children(scopes))
+            .child(
+                v_flex()
+                    .id("env-rows")
+                    .gap_1()
+                    .max_h(px(420.))
+                    .overflow_y_scroll()
+                    .when(rows.is_empty(), |el| {
+                        el.child(div().text_color(muted).child("No variables"))
+                    })
+                    .children(rows),
+            )
+            .child(
+                h_flex()
+                    .id("env-add")
+                    .gap_2()
+                    .child(
+                        div()
+                            .w(px(140.))
+                            .flex_none()
+                            .child(Input::new(&self.add_name).small()),
+                    )
+                    .child(div().flex_1().child(Input::new(&self.add_value).small())),
+            )
+            .child(
+                h_flex().justify_end().child(
+                    div().id("env-clear-runtime").test_support().child(
+                        Button::new("clear-runtime")
+                            .label("Clear runtime values")
+                            .small()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.queue(EnvEdit::ClearRuntime { env: env.clone() }, cx);
+                            })),
+                    ),
+                ),
+            )
+    }
+}

@@ -8,7 +8,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use gpui_kit::{AppContext as _, Context, EventEmitter, Global, Task};
 use rc_core::collection::{Collection, Folder, LoadError, Node, RelPath};
-use rc_workspace::runs::{RunTicket, Runner};
+use rc_workspace::env_edit::EnvEdit;
+use rc_workspace::runs::{RunTicket, Runner, RuntimeSave};
 use rc_workspace::settings::Settings;
 use rc_workspace::workspace::{
     CollectionId, FileOp, LoadedCollection, TabId, Workspace, WorkspaceError,
@@ -22,7 +23,7 @@ pub struct WorkspaceModel {
     pub settings_path: Option<PathBuf>,
     saves: Arc<SaveOrder>,
     runtime_saves: Arc<SaveOrder>,
-    /// File operations, saves and reloads wait here and run one at a time,
+    /// File operations, saves, variable edits and reloads wait here and run one at a time,
     /// so each starts from the collection the previous one left, and a
     /// reload never reads the disk while a write is under way.
     disk_ops: VecDeque<DiskOp>,
@@ -39,6 +40,7 @@ enum DiskOp {
         delta: isize,
     },
     Save(TabId),
+    Env(CollectionId, EnvEdit),
     /// Load the collection again and apply it, then open `open` in tabs.
     Reload {
         c: CollectionId,
@@ -66,11 +68,17 @@ pub enum ModelEvent {
         tab: TabId,
         result: Result<(), WorkspaceError>,
     },
+    /// A queued edit of variables finished. On failure nothing changed in
+    /// the workspace.
+    EnvEditFinished {
+        collection: CollectionId,
+        result: Result<(), WorkspaceError>,
+    },
     /// A run could not start (no HTTP runtime), or its task died without a
     /// result; the tab is idle.
     RunFailed { tab: TabId, message: String },
-    /// A run's captures are applied, but `.local/state.toml` could not be
-    /// written.
+    /// Runtime values changed (a run's captures, an edit dropping
+    /// overrides), but `.local/state.toml` could not be written.
     RuntimeSaveFailed {
         collection: CollectionId,
         error: String,
@@ -202,6 +210,17 @@ impl WorkspaceModel {
         self.next_disk_op(cx);
     }
 
+    /// Queue an edit of collection `c`'s variables. Its files are written off
+    /// the UI thread, in turn with the other disk operations; runtime values
+    /// it drops are then saved in order with every other runtime save.
+    /// [`ModelEvent::EnvEditFinished`] reports it. An edit refused because
+    /// the collection changed meanwhile triggers a reload. Edits of a
+    /// collection closed in the meantime are dropped silently.
+    pub fn queue_env_edit(&mut self, c: CollectionId, edit: EnvEdit, cx: &mut Context<Self>) {
+        self.disk_ops.push_back(DiskOp::Env(c, edit));
+        self.next_disk_op(cx);
+    }
+
     fn next_disk_op(&mut self, cx: &mut Context<Self>) {
         if self.disk_op_running {
             return;
@@ -214,6 +233,7 @@ impl WorkspaceModel {
                 self.start_file_op(c, op, cx)
             }
             Some(DiskOp::Save(tab)) => self.start_save(tab, cx),
+            Some(DiskOp::Env(c, edit)) => self.start_env_edit(c, edit, cx),
             Some(DiskOp::Reload { c, open, retries }) => self.start_reload(c, open, retries, cx),
         }
     }
@@ -249,6 +269,73 @@ impl WorkspaceModel {
                 m.next_disk_op(cx);
             })
             .ok();
+        })
+        .detach();
+    }
+
+    fn start_env_edit(&mut self, c: CollectionId, edit: EnvEdit, cx: &mut Context<Self>) {
+        let job = match self.ws.begin_env_edit(c, edit) {
+            Ok(job) => job,
+            Err(e) => {
+                if self.ws.collection(c).is_some() {
+                    cx.emit(ModelEvent::EnvEditFinished {
+                        collection: c,
+                        result: Err(e),
+                    });
+                }
+                return self.next_disk_op(cx);
+            }
+        };
+        self.disk_op_running = true;
+        let run = cx.background_spawn(async move { job.run() });
+        cx.spawn(async move |this, cx| {
+            let done = run.await;
+            this.update(cx, |m, cx| {
+                m.disk_op_running = false;
+                if m.ws.collection(c).is_some() {
+                    let (result, save) = m.ws.finish_env_edit(done);
+                    if matches!(result, Err(WorkspaceError::StaleEnvEdit)) {
+                        m.reload_next(c, Vec::new());
+                    }
+                    if let Some(save) = save {
+                        m.save_runtime(c, save, cx);
+                    }
+                    cx.emit(ModelEvent::EnvEditFinished {
+                        collection: c,
+                        result,
+                    });
+                    cx.notify();
+                }
+                m.next_disk_op(cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Write collection `c`'s runtime values to `.local/state.toml` off the
+    /// UI thread. Call it right after taking the snapshot: the gate lets
+    /// only the newest snapshot land, whatever order the writes finish in.
+    /// A failed write emits [`ModelEvent::RuntimeSaveFailed`].
+    fn save_runtime(&self, c: CollectionId, save: RuntimeSave, cx: &mut Context<Self>) {
+        let order = Arc::clone(&self.runtime_saves);
+        let generation = order.begin(&save.root);
+        cx.spawn(async move |this, cx| {
+            let written = cx
+                .background_spawn(async move {
+                    let root = save.root.clone();
+                    order.write_if_latest(&root, generation, || save.run())
+                })
+                .await;
+            if let Err(e) = written {
+                this.update(cx, |_, cx| {
+                    cx.emit(ModelEvent::RuntimeSaveFailed {
+                        collection: c,
+                        error: e.to_string(),
+                    })
+                })
+                .ok();
+            }
         })
         .detach();
     }
@@ -427,18 +514,19 @@ impl WorkspaceModel {
             return;
         };
         cx.notify();
-        let order = Arc::clone(&self.runtime_saves);
         cx.spawn(async move |this, cx| {
             let joined = join.await;
-            let save = this.update(cx, |m, cx| {
+            this.update(cx, |m, cx| {
                 cx.notify();
                 match joined {
                     Ok(result) => {
-                        let c = m.ws.tab(tab).map(|t| t.collection)?;
+                        let Some(c) = m.ws.tab(tab).map(|t| t.collection) else {
+                            return;
+                        };
                         let (_, save) = m.ws.apply_run_result(tab, run_id, env_at_send, result);
-                        let save = save?;
-                        let generation = order.begin(&save.root);
-                        Some((c, generation, save))
+                        if let Some(save) = save {
+                            m.save_runtime(c, save, cx);
+                        }
                     }
                     Err(e) => {
                         if m.ws.abandon_run(tab, run_id) {
@@ -447,28 +535,10 @@ impl WorkspaceModel {
                                 message: e.to_string(),
                             });
                         }
-                        None
                     }
                 }
-            });
-            let Ok(Some((c, generation, save))) = save else {
-                return;
-            };
-            let written = cx
-                .background_spawn(async move {
-                    let root = save.root.clone();
-                    order.write_if_latest(&root, generation, || save.run())
-                })
-                .await;
-            if let Err(e) = written {
-                this.update(cx, |_, cx| {
-                    cx.emit(ModelEvent::RuntimeSaveFailed {
-                        collection: c,
-                        error: e.to_string(),
-                    })
-                })
-                .ok();
-            }
+            })
+            .ok();
         })
         .detach();
     }

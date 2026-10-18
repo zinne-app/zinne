@@ -32,7 +32,7 @@ pub struct OpenCollection {
     /// One engine, and so one cookie jar, per collection.
     pub engine: Arc<HttpEngine>,
     /// Bumped by every workspace operation that writes this collection's files.
-    write_generation: u64,
+    pub(crate) write_generation: u64,
 }
 
 #[derive(Debug)]
@@ -93,6 +93,8 @@ pub enum WorkspaceError {
     StaleFileOp,
     #[error("the collection changed while saving; reloading it from disk")]
     StaleSave,
+    #[error("the collection changed while editing variables; reloading it from disk")]
+    StaleEnvEdit,
 }
 
 #[derive(Clone, Debug)]

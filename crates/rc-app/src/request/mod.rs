@@ -108,6 +108,9 @@ impl TabBar {
                 }
             }
             ModelEvent::RunFailed { message, .. } => format!("The request failed: {message}"),
+            ModelEvent::EnvEditFinished { result: Err(e), .. } => {
+                format!("Could not change variables: {e}")
+            }
             ModelEvent::RuntimeSaveFailed { error, .. } => {
                 format!("Could not save runtime values: {error}")
             }

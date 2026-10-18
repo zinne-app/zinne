@@ -10,6 +10,7 @@ use rc_core::format::meta::{CollectionMeta, Environment};
 use rc_core::runtime::RuntimeVars;
 use rc_core::vars::{VarContext, VarSource, var_refs};
 
+use crate::runs::RuntimeSave;
 use crate::workspace::{CollectionId, TabId, Workspace, WorkspaceError, no_collection};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -94,6 +95,9 @@ impl Workspace {
 
     /// Set a variable, writing the file that owns it (a secret goes to the
     /// secrets file, never to `environments/`), then drop its runtime override.
+    /// Touches the disk on the calling thread: the app runs the same steps
+    /// split, [`Workspace::begin_env_edit`], [`EnvEditJob::run`] off-thread,
+    /// [`Workspace::finish_env_edit`], then the returned [`RuntimeSave`].
     pub fn set_var(
         &mut self,
         c: CollectionId,
@@ -101,7 +105,14 @@ impl Workspace {
         name: &str,
         value: String,
     ) -> Result<(), WorkspaceError> {
-        self.edit_vars(c, scope, name, Some(value))
+        self.env_edit(
+            c,
+            EnvEdit::SetVar {
+                scope: scope.clone(),
+                name: name.to_string(),
+                value,
+            },
+        )
     }
 
     pub fn remove_var(
@@ -110,7 +121,13 @@ impl Workspace {
         scope: &VarScope,
         name: &str,
     ) -> Result<(), WorkspaceError> {
-        self.edit_vars(c, scope, name, None)
+        self.env_edit(
+            c,
+            EnvEdit::RemoveVar {
+                scope: scope.clone(),
+                name: name.to_string(),
+            },
+        )
     }
 
     /// Move `name`'s value between the environment file and the secrets file.
@@ -122,38 +139,14 @@ impl Workspace {
         name: &str,
         secret: bool,
     ) -> Result<(), WorkspaceError> {
-        let open = self.collection(c).ok_or_else(|| no_collection(c))?;
-        let col = &open.collection;
-        let mut environment = col
-            .environments
-            .iter()
-            .find(|e| e.name == env)
-            .cloned()
-            .ok_or_else(|| unknown_env(env))?;
-        let mut secrets = col.secrets.get(env).cloned().unwrap_or_default();
-        let was_secret = environment.secret_names.iter().any(|n| n == name);
-        if was_secret == secret {
-            return Ok(());
-        }
-        if secret {
-            let value = environment.vars.shift_remove(name).unwrap_or_default();
-            secrets.insert(name.to_string(), value);
-            environment.secret_names.push(name.to_string());
-        } else {
-            let value = secrets.shift_remove(name).unwrap_or_default();
-            environment.vars.insert(name.to_string(), value);
-            environment.secret_names.retain(|n| n != name);
-        }
-        self.note_write(c);
-        // Write the destination first so a failure never loses the value.
-        if secret {
-            write_secrets(self.col_mut(c), env, &secrets)?;
-            write_env(self.col_mut(c), &environment)?;
-        } else {
-            write_env(self.col_mut(c), &environment)?;
-            write_secrets(self.col_mut(c), env, &secrets)?;
-        }
-        Ok(())
+        self.env_edit(
+            c,
+            EnvEdit::SetSecret {
+                env: env.to_string(),
+                name: name.to_string(),
+                secret,
+            },
+        )
     }
 
     /// Drop one runtime override; with `env` `None`, from the collection set.
@@ -163,16 +156,119 @@ impl Workspace {
         env: Option<&str>,
         name: &str,
     ) -> io::Result<()> {
-        self.edit_runtime(c, |rt| match env {
-            Some(env) => rt.clear_var(env, name),
-            None => {
-                rt.collection.shift_remove(name);
-            }
-        })
+        self.runtime_edit(
+            c,
+            EnvEdit::ClearRuntimeVar {
+                env: env.map(str::to_string),
+                name: name.to_string(),
+            },
+        )
     }
 
     pub fn clear_runtime_env(&mut self, c: CollectionId, env: &str) -> io::Result<()> {
-        self.edit_runtime(c, |rt| rt.clear_env(env))
+        self.runtime_edit(
+            c,
+            EnvEdit::ClearRuntime {
+                env: Some(env.to_string()),
+            },
+        )
+    }
+
+    /// Run `edit` start to finish on the calling thread.
+    fn env_edit(&mut self, c: CollectionId, edit: EnvEdit) -> Result<(), WorkspaceError> {
+        let done = self.begin_env_edit(c, edit)?.run();
+        let (result, save) = self.finish_env_edit(done);
+        if let Some(save) = save {
+            save.run()?;
+        }
+        result
+    }
+
+    /// [`Workspace::env_edit`] for an edit of runtime values only, which
+    /// does nothing on a closed collection.
+    fn runtime_edit(&mut self, c: CollectionId, edit: EnvEdit) -> io::Result<()> {
+        if self.collection(c).is_none() {
+            return Ok(());
+        }
+        self.env_edit(c, edit).map_err(|e| match e {
+            WorkspaceError::Io(e) => e,
+            e => io::Error::other(e.to_string()),
+        })
+    }
+
+    /// Plan `edit` on collection `c` from its current files, recording the
+    /// write so an in-flight reload is recognised as stale. An edit of runtime
+    /// values only writes no collection file and records nothing. Refuses an
+    /// unknown environment. Touches no files.
+    pub fn begin_env_edit(
+        &mut self,
+        c: CollectionId,
+        edit: EnvEdit,
+    ) -> Result<EnvEditJob, WorkspaceError> {
+        let open = self.collection(c).ok_or_else(|| no_collection(c))?;
+        let (writes, clear) = plan(&open.collection, edit)?;
+        let collection = if writes.is_empty() {
+            None
+        } else {
+            self.note_write(c);
+            Some(Arc::clone(&self.collection(c).expect("checked").collection))
+        };
+        Ok(EnvEditJob {
+            c,
+            generation: self.write_generation(c),
+            collection,
+            writes,
+            clear,
+        })
+    }
+
+    /// Install the collection an [`EnvEditJob`] wrote through, then drop the
+    /// runtime overrides the edit replaces. Returns the edit's result and,
+    /// when runtime values changed, the snapshot to write to
+    /// `.local/state.toml` (off the UI thread, in order with other runtime
+    /// saves). Touches no files.
+    ///
+    /// Refused with [`WorkspaceError::StaleEnvEdit`] when the workspace wrote
+    /// files of the collection since the job began: the job's collection
+    /// predates that write, so it is not installed and the app reloads the
+    /// collection. The write did land, so the overrides are still dropped. A
+    /// failed write reports its own error and changes no runtime value.
+    /// Either way the write generation moves, so a reload that loaded while
+    /// the job ran is recognised as stale.
+    pub fn finish_env_edit(
+        &mut self,
+        done: EnvEditDone,
+    ) -> (Result<(), WorkspaceError>, Option<RuntimeSave>) {
+        let Some(open) = self.collection_mut(done.c) else {
+            return (Err(no_collection(done.c)), None);
+        };
+        let mut stale = false;
+        if let Some(collection) = done.collection {
+            stale = open.write_generation != done.generation;
+            if !stale {
+                // Installed even on failure: a later file may have failed
+                // after an earlier one was written.
+                open.collection = Arc::new(collection);
+            }
+            open.write_generation += 1;
+        }
+        if let Err(e) = done.result {
+            return (Err(e), None);
+        }
+        let save = done.clear.and_then(|clear| {
+            let before = open.runtime.clone();
+            clear.apply(&mut open.runtime);
+            (open.runtime != before).then(|| RuntimeSave {
+                root: open.collection.root.clone(),
+                runtime: open.runtime.clone(),
+            })
+        });
+        let result = if stale {
+            Err(WorkspaceError::StaleEnvEdit)
+        } else {
+            Ok(())
+        };
+        (result, save)
     }
 
     /// One chip per `{{name}}` in `text`, resolved against the tab's collection
@@ -196,85 +292,6 @@ impl Workspace {
             })
             .collect()
     }
-
-    /// Shared body of `set_var` (`Some(value)`) and `remove_var` (`None`): write
-    /// the file that owns the variable, then drop its runtime override.
-    fn edit_vars(
-        &mut self,
-        c: CollectionId,
-        scope: &VarScope,
-        name: &str,
-        value: Option<String>,
-    ) -> Result<(), WorkspaceError> {
-        let open = self.collection(c).ok_or_else(|| no_collection(c))?;
-        let col = &open.collection;
-        let env = match scope {
-            VarScope::Collection => {
-                let mut meta = col.meta.clone();
-                apply(&mut meta.vars, name, value);
-                self.note_write(c);
-                write_meta(self.col_mut(c), &meta)?;
-                None
-            }
-            VarScope::Environment(env) => {
-                let mut environment = col
-                    .environments
-                    .iter()
-                    .find(|e| &e.name == env)
-                    .cloned()
-                    .ok_or_else(|| unknown_env(env))?;
-                let secret = environment.secret_names.iter().any(|n| n == name);
-                if secret {
-                    let mut secrets = col.secrets.get(env).cloned().unwrap_or_default();
-                    let removing = value.is_none();
-                    apply(&mut secrets, name, value);
-                    if removing {
-                        environment.secret_names.retain(|n| n != name);
-                    }
-                    self.note_write(c);
-                    write_secrets(self.col_mut(c), env, &secrets)?;
-                    if removing {
-                        write_env(self.col_mut(c), &environment)?;
-                    }
-                } else {
-                    apply(&mut environment.vars, name, value);
-                    self.note_write(c);
-                    write_env(self.col_mut(c), &environment)?;
-                }
-                Some(env.as_str())
-            }
-        };
-        Ok(self.edit_runtime(c, |rt| match env {
-            Some(env) => rt.clear_var(env, name),
-            None => {
-                rt.collection.shift_remove(name);
-            }
-        })?)
-    }
-
-    fn col_mut(&mut self, c: CollectionId) -> &mut Collection {
-        Arc::make_mut(
-            &mut self
-                .collection_mut(c)
-                .expect("collection checked")
-                .collection,
-        )
-    }
-
-    /// Mutate the runtime variables and save them to `.local/state.toml`.
-    fn edit_runtime(
-        &mut self,
-        c: CollectionId,
-        change: impl FnOnce(&mut RuntimeVars),
-    ) -> io::Result<()> {
-        if self.collection(c).is_none() {
-            return Ok(());
-        }
-        self.note_write(c);
-        let open = self.collection_mut(c).expect("checked");
-        change(&mut open.runtime);
-        open.runtime.save(&open.collection.root)
-    }
 }
 
 fn apply(vars: &mut IndexMap<String, String>, name: &str, value: Option<String>) {
@@ -288,21 +305,193 @@ fn apply(vars: &mut IndexMap<String, String>, name: &str, value: Option<String>)
     }
 }
 
-// One small helper per file kind, so the app can later run each write off the
-// UI thread.
-
-fn write_meta(col: &mut Collection, meta: &CollectionMeta) -> io::Result<()> {
-    col.save_collection_meta(meta)
+/// A change to a collection's variables, planned by
+/// [`Workspace::begin_env_edit`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EnvEdit {
+    SetVar {
+        scope: VarScope,
+        name: String,
+        value: String,
+    },
+    RemoveVar {
+        scope: VarScope,
+        name: String,
+    },
+    SetSecret {
+        env: String,
+        name: String,
+        secret: bool,
+    },
+    /// Drop one runtime override; with `env` `None`, from the collection set.
+    ClearRuntimeVar {
+        env: Option<String>,
+        name: String,
+    },
+    /// Drop every runtime value of `env`; with `None`, the collection set.
+    ClearRuntime {
+        env: Option<String>,
+    },
 }
 
-fn write_env(col: &mut Collection, env: &Environment) -> io::Result<()> {
-    col.save_environment(env)
+/// One file an edit writes, in order.
+#[derive(Debug)]
+enum EnvWrite {
+    Meta(CollectionMeta),
+    Env(Environment),
+    Secrets(String, IndexMap<String, String>),
 }
 
-fn write_secrets(
-    col: &mut Collection,
-    env: &str,
-    vars: &IndexMap<String, String>,
-) -> io::Result<()> {
-    col.save_secrets(env, vars)
+impl EnvWrite {
+    fn apply(&self, col: &mut Collection) -> io::Result<()> {
+        match self {
+            EnvWrite::Meta(meta) => col.save_collection_meta(meta),
+            EnvWrite::Env(env) => col.save_environment(env),
+            EnvWrite::Secrets(env, vars) => col.save_secrets(env, vars),
+        }
+    }
+}
+
+/// The runtime values an edit drops once its files are written.
+#[derive(Debug)]
+enum RuntimeClear {
+    Var { env: Option<String>, name: String },
+    All { env: Option<String> },
+}
+
+impl RuntimeClear {
+    fn apply(&self, rt: &mut RuntimeVars) {
+        match self {
+            RuntimeClear::Var {
+                env: Some(env),
+                name,
+            } => rt.clear_var(env, name),
+            RuntimeClear::Var { env: None, name } => {
+                rt.collection.shift_remove(name);
+            }
+            RuntimeClear::All { env: Some(env) } => rt.clear_env(env),
+            RuntimeClear::All { env: None } => rt.collection.clear(),
+        }
+    }
+}
+
+/// An edit planned by [`Workspace::begin_env_edit`], ready to run off the UI
+/// thread.
+pub struct EnvEditJob {
+    c: CollectionId,
+    generation: u64,
+    /// `None` when the edit writes no collection file.
+    collection: Option<Arc<Collection>>,
+    writes: Vec<EnvWrite>,
+    clear: Option<RuntimeClear>,
+}
+
+/// What [`EnvEditJob::run`] did, for [`Workspace::finish_env_edit`] to apply.
+pub struct EnvEditDone {
+    c: CollectionId,
+    generation: u64,
+    collection: Option<Collection>,
+    clear: Option<RuntimeClear>,
+    result: Result<(), WorkspaceError>,
+}
+
+impl EnvEditJob {
+    /// Write the edit's files through an owned copy of the collection
+    /// (copied here, off the UI thread), stopping at the first failure.
+    pub fn run(self) -> EnvEditDone {
+        let mut collection = self.collection.map(Arc::unwrap_or_clone);
+        let result = match &mut collection {
+            Some(col) => self
+                .writes
+                .iter()
+                .try_for_each(|w| w.apply(col))
+                .map_err(WorkspaceError::from),
+            None => Ok(()),
+        };
+        EnvEditDone {
+            c: self.c,
+            generation: self.generation,
+            collection,
+            clear: self.clear,
+            result,
+        }
+    }
+}
+
+impl EnvEditDone {
+    pub fn collection_id(&self) -> CollectionId {
+        self.c
+    }
+}
+
+/// The files `edit` writes and the runtime values it then drops, worked out
+/// from `col` as it is now.
+fn plan(
+    col: &Collection,
+    edit: EnvEdit,
+) -> Result<(Vec<EnvWrite>, Option<RuntimeClear>), WorkspaceError> {
+    let environment = |env: &str| {
+        col.environments
+            .iter()
+            .find(|e| e.name == env)
+            .cloned()
+            .ok_or_else(|| unknown_env(env))
+    };
+    let (scope, name, value) = match edit {
+        EnvEdit::SetVar { scope, name, value } => (scope, name, Some(value)),
+        EnvEdit::RemoveVar { scope, name } => (scope, name, None),
+        EnvEdit::SetSecret { env, name, secret } => {
+            let mut environment = environment(&env)?;
+            let mut secrets = col.secrets.get(&env).cloned().unwrap_or_default();
+            let was_secret = environment.secret_names.contains(&name);
+            if was_secret == secret {
+                return Ok((Vec::new(), None));
+            }
+            // Write the destination first so a failure never loses the value.
+            let writes = if secret {
+                let value = environment.vars.shift_remove(&name).unwrap_or_default();
+                secrets.insert(name.clone(), value);
+                environment.secret_names.push(name);
+                vec![EnvWrite::Secrets(env, secrets), EnvWrite::Env(environment)]
+            } else {
+                let value = secrets.shift_remove(&name).unwrap_or_default();
+                environment.vars.insert(name.clone(), value);
+                environment.secret_names.retain(|n| *n != name);
+                vec![EnvWrite::Env(environment), EnvWrite::Secrets(env, secrets)]
+            };
+            return Ok((writes, None));
+        }
+        EnvEdit::ClearRuntimeVar { env, name } => {
+            return Ok((Vec::new(), Some(RuntimeClear::Var { env, name })));
+        }
+        EnvEdit::ClearRuntime { env } => {
+            return Ok((Vec::new(), Some(RuntimeClear::All { env })));
+        }
+    };
+    let (writes, env) = match scope {
+        VarScope::Collection => {
+            let mut meta = col.meta.clone();
+            apply(&mut meta.vars, &name, value);
+            (vec![EnvWrite::Meta(meta)], None)
+        }
+        VarScope::Environment(env) => {
+            let mut environment = environment(&env)?;
+            let writes = if environment.secret_names.contains(&name) {
+                let mut secrets = col.secrets.get(&env).cloned().unwrap_or_default();
+                let removing = value.is_none();
+                apply(&mut secrets, &name, value);
+                let mut writes = vec![EnvWrite::Secrets(env.clone(), secrets)];
+                if removing {
+                    environment.secret_names.retain(|n| *n != name);
+                    writes.push(EnvWrite::Env(environment));
+                }
+                writes
+            } else {
+                apply(&mut environment.vars, &name, value);
+                vec![EnvWrite::Env(environment)]
+            };
+            (writes, Some(env))
+        }
+    };
+    Ok((writes, Some(RuntimeClear::Var { env, name })))
 }

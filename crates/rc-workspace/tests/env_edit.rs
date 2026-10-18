@@ -5,9 +5,9 @@ use std::path::Path;
 
 use rc_core::collection::RelPath;
 use rc_core::vars::VarSource;
-use rc_workspace::env_edit::VarScope;
+use rc_workspace::env_edit::{EnvEdit, VarScope};
 use rc_workspace::settings::Settings;
-use rc_workspace::workspace::{CollectionId, TabId, Workspace};
+use rc_workspace::workspace::{CollectionId, TabId, Workspace, WorkspaceError};
 use tempfile::TempDir;
 
 const STATE: &str = r#"[runtime.collection]
@@ -165,4 +165,195 @@ fn unresolved_chip_has_no_value() {
     assert_eq!(chips[0].value, None);
     assert_eq!(chips[0].source, None);
     assert!(!chips[0].secret);
+}
+
+fn email_override(ws: &Workspace, c: CollectionId) -> Option<String> {
+    ws.env_rows(c, &local())
+        .into_iter()
+        .find(|r| r.name == "email")
+        .and_then(|r| r.runtime_override)
+}
+
+#[test]
+fn env_edit_split_writes_off_thread_then_applies() {
+    let (dir, mut ws, c) = setup();
+    let before = ws.write_generation(c);
+    let job = ws
+        .begin_env_edit(
+            c,
+            EnvEdit::SetVar {
+                scope: local(),
+                name: "email".into(),
+                value: "new@x".into(),
+            },
+        )
+        .unwrap();
+    assert!(ws.write_generation(c) > before);
+    let done = std::thread::spawn(move || job.run()).join().unwrap();
+    // The disk changed, the workspace not yet.
+    assert!(read(dir.path(), "environments/local.toml").contains("new@x"));
+    assert_eq!(email_override(&ws, c).as_deref(), Some("runtime@x"));
+
+    let (result, save) = ws.finish_env_edit(done);
+    result.unwrap();
+    let rows = ws.env_rows(c, &local());
+    let email = rows.iter().find(|r| r.name == "email").unwrap();
+    assert_eq!(
+        (email.value.as_str(), email.runtime_override.clone()),
+        ("new@x", None)
+    );
+    // The state file is written by the caller, from the returned snapshot.
+    assert!(read(dir.path(), ".local/state.toml").contains("runtime@x"));
+    let save = save.expect("the override was dropped");
+    assert_eq!(save.runtime, ws.collection(c).unwrap().runtime);
+    save.run().unwrap();
+    assert!(!read(dir.path(), ".local/state.toml").contains("runtime@x"));
+}
+
+#[test]
+fn begin_env_edit_validates_before_touching_anything() {
+    let (_dir, mut ws, c) = setup();
+    let before = ws.write_generation(c);
+    let edit = EnvEdit::SetVar {
+        scope: VarScope::Environment("nope".into()),
+        name: "a".into(),
+        value: "b".into(),
+    };
+    assert!(ws.begin_env_edit(c, edit.clone()).is_err());
+    assert_eq!(ws.write_generation(c), before);
+    assert!(ws.begin_env_edit(CollectionId(99), edit).is_err());
+}
+
+#[test]
+fn runtime_only_edit_writes_no_collection_file() {
+    let (dir, mut ws, c) = setup();
+    let before = ws.write_generation(c);
+    let job = ws
+        .begin_env_edit(
+            c,
+            EnvEdit::ClearRuntime {
+                env: Some("local".into()),
+            },
+        )
+        .unwrap();
+    assert_eq!(ws.write_generation(c), before);
+    let done = job.run();
+    assert!(
+        ws.collection(c)
+            .unwrap()
+            .runtime
+            .env_vars("local")
+            .is_some()
+    );
+    let (result, save) = ws.finish_env_edit(done);
+    result.unwrap();
+    assert!(
+        ws.collection(c)
+            .unwrap()
+            .runtime
+            .env_vars("local")
+            .is_none()
+    );
+    save.unwrap().run().unwrap();
+    assert!(!read(dir.path(), ".local/state.toml").contains("local"));
+
+    // Nothing left to clear: nothing to save.
+    let job = ws
+        .begin_env_edit(
+            c,
+            EnvEdit::ClearRuntime {
+                env: Some("local".into()),
+            },
+        )
+        .unwrap();
+    let (result, save) = ws.finish_env_edit(job.run());
+    result.unwrap();
+    assert!(save.is_none());
+
+    // `None` clears the collection-wide values.
+    let job = ws
+        .begin_env_edit(c, EnvEdit::ClearRuntime { env: None })
+        .unwrap();
+    let (result, save) = ws.finish_env_edit(job.run());
+    result.unwrap();
+    assert!(save.is_some());
+    assert!(ws.collection(c).unwrap().runtime.collection.is_empty());
+}
+
+#[test]
+fn stale_env_edit_is_refused_but_the_runtime_follows_the_disk() {
+    let (dir, mut ws, c) = setup();
+    let job = ws
+        .begin_env_edit(
+            c,
+            EnvEdit::SetVar {
+                scope: local(),
+                name: "email".into(),
+                value: "new@x".into(),
+            },
+        )
+        .unwrap();
+    // Another write lands first.
+    ws.set_var(c, &VarScope::Collection, "other", "1".into())
+        .unwrap();
+    let generation = ws.write_generation(c);
+    let done = std::thread::spawn(move || job.run()).join().unwrap();
+    let (result, save) = ws.finish_env_edit(done);
+    assert!(
+        matches!(result, Err(WorkspaceError::StaleEnvEdit)),
+        "{result:?}"
+    );
+    assert!(ws.write_generation(c) > generation);
+    // The job's collection predates the other write, so it is not installed…
+    let rows = ws.env_rows(c, &local());
+    assert_eq!(
+        rows.iter().find(|r| r.name == "email").unwrap().value,
+        "dev@example.com"
+    );
+    assert!(read(dir.path(), "collection.toml").contains("other"));
+    // …but the write landed, so its override is dropped.
+    assert_eq!(email_override(&ws, c), None);
+    assert!(save.is_some());
+}
+
+#[test]
+fn failed_env_edit_keeps_the_override() {
+    let (dir, mut ws, c) = setup();
+    fs::write(dir.path().join("environments/local.toml"), "not = [toml").unwrap();
+    let job = ws
+        .begin_env_edit(
+            c,
+            EnvEdit::SetVar {
+                scope: local(),
+                name: "email".into(),
+                value: "new@x".into(),
+            },
+        )
+        .unwrap();
+    let (result, save) = ws.finish_env_edit(job.run());
+    assert!(result.is_err());
+    assert!(save.is_none());
+    assert_eq!(email_override(&ws, c).as_deref(), Some("runtime@x"));
+}
+
+#[test]
+fn set_secret_split_moves_the_value() {
+    let (dir, mut ws, c) = setup();
+    let job = ws
+        .begin_env_edit(
+            c,
+            EnvEdit::SetSecret {
+                env: "local".into(),
+                name: "email".into(),
+                secret: true,
+            },
+        )
+        .unwrap();
+    let (result, save) = ws.finish_env_edit(job.run());
+    result.unwrap();
+    assert!(save.is_none());
+    assert!(!read(dir.path(), "environments/local.toml").contains("dev@example.com"));
+    assert!(read(dir.path(), ".local/secrets/local.toml").contains("dev@example.com"));
+    let rows = ws.env_rows(c, &local());
+    assert!(rows.iter().find(|r| r.name == "email").unwrap().secret);
 }

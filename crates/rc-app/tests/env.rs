@@ -1,0 +1,604 @@
+use std::cell::RefCell;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use gpui_kit::base::Root;
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
+use rc_app::actions::{default_key, keymap};
+use rc_app::cookies::CookiesView;
+use rc_app::env::editor::{EnvEditor, EnvRowView};
+use rc_app::model::{ModelEvent, RunnerGlobal, WorkspaceModel};
+use rc_app::palette::{Situation, applies};
+use rc_app::shell::Shell;
+use rc_app::theme::load_themes;
+use rc_core::collection::RelPath;
+use rc_http::CookieInfo;
+use rc_testserver::TestServer;
+use rc_workspace::commands::{COMMANDS, CommandId};
+use rc_workspace::env_edit::{EnvEdit, VarScope};
+use rc_workspace::runs::Runner;
+use rc_workspace::settings::{ProxyPref, Settings};
+use rc_workspace::workspace::{CollectionId, RunState, TabId, Workspace, WorkspaceError};
+use tempfile::TempDir;
+
+const MASK: &str = "••••••";
+
+struct Setup<'a> {
+    dir: TempDir,
+    c: CollectionId,
+    model: Entity<WorkspaceModel>,
+    shell: Entity<Shell>,
+    vcx: &'a mut VisualTestContext,
+    /// Keeps the test server, and the HTTP runtime it runs on, alive.
+    server: Option<(TestServer, Arc<Runner>)>,
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let dest = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &dest);
+        } else {
+            fs::copy(entry.path(), dest).unwrap();
+        }
+    }
+}
+
+/// A window showing the shell over a copy of the `sample-api` fixture with
+/// `local` active and `state` as `.local/state.toml`. With `serve`, an HTTP
+/// runtime and a test server are running.
+fn open<'a>(cx: &'a mut TestAppContext, state: &str, serve: bool) -> Setup<'a> {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        load_themes(cx);
+        cx.bind_keys(keymap());
+    });
+    let dir = TempDir::new().unwrap();
+    let fixture =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../rc-core/tests/fixtures/sample-api");
+    copy_dir(&fixture, dir.path());
+    fs::write(dir.path().join(".local/state.toml"), state).unwrap();
+    let server = serve.then(|| {
+        let runner = Arc::new(Runner::new().unwrap());
+        let server = runner.handle().block_on(rc_testserver::spawn());
+        cx.executor().allow_parking();
+        cx.update(|cx| cx.set_global(RunnerGlobal(Arc::clone(&runner))));
+        (server, runner)
+    });
+    let mut settings = Settings::default();
+    settings.http.proxy = ProxyPref::Off;
+    let mut ws = Workspace::new(settings);
+    let c = ws.open_collection(dir.path()).unwrap();
+    ws.set_active_env(c, Some("local".to_string()));
+    let model = cx.new(|_| WorkspaceModel::new(ws, None));
+    let shell_model = model.clone();
+    let (root, vcx) = cx.add_window_view(move |window, cx| {
+        let shell = cx.new(|cx| Shell::new(shell_model, window, cx));
+        Root::new(shell, window, cx)
+    });
+    let shell = vcx.update(|_, cx| root.read(cx).view().clone().downcast::<Shell>().unwrap());
+    // Focus and blur events only reach an active window.
+    vcx.update(|window, _| window.activate_window());
+    vcx.run_until_parked();
+    Setup {
+        dir,
+        c,
+        model,
+        shell,
+        vcx,
+        server,
+    }
+}
+
+const OVERRIDES: &str = r#"[runtime.env.local]
+email = "runtime@x"
+password = "rt-secret"
+
+[runtime.env.staging]
+token = "T"
+"#;
+
+fn read(s: &Setup, rel: &str) -> String {
+    fs::read_to_string(RelPath::from(rel).to_path(s.dir.path())).unwrap_or_default()
+}
+
+/// Press the command's default key on this OS, then draw, as the app would
+/// (a dialog takes the focus when it is first drawn).
+fn press(s: &mut Setup, id: CommandId) {
+    let info = COMMANDS.iter().find(|c| c.id == id).unwrap();
+    s.vcx.simulate_keystrokes(default_key(info).unwrap());
+    s.vcx.run_until_parked();
+    s.vcx.update(|window, cx| window.render_frame(cx));
+    s.vcx.run_until_parked();
+}
+
+/// Open a tab and put the focus in its URL field.
+fn focus_url(s: &mut Setup) -> TabId {
+    let c = s.c;
+    let t = s.model.update(s.vcx, |m, cx| {
+        let t =
+            m.ws.open_request(c, &RelPath::from("users/list.toml"))
+                .unwrap();
+        cx.notify();
+        t
+    });
+    s.vcx.run_until_parked();
+    press(s, CommandId::FocusUrl);
+    t
+}
+
+/// Run `title` from the command palette.
+fn palette(s: &mut Setup, title: &str) {
+    press(s, CommandId::CommandPalette);
+    s.vcx.simulate_input(title);
+    s.vcx.run_until_parked();
+    s.vcx.simulate_keystrokes("enter");
+    s.vcx.run_until_parked();
+    s.vcx.update(|window, cx| window.render_frame(cx));
+    s.vcx.run_until_parked();
+}
+
+fn dialog_open(s: &mut Setup) -> bool {
+    s.vcx.update(|window, cx| window.has_active_dialog(cx))
+}
+
+fn label(s: &mut Setup, id: impl Into<gpui_kit::ElementId>) -> Option<String> {
+    let id = id.into();
+    s.vcx.update(|window, cx| {
+        window.render_frame(cx);
+        window
+            .try_find(id)
+            .and_then(|e| e.label().map(str::to_string))
+    })
+}
+
+/// Click `id` once it stays put: a dialog slides in over real time.
+fn click(s: &mut Setup, id: impl Into<gpui_kit::ElementId>) {
+    let id = id.into();
+    let start = Instant::now();
+    let mut last = None;
+    loop {
+        let bounds = s.vcx.update(|window, cx| {
+            window.render_frame(cx);
+            window.try_find(id.clone()).map(|e| e.bounds())
+        });
+        if bounds.is_some() && bounds == last {
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "{id:?} keeps moving"
+        );
+        last = bounds;
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    s.vcx.update(|window, cx| window.click(id, cx));
+    s.vcx.run_until_parked();
+}
+
+fn active_env(s: &mut Setup) -> Option<String> {
+    let c = s.c;
+    s.model
+        .read_with(s.vcx, |m, _| m.ws.collection(c).unwrap().active_env.clone())
+}
+
+fn editor(s: &mut Setup) -> Entity<EnvEditor> {
+    let shell = s.shell.clone();
+    s.vcx
+        .update(|_, cx| shell.read(cx).env_editor().expect("editor open"))
+}
+
+fn rows(s: &mut Setup) -> Vec<EnvRowView> {
+    let editor = editor(s);
+    s.vcx.update(|_, cx| editor.read(cx).rows(cx))
+}
+
+fn row(s: &mut Setup, name: &str) -> (usize, EnvRowView) {
+    rows(s)
+        .into_iter()
+        .enumerate()
+        .find(|(_, r)| r.name == name)
+        .unwrap_or_else(|| panic!("no row {name}"))
+}
+
+/// Focus the value field of row `ix`, select all and type `text`.
+fn type_value(s: &mut Setup, ix: usize, text: &str) {
+    let editor = editor(s);
+    s.vcx
+        .update(|window, cx| editor.update(cx, |e, cx| e.focus_value(ix, window, cx)));
+    // Focus changes (and so blurs) are noticed when the window draws.
+    s.vcx.update(|window, cx| window.render_frame(cx));
+    s.vcx.run_until_parked();
+    s.vcx.simulate_keystrokes("cmd-a");
+    s.vcx.simulate_input(text);
+    s.vcx.run_until_parked();
+}
+
+fn runtime_env(s: &mut Setup, env: &str) -> Option<Vec<String>> {
+    let c = s.c;
+    s.model.read_with(s.vcx, |m, _| {
+        m.ws.collection(c)
+            .unwrap()
+            .runtime
+            .env_vars(env)
+            .map(|v| v.keys().cloned().collect())
+    })
+}
+
+#[gpui_kit::test]
+fn switcher_changes_active_env(cx: &mut TestAppContext) {
+    let mut s = open(cx, "", false);
+    let switcher = s
+        .vcx
+        .update(|_, cx| s.shell.read(cx).env_switcher().clone());
+    let (items, selected) = s.vcx.update(|_, cx| {
+        let sw = switcher.read(cx);
+        (sw.items(cx), sw.selected(cx))
+    });
+    assert_eq!(items, ["No environment", "local", "staging"]);
+    assert_eq!(selected.as_deref(), Some("local"));
+
+    // ⌘E focuses and opens it: Down moves to `staging`, Enter picks it.
+    press(&mut s, CommandId::SwitchEnvironment);
+    s.vcx.simulate_keystrokes("down enter");
+    s.vcx.run_until_parked();
+    assert_eq!(active_env(&mut s).as_deref(), Some("staging"));
+
+    press(&mut s, CommandId::SwitchEnvironment);
+    s.vcx.simulate_keystrokes("up up enter");
+    s.vcx.run_until_parked();
+    assert_eq!(active_env(&mut s), None);
+    let selected = s.vcx.update(|_, cx| switcher.read(cx).selected(cx));
+    assert_eq!(selected.as_deref(), Some("No environment"));
+
+    // A change elsewhere shows up in the switcher.
+    let c = s.c;
+    s.model.update(s.vcx, |m, cx| {
+        m.ws.set_active_env(c, Some("local".into()));
+        cx.notify();
+    });
+    s.vcx.run_until_parked();
+    let selected = s.vcx.update(|_, cx| switcher.read(cx).selected(cx));
+    assert_eq!(selected.as_deref(), Some("local"));
+}
+
+#[gpui_kit::test]
+fn editor_masks_secrets_by_default(cx: &mut TestAppContext) {
+    let mut s = open(cx, OVERRIDES, false);
+    press(&mut s, CommandId::EditEnvironment);
+    assert!(dialog_open(&mut s));
+    let editor = editor(&mut s);
+    let (scopes, scope) = s.vcx.update(|_, cx| {
+        let e = editor.read(cx);
+        (e.scopes().to_vec(), e.scope().clone())
+    });
+    assert_eq!(
+        scopes,
+        [
+            VarScope::Collection,
+            VarScope::Environment("local".into()),
+            VarScope::Environment("staging".into()),
+        ]
+    );
+    assert_eq!(scope, VarScope::Environment("local".into()));
+
+    let (ix, password) = row(&mut s, "password");
+    assert!(password.secret && password.masked);
+    let marker = format!("overridden at runtime: {MASK}");
+    assert_eq!(password.marker.as_deref(), Some(marker.as_str()));
+    assert_eq!(label(&mut s, ("env-runtime", ix)), Some(marker.clone()));
+    let (_, email) = row(&mut s, "email");
+    assert!(!email.secret && !email.masked);
+    assert_eq!(
+        email.marker.as_deref(),
+        Some("overridden at runtime: runtime@x")
+    );
+
+    // The eye reveals the value and the runtime value, and hides them again.
+    click(&mut s, ("env-eye", ix));
+    let (_, password) = row(&mut s, "password");
+    assert!(!password.masked);
+    assert_eq!(
+        password.marker.as_deref(),
+        Some("overridden at runtime: rt-secret")
+    );
+    click(&mut s, ("env-eye", ix));
+    assert!(row(&mut s, "password").1.masked);
+    // Non-secret rows have no eye.
+    let (email_ix, _) = row(&mut s, "email");
+    assert!(label(&mut s, ("env-eye", email_ix)).is_none());
+}
+
+#[gpui_kit::test]
+fn editing_var_clears_override_marker(cx: &mut TestAppContext) {
+    let mut s = open(cx, OVERRIDES, false);
+    press(&mut s, CommandId::EditEnvironment);
+    let (ix, email) = row(&mut s, "email");
+    assert_eq!(email.value, "dev@example.com");
+    assert!(label(&mut s, ("env-runtime", ix)).is_some());
+
+    // Typing alone changes nothing; Enter applies.
+    type_value(&mut s, ix, "new@x");
+    assert!(read(&s, "environments/local.toml").contains("dev@example.com"));
+    s.vcx.simulate_keystrokes("enter");
+    s.vcx.run_until_parked();
+    assert!(read(&s, "environments/local.toml").contains("new@x"));
+    let (ix, email) = row(&mut s, "email");
+    assert_eq!((email.value.as_str(), email.marker), ("new@x", None));
+    assert!(label(&mut s, ("env-runtime", ix)).is_none());
+    assert!(!read(&s, ".local/state.toml").contains("runtime@x"));
+    assert!(read(&s, ".local/state.toml").contains("rt-secret"));
+
+    // Leaving the field applies too.
+    let (base, _) = row(&mut s, "baseUrl");
+    type_value(&mut s, base, "http://blurred");
+    let (password, _) = row(&mut s, "password");
+    type_value(&mut s, password, "p2");
+    assert!(read(&s, "environments/local.toml").contains("http://blurred"));
+    // The secret, applied on Enter, goes to the secrets file only.
+    s.vcx.simulate_keystrokes("enter");
+    s.vcx.run_until_parked();
+    assert!(read(&s, ".local/secrets/local.toml").contains("p2"));
+    assert!(!read(&s, "environments/local.toml").contains("p2"));
+    assert!(!read(&s, ".local/state.toml").contains("rt-secret"));
+
+    // The add row creates a variable.
+    let editor = editor(&mut s);
+    s.vcx
+        .update(|window, cx| editor.update(cx, |e, cx| e.focus_add_name(window, cx)));
+    s.vcx.simulate_input("added");
+    s.vcx.run_until_parked();
+    // Moving to the value field doesn't add it yet.
+    s.vcx
+        .update(|window, cx| editor.update(cx, |e, cx| e.focus_add_value(window, cx)));
+    s.vcx.update(|window, cx| window.render_frame(cx));
+    s.vcx.run_until_parked();
+    assert!(!read(&s, "environments/local.toml").contains("added"));
+    s.vcx.simulate_input("v1");
+    s.vcx.simulate_keystrokes("enter");
+    s.vcx.run_until_parked();
+    assert!(read(&s, "environments/local.toml").contains("added = \"v1\""));
+    assert_eq!(row(&mut s, "added").1.value, "v1");
+
+    // Delete removes it.
+    let (added, _) = row(&mut s, "added");
+    click(&mut s, ("env-delete", added));
+    assert!(!read(&s, "environments/local.toml").contains("added"));
+    assert!(rows(&mut s).iter().all(|r| r.name != "added"));
+}
+
+#[gpui_kit::test]
+fn marker_clear_drops_the_override(cx: &mut TestAppContext) {
+    let mut s = open(cx, OVERRIDES, false);
+    press(&mut s, CommandId::EditEnvironment);
+    let (ix, _) = row(&mut s, "email");
+    click(&mut s, ("env-runtime-clear", ix));
+    assert_eq!(row(&mut s, "email").1.marker, None);
+    assert_eq!(row(&mut s, "email").1.value, "dev@example.com");
+    assert!(!read(&s, ".local/state.toml").contains("runtime@x"));
+    assert!(read(&s, ".local/state.toml").contains("rt-secret"));
+}
+
+#[gpui_kit::test]
+fn toggle_secret_moves_value(cx: &mut TestAppContext) {
+    let mut s = open(cx, "", false);
+    press(&mut s, CommandId::EditEnvironment);
+    let (ix, email) = row(&mut s, "email");
+    assert!(!email.secret);
+    click(&mut s, ("env-secret", ix));
+    let env_file = read(&s, "environments/local.toml");
+    assert!(!env_file.contains("dev@example.com"), "{env_file}");
+    assert!(read(&s, ".local/secrets/local.toml").contains("dev@example.com"));
+    let (_, email) = row(&mut s, "email");
+    assert!(email.secret && email.masked);
+    assert_eq!(email.value, "dev@example.com");
+
+    // And back.
+    let (ix, _) = row(&mut s, "email");
+    click(&mut s, ("env-secret", ix));
+    assert!(read(&s, "environments/local.toml").contains("dev@example.com"));
+    assert!(!read(&s, ".local/secrets/local.toml").contains("dev@example.com"));
+    // The collection scope has no secrets.
+    click(&mut s, ("env-scope", 0usize));
+    assert!(label(&mut s, ("env-secret", 0usize)).is_none());
+}
+
+#[gpui_kit::test]
+fn clear_runtime_values_command(cx: &mut TestAppContext) {
+    let mut s = open(cx, OVERRIDES, false);
+    // From the palette, with the focus in the URL field.
+    focus_url(&mut s);
+    palette(&mut s, "Clear Runtime Values");
+    assert!(!dialog_open(&mut s));
+    assert_eq!(runtime_env(&mut s, "local"), None);
+    assert_eq!(
+        runtime_env(&mut s, "staging"),
+        Some(vec!["token".to_string()])
+    );
+    let state = read(&s, ".local/state.toml");
+    assert!(
+        !state.contains("runtime@x") && state.contains("token"),
+        "{state}"
+    );
+
+    // The editor's button clears the environment it shows.
+    press(&mut s, CommandId::EditEnvironment);
+    click(&mut s, ("env-scope", 2usize));
+    click(&mut s, "env-clear-runtime");
+    assert_eq!(runtime_env(&mut s, "staging"), None);
+    assert!(!read(&s, ".local/state.toml").contains("token"));
+}
+
+#[gpui_kit::test]
+fn palette_dispatches_env_commands(cx: &mut TestAppContext) {
+    let mut s = open(cx, "", false);
+    focus_url(&mut s);
+    palette(&mut s, "Switch Environment");
+    let switcher = s
+        .vcx
+        .update(|_, cx| s.shell.read(cx).env_switcher().clone());
+    let focused = s
+        .vcx
+        .update(|window, cx| switcher.read(cx).contains_focus(window, cx));
+    assert!(focused);
+    s.vcx.simulate_keystrokes("down enter");
+    s.vcx.run_until_parked();
+    assert_eq!(active_env(&mut s).as_deref(), Some("staging"));
+
+    focus_url(&mut s);
+    palette(&mut s, "Edit Environment");
+    assert!(dialog_open(&mut s));
+    let scope = {
+        let editor = editor(&mut s);
+        s.vcx.update(|_, cx| editor.read(cx).scope().clone())
+    };
+    assert_eq!(scope, VarScope::Environment("staging".into()));
+}
+
+fn send_set_cookie(s: &mut Setup, t: TabId) {
+    let base = s.server.as_ref().unwrap().0.base_url.clone();
+    s.model.update(s.vcx, |m, cx| {
+        m.ws.update_draft(t, |r| r.url = format!("{base}/set-cookie/sid/abc"));
+        m.send(t, cx);
+    });
+    let start = Instant::now();
+    loop {
+        s.vcx.run_until_parked();
+        let done = s.model.read_with(s.vcx, |m, _| {
+            matches!(m.ws.tab(t).unwrap().run, RunState::Done(_))
+        });
+        if done {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(5), "run not done");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn jar(s: &mut Setup) -> Vec<CookieInfo> {
+    let c = s.c;
+    s.model
+        .read_with(s.vcx, |m, _| m.ws.collection(c).unwrap().engine.cookies())
+}
+
+fn cookies_view(s: &mut Setup) -> Entity<CookiesView> {
+    let shell = s.shell.clone();
+    s.vcx
+        .update(|_, cx| shell.read(cx).cookies().expect("cookies open"))
+}
+
+#[gpui_kit::test]
+fn cookies_dialog_lists_and_clears(cx: &mut TestAppContext) {
+    let mut s = open(cx, "", true);
+    let t = focus_url(&mut s);
+    send_set_cookie(&mut s, t);
+    assert_eq!(jar(&mut s).len(), 1);
+
+    press(&mut s, CommandId::FocusUrl);
+    palette(&mut s, "Show Cookies");
+    assert!(dialog_open(&mut s));
+    let view = cookies_view(&mut s);
+    let listed = s.vcx.update(|_, cx| view.read(cx).cookies().to_vec());
+    assert_eq!(listed.len(), 1);
+    let cookie = &listed[0];
+    assert_eq!(
+        (
+            cookie.name.as_str(),
+            cookie.value.as_str(),
+            cookie.path.as_str()
+        ),
+        ("sid", "abc", "/")
+    );
+    assert_eq!(cookie.domain, "127.0.0.1");
+    assert_eq!(
+        label(&mut s, ("cookie", 0usize)).as_deref(),
+        Some("sid = abc · 127.0.0.1 · /")
+    );
+
+    click(&mut s, "cookies-clear");
+    assert!(jar(&mut s).is_empty());
+    let listed = s.vcx.update(|_, cx| view.read(cx).cookies().len());
+    assert_eq!(listed, 0);
+    assert!(label(&mut s, ("cookie", 0usize)).is_none());
+    s.vcx.simulate_keystrokes("escape");
+    s.vcx.run_until_parked();
+    assert!(!dialog_open(&mut s));
+
+    // The Clear Cookies command, from the palette with the focus in the URL.
+    send_set_cookie(&mut s, t);
+    assert_eq!(jar(&mut s).len(), 1);
+    press(&mut s, CommandId::FocusUrl);
+    palette(&mut s, "Clear Cookies");
+    assert!(jar(&mut s).is_empty());
+}
+
+#[test]
+fn env_and_cookie_commands_need_a_collection() {
+    let none = Situation::default();
+    let collection = Situation {
+        has_collection: true,
+        ..none
+    };
+    for id in [
+        CommandId::SwitchEnvironment,
+        CommandId::EditEnvironment,
+        CommandId::ClearRuntimeValues,
+        CommandId::ShowCookies,
+        CommandId::ClearCookies,
+    ] {
+        assert!(!applies(id, none), "{id:?}");
+        assert!(applies(id, collection), "{id:?}");
+    }
+}
+
+#[gpui_kit::test]
+fn stale_env_edit_reloads(cx: &mut TestAppContext) {
+    let s = open(cx, OVERRIDES, false);
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&events);
+    let _sub = s.vcx.update(|_, cx| {
+        cx.subscribe(&s.model, move |_, event: &ModelEvent, _| {
+            if let ModelEvent::EnvEditFinished { result, .. } = event {
+                sink.borrow_mut()
+                    .push(result.as_ref().map_err(|e| e.to_string()).err());
+            }
+        })
+    });
+    let c = s.c;
+    s.model.update(s.vcx, |m, cx| {
+        let edit = EnvEdit::SetVar {
+            scope: VarScope::Environment("local".into()),
+            name: "email".into(),
+            value: "queued@x".into(),
+        };
+        m.queue_env_edit(c, edit, cx);
+        // A write on the UI thread lands while the queued one runs.
+        m.ws.set_var(c, &VarScope::Collection, "other", "1".into())
+            .unwrap();
+    });
+    s.vcx.run_until_parked();
+    assert_eq!(
+        *events.borrow(),
+        [Some(WorkspaceError::StaleEnvEdit.to_string())]
+    );
+    // The reload brings in both writes, and the override is gone.
+    let (email, other) = s.model.read_with(s.vcx, |m, _| {
+        let rows = m.ws.env_rows(c, &VarScope::Environment("local".into()));
+        let email = rows.into_iter().find(|r| r.name == "email").unwrap();
+        let col = m.ws.env_rows(c, &VarScope::Collection);
+        (email, col.into_iter().any(|r| r.name == "other"))
+    });
+    assert_eq!(
+        (email.value.as_str(), email.runtime_override),
+        ("queued@x", None)
+    );
+    assert!(other);
+    assert!(!read(&s, ".local/state.toml").contains("runtime@x"));
+}

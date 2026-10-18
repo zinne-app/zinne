@@ -13,13 +13,19 @@ use gpui_kit::{
     Window, div, px,
 };
 use rc_workspace::commands::CommandId;
+use rc_workspace::env_edit::EnvEdit;
 use rc_workspace::settings::{DockSide, Settings, ThemeChoice};
 use rc_workspace::workspace::{RunState, TabId};
 
 use crate::actions::{
-    Cancel, CloseTab, CommandPalette, FindRequest, FocusUrl, NextTab, PrevTab, Send, ThemeFrappe,
+    Cancel, ClearCookies, ClearRuntimeValues, CloseTab, CommandPalette, EditEnvironment,
+    FindRequest, FocusUrl, NextTab, PrevTab, Send, ShowCookies, SwitchEnvironment, ThemeFrappe,
     ThemeLatte, ThemeMacchiato, ThemeMocha, ThemeSystem, ToggleDockSide, ToggleSidebar, key_label,
 };
+use crate::cookies::{CookiesView, clear_cookies};
+use crate::env::current_collection;
+use crate::env::editor::EnvEditor;
+use crate::env::switcher::EnvSwitcher;
 use crate::finder::Finder;
 use crate::model::WorkspaceModel;
 use crate::palette::Palette;
@@ -39,8 +45,11 @@ pub struct Shell {
     url_bar: Entity<UrlBar>,
     request_editor: Entity<RequestEditor>,
     response_dock: Entity<ResponseDock>,
+    env_switcher: Entity<EnvSwitcher>,
     finder: Option<WeakEntity<Finder>>,
     palette: Option<WeakEntity<Palette>>,
+    env_editor: Option<WeakEntity<EnvEditor>>,
+    cookies: Option<WeakEntity<CookiesView>>,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -57,6 +66,7 @@ impl Shell {
         let url_bar = cx.new(|cx| UrlBar::new(model.clone(), window, cx));
         let request_editor = cx.new(|cx| RequestEditor::new(model.clone(), window, cx));
         let response_dock = cx.new(|cx| ResponseDock::new(model.clone(), window, cx));
+        let env_switcher = cx.new(|cx| EnvSwitcher::new(model.clone(), window, cx));
         let subscriptions = vec![
             cx.observe(&model, |_, _, cx| cx.notify()),
             cx.observe_window_appearance(window, |this, window, cx| {
@@ -71,8 +81,11 @@ impl Shell {
             url_bar,
             request_editor,
             response_dock,
+            env_switcher,
             finder: None,
             palette: None,
+            env_editor: None,
+            cookies: None,
             focus,
             _subscriptions: subscriptions,
         }
@@ -92,6 +105,20 @@ impl Shell {
 
     pub fn response_dock(&self) -> &Entity<ResponseDock> {
         &self.response_dock
+    }
+
+    pub fn env_switcher(&self) -> &Entity<EnvSwitcher> {
+        &self.env_switcher
+    }
+
+    /// The open variables editor, if any.
+    pub fn env_editor(&self) -> Option<Entity<EnvEditor>> {
+        self.env_editor.as_ref()?.upgrade()
+    }
+
+    /// The open cookies dialog, if any.
+    pub fn cookies(&self) -> Option<Entity<CookiesView>> {
+        self.cookies.as_ref()?.upgrade()
     }
 
     /// The open request finder, if any.
@@ -118,6 +145,57 @@ impl Shell {
             cx,
         );
         self.palette = Some(palette.downgrade());
+    }
+
+    fn switch_environment(
+        &mut self,
+        _: &SwitchEnvironment,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if current_collection(&self.model.read(cx).ws).is_some() {
+            self.env_switcher
+                .update(cx, |switcher, cx| switcher.open(window, cx));
+        }
+    }
+
+    fn edit_environment(
+        &mut self,
+        _: &EditEnvironment,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let editor = EnvEditor::open(self.model.clone(), window, cx);
+        self.env_editor = editor.map(|e| e.downgrade());
+    }
+
+    /// Clears the runtime values of the current collection's active
+    /// environment, or its collection-wide ones under "No environment".
+    fn clear_runtime_values(
+        &mut self,
+        _: &ClearRuntimeValues,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.model.update(cx, |m, cx| {
+            let Some(c) = current_collection(&m.ws) else {
+                return;
+            };
+            let env = m.ws.collection(c).and_then(|o| o.active_env.clone());
+            m.queue_env_edit(c, EnvEdit::ClearRuntime { env }, cx);
+        });
+    }
+
+    fn show_cookies(&mut self, _: &ShowCookies, window: &mut Window, cx: &mut Context<Self>) {
+        let view = CookiesView::open(self.model.clone(), window, cx);
+        self.cookies = view.map(|v| v.downgrade());
+    }
+
+    fn clear_cookies(&mut self, _: &ClearCookies, _: &mut Window, cx: &mut Context<Self>) {
+        self.model.update(cx, |m, cx| {
+            clear_cookies(&m.ws);
+            cx.notify();
+        });
     }
 
     fn active_tab(&self, cx: &App) -> Option<TabId> {
@@ -237,7 +315,15 @@ impl Shell {
                     .h_full()
                     .child(self.tab_bar.clone()),
             )
-            .child(div().id("env-switcher").test_support().w(px(200.)).h_full())
+            .child(
+                div()
+                    .id("env-switcher")
+                    .test_support()
+                    .w(px(200.))
+                    .flex_none()
+                    .px_2()
+                    .child(self.env_switcher.clone()),
+            )
     }
 
     fn render_main(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -315,6 +401,11 @@ impl Render for Shell {
             .on_action(cx.listener(Self::focus_url))
             .on_action(cx.listener(Self::find_request))
             .on_action(cx.listener(Self::command_palette))
+            .on_action(cx.listener(Self::switch_environment))
+            .on_action(cx.listener(Self::edit_environment))
+            .on_action(cx.listener(Self::clear_runtime_values))
+            .on_action(cx.listener(Self::show_cookies))
+            .on_action(cx.listener(Self::clear_cookies))
             .on_action(cx.listener(|this, _: &ThemeSystem, window, cx| {
                 this.set_theme(ThemeChoice::System, window, cx)
             }))

@@ -76,18 +76,16 @@ pub fn applies(id: CommandId, s: Situation) -> bool {
     match id {
         Send | Save | SaveAs | CloseTab | NextTab | PrevTab | FocusUrl | FindInBody => s.has_tab,
         Cancel => s.running,
-        SwitchEnvironment | EditEnvironment | ClearRuntimeValues | ReloadFromDisk => {
-            s.has_collection
-        }
+        SwitchEnvironment | EditEnvironment | ClearRuntimeValues | ShowCookies | ClearCookies
+        | ReloadFromDisk => s.has_collection,
         // The sidebar acts on its selection; see `routes_to_sidebar`.
         NewRequest | NewFolder | CloseCollection => s.selected != Selected::Nothing,
         RenameItem | DeleteItem | MoveItemUp | MoveItemDown => {
             matches!(s.selected, Selected::Folder | Selected::Request)
         }
         DuplicateItem => s.selected == Selected::Request,
-        FindRequest | CommandPalette | ToggleSidebar | ToggleDockSide | ShowCookies
-        | ClearCookies | OpenCollection | ThemeSystem | ThemeLatte | ThemeFrappe
-        | ThemeMacchiato | ThemeMocha | Quit => true,
+        FindRequest | CommandPalette | ToggleSidebar | ToggleDockSide | OpenCollection
+        | ThemeSystem | ThemeLatte | ThemeFrappe | ThemeMacchiato | ThemeMocha | Quit => true,
     }
 }
 
