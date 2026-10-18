@@ -23,6 +23,13 @@ pub trait Schema {
     fn ordered(&self, _path: &[&str]) -> bool {
         false
     }
+
+    /// Whether the parser ignores `key` in `table` (at `path`) given its sibling
+    /// values, e.g. a body `content` under a form body. Such stale keys are kept
+    /// while nothing else in their table changes, and removed once it does.
+    fn ignored(&self, _path: &[&str], _key: &str, _table: &dyn TableLike) -> bool {
+        false
+    }
 }
 
 /// Serialize `value` into a canonical document. Strings containing a newline
@@ -40,7 +47,8 @@ pub fn to_document<T: Serialize>(value: &T) -> DocumentMut {
 ///   differing tables and arrays of tables (by index) are reconciled recursively;
 /// - keys only in `fresh` are appended to their table, unless default-equivalent;
 /// - owned keys only in `target` are removed unless default-equivalent; unknown
-///   keys are kept. A table left empty by this is removed too, unless it carries
+///   keys are kept. Keys the parser ignores ([`Schema::ignored`]) are kept too
+///   while no value in their table changed. A table left empty by this is removed too, unless it carries
 ///   a comment;
 /// - tables whose order matters ([`Schema::ordered`]) follow `fresh`'s order.
 pub fn reconcile(target: &mut DocumentMut, fresh: &DocumentMut, schema: &dyn Schema) {
@@ -58,6 +66,10 @@ fn reconcile_table(
     path: &mut Vec<String>,
     schema: &dyn Schema,
 ) {
+    let changed = fresh.iter().any(|(key, f)| match target.get(key) {
+        Some(t) => plain(t) != plain(f),
+        None => !item_is_default(schema, path, key, f),
+    });
     for (key, f) in fresh.iter() {
         match target.get_mut(key) {
             Some(t) => reconcile_item(t, f, path, key, schema),
@@ -68,12 +80,27 @@ fn reconcile_table(
             }
         }
     }
+    remove_extra(target, fresh, path, schema, !changed);
+}
+
+/// Prune the owned keys of `target` that `fresh` lacks. With `keep_ignored`,
+/// keys the parser ignores stay.
+fn remove_extra(
+    target: &mut dyn TableLike,
+    fresh: &dyn TableLike,
+    path: &mut Vec<String>,
+    schema: &dyn Schema,
+    keep_ignored: bool,
+) {
     let extra: Vec<String> = target
         .iter()
         .map(|(k, _)| k.to_string())
         .filter(|k| !fresh.contains_key(k) && owns(schema, path, k))
         .collect();
     for key in extra {
+        if keep_ignored && schema.ignored(&as_strs(path), &key, &*target) {
+            continue;
+        }
         prune(target, &key, path, schema);
     }
 }
@@ -135,7 +162,7 @@ fn prune(target: &mut dyn TableLike, key: &str, path: &mut Vec<String>, schema: 
     if let Some(table) = item.as_table_like_mut() {
         let was_empty = table.is_empty();
         path.push(key.to_string());
-        reconcile_table(table, &Table::new(), path, schema);
+        remove_extra(table, &Table::new(), path, schema, false);
         path.pop();
         emptied = !was_empty && table.is_empty();
     }

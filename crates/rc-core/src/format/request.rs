@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use toml_edit::{DocumentMut, Item, Value};
+use toml_edit::{DocumentMut, Item, TableLike, Value};
 
 use super::kv::{KvTable, from_tables, to_tables};
 use super::write::{Schema, reconcile, to_document};
@@ -570,7 +570,28 @@ impl Schema for RequestSchema {
     }
 
     fn ordered(&self, path: &[&str]) -> bool {
-        struct_keys(path).is_none()
+        matches!(
+            path,
+            ["params" | "params_disabled" | "headers" | "headers_disabled"]
+                | ["body", "fields" | "fields_disabled"]
+        )
+    }
+
+    fn ignored(&self, path: &[&str], key: &str, table: &dyn TableLike) -> bool {
+        let kind = table.get("type").and_then(Item::as_str).unwrap_or_default();
+        let used: &[&str] = match (path, kind) {
+            (["auth"], "bearer") => &["token"],
+            (["auth"], "basic") => &["username", "password"],
+            (["auth"], "apikey") => &["key", "value", "in"],
+            (["auth"], _) => &[],
+            (["body"], "json" | "text" | "xml") => &["content"],
+            (["body"], "form-urlencoded") => &["fields", "fields_disabled"],
+            (["body"], "multipart") => &["part"],
+            (["body"], "file") => &["path"],
+            (["body"], _) => &[],
+            _ => return false,
+        };
+        key != "type" && !used.contains(&key)
     }
 
     fn is_default(&self, path: &[&str], key: &str, item: &Item) -> bool {

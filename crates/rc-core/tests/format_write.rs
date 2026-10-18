@@ -349,3 +349,52 @@ fn edits_into_implicit_dotted_and_inline_tables() {
     let out = write_request(&r, Some(src));
     assert_eq!(parse_request(&out).unwrap(), r, "\n{out}");
 }
+
+#[test]
+fn editing_one_assert_leaves_sibling_inline_value_untouched() {
+    let src = "url = \"u\"\n\n[[assert]]\nexpr = \"res.body\"\nop = \"eq\"\nvalue = { name = \"x\", age = 1 }\n\n[[assert]]\nexpr = \"res.status\"\nop = \"eq\"\nvalue = 200\n";
+    let mut r = parse_request(src).unwrap();
+    r.asserts[1].value = Some(json!(201));
+    let out = write_request(&r, Some(src));
+    assert_eq!(out, src.replace("value = 200", "value = 201"));
+}
+
+const STALE: &str = "url = \"u\"\n\n[auth]\ntype = \"bearer\"\ntoken = \"t\"\nusername = \"old\" # stale\n\n[body]\ntype = \"form-urlencoded\"\ncontent = \"old\" # stale\n\n[body.fields]\na = \"1\"\n";
+
+#[test]
+fn stale_ignored_keys_survive_an_unchanged_save() {
+    let r = parse_request(STALE).unwrap();
+    assert_eq!(write_request(&r, Some(STALE)), STALE);
+
+    // An edit elsewhere leaves the stale keys' tables alone.
+    let mut r = parse_request(STALE).unwrap();
+    r.url = "v".into();
+    let out = write_request(&r, Some(STALE));
+    assert_eq!(out, STALE.replace("url = \"u\"", "url = \"v\""));
+}
+
+#[test]
+fn stale_ignored_keys_go_when_their_table_changes() {
+    // Editing a form field changes [body]: its stale `content` goes.
+    let mut r = parse_request(STALE).unwrap();
+    let Body::FormUrlEncoded(fields) = &mut r.body else {
+        panic!("{:?}", r.body)
+    };
+    fields[0].value = "2".into();
+    let out = write_request(&r, Some(STALE));
+    assert!(!out.contains("content"), "\n{out}");
+    assert!(out.contains("username = \"old\""), "\n{out}");
+    assert_eq!(parse_request(&out).unwrap(), r);
+
+    // Switching the body type drops the now-ignored fields; editing the token
+    // drops the stale username.
+    let mut r = parse_request(STALE).unwrap();
+    r.body = Body::Json("{}".into());
+    r.auth = Auth::Bearer { token: "t2".into() };
+    let out = write_request(&r, Some(STALE));
+    assert!(
+        !out.contains("[body.fields]") && !out.contains("username"),
+        "\n{out}"
+    );
+    assert_eq!(parse_request(&out).unwrap(), r);
+}
