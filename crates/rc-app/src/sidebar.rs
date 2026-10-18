@@ -157,6 +157,8 @@ pub struct Sidebar {
     model: Entity<WorkspaceModel>,
     focus: FocusHandle,
     rows: Vec<Row>,
+    /// The [`Workspace::collections_revision`] the rows were built from.
+    built_revision: u64,
     /// Expansion the user chose; unlisted rows use their kind's default.
     expanded: HashMap<RowKey, bool>,
     selected: Option<RowKey>,
@@ -169,9 +171,13 @@ pub struct Sidebar {
 impl Sidebar {
     pub fn new(model: Entity<WorkspaceModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let subscriptions = vec![
-            cx.observe(&model, |this, _, cx| {
-                this.rebuild(cx);
-                cx.notify();
+            // Typing in a request notifies the model on every keystroke; only
+            // a change to the collections needs the rows rebuilt.
+            cx.observe(&model, |this, model, cx| {
+                if model.read(cx).ws.collections_revision() != this.built_revision {
+                    this.rebuild(cx);
+                    cx.notify();
+                }
             }),
             cx.subscribe_in(&model, window, |this, _, event, window, cx| match event {
                 ModelEvent::FileOpFinished { collection, result } => match result {
@@ -184,12 +190,14 @@ impl Sidebar {
                         Notification::error(format!("Could not reload the collection: {error}"));
                     window.push_notification(note, cx);
                 }
+                _ => {}
             }),
         ];
         let mut sidebar = Sidebar {
             model,
             focus: cx.focus_handle(),
             rows: Vec::new(),
+            built_revision: 0,
             expanded: HashMap::new(),
             selected: None,
             editing: None,
@@ -266,6 +274,7 @@ impl Sidebar {
     /// folders collapsed, problem lists expanded.
     fn rebuild(&mut self, cx: &App) {
         let ws = &self.model.read(cx).ws;
+        self.built_revision = ws.collections_revision();
         let mut rows = Vec::new();
         for open in ws.collections() {
             let c = open.id;
@@ -1014,7 +1023,7 @@ fn tab_count(n: usize) -> String {
     }
 }
 
-fn message_element(id: &'static str, text: SharedString) -> impl IntoElement {
+pub(crate) fn message_element(id: &'static str, text: SharedString) -> impl IntoElement {
     div()
         .id(id)
         .aria_label(text.clone())

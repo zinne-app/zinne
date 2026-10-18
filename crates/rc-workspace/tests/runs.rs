@@ -288,3 +288,20 @@ async fn apply_run_result_defers_save() {
         .unwrap();
     assert!(fs::read_to_string(&state).unwrap().contains("T1"));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn abandoned_run_returns_tab_to_idle() {
+    let (_server, _dir, mut ws, c) = setup().await;
+    let t = ws.open_request(c, &p("users/list.toml")).unwrap();
+    ws.update_draft(t, |r| r.url = "{{baseUrl}}/slow/1000".into());
+    let first = ws.start_run(t, &Handle::current()).unwrap();
+    let second = ws.start_run(t, &Handle::current()).unwrap();
+    // Only the current run can be abandoned.
+    assert!(!ws.abandon_run(t, first.run_id));
+    assert!(matches!(ws.tab(t).unwrap().run, RunState::Running { .. }));
+    assert!(ws.abandon_run(t, second.run_id));
+    assert!(matches!(ws.tab(t).unwrap().run, RunState::Idle));
+    // Its result, should it still arrive, is stale.
+    second.join.abort();
+    assert!(!ws.abandon_run(t, second.run_id));
+}

@@ -1,0 +1,426 @@
+//! The URL bar of the active tab: method select, URL input, Send/Cancel, and
+//! the variables strip with one chip per `{{var}}` in the URL.
+
+use std::collections::HashSet;
+
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::searchable_list::{
+    SearchableListChange, SearchableListDelegate, SearchableListItem,
+};
+use gpui_kit::component::select::{Select, SelectEvent, SelectState};
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{
+    ActiveTheme as _, Icon, IconName, IndexPath, Sizable as _, h_flex, v_flex,
+};
+use gpui_kit::{
+    App, AppContext as _, Context, Entity, Focusable as _, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Task, TestSupportExt as _, Window, div, prelude::FluentBuilder as _,
+    px,
+};
+use rc_core::model::Method;
+use rc_core::vars::VarSource;
+use rc_workspace::env_edit::VarChip;
+use rc_workspace::workspace::{RunState, TabId};
+
+use crate::model::WorkspaceModel;
+
+/// What a secret's value shows until it is revealed.
+const MASK: &str = "••••••";
+
+/// The method choices: the known methods, any custom one in use, and while
+/// searching, the typed text as a custom method.
+pub struct MethodList {
+    names: Vec<SharedString>,
+    matched: Vec<SharedString>,
+}
+
+impl MethodList {
+    fn new(custom: Option<&str>) -> MethodList {
+        let mut names: Vec<SharedString> = Method::KNOWN
+            .iter()
+            .map(|m| SharedString::from(m.as_str().to_string()))
+            .collect();
+        names.extend(custom.map(|c| SharedString::from(c.to_string())));
+        MethodList {
+            matched: names.clone(),
+            names,
+        }
+    }
+}
+
+/// An HTTP token (RFC 9110), which is what a method name must be.
+fn is_token(s: &str) -> bool {
+    !s.is_empty()
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "!#$%&'*+-.^_`|~".contains(c))
+}
+
+impl SearchableListDelegate for MethodList {
+    type Item = SharedString;
+
+    fn items_count(&self, _: usize) -> usize {
+        self.matched.len()
+    }
+
+    fn item(&self, ix: IndexPath) -> Option<&SharedString> {
+        self.matched.get(ix.row)
+    }
+
+    fn position<V>(&self, value: &V) -> Option<IndexPath>
+    where
+        Self::Item: SearchableListItem<Value = V>,
+        V: PartialEq,
+    {
+        self.matched
+            .iter()
+            .position(|m| m.value() == value)
+            .map(|ix| IndexPath::default().row(ix))
+    }
+
+    fn perform_search(&mut self, query: &str, _: &mut Window, _: &mut App) -> Task<()> {
+        let typed = query.trim().to_ascii_uppercase();
+        self.matched = self
+            .names
+            .iter()
+            .filter(|n| n.to_ascii_uppercase().contains(&typed))
+            .cloned()
+            .collect();
+        if is_token(&typed) && !self.names.iter().any(|n| n.to_ascii_uppercase() == typed) {
+            self.matched.push(typed.into());
+        }
+        Task::ready(())
+    }
+
+    fn on_will_change(
+        &mut self,
+        selection: &mut Vec<(IndexPath, SharedString)>,
+        changes: &[SearchableListChange],
+    ) {
+        // Single choice: the picked item replaces the selection. A typed
+        // method becomes a regular entry, so it is still listed once the
+        // search clears.
+        selection.clear();
+        for change in changes {
+            if let SearchableListChange::Select { index } = change
+                && let Some(item) = self.item(*index).cloned()
+            {
+                if !self.names.contains(&item) {
+                    self.names.push(item.clone());
+                }
+                selection.push((*index, item));
+            }
+        }
+    }
+}
+
+/// How a chip renders: its text, its tooltip, and whether it is unresolved.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChipView {
+    pub label: SharedString,
+    pub tooltip: SharedString,
+    pub unresolved: bool,
+    pub secret: bool,
+}
+
+/// The tooltip name of a variable layer; `env` is the active environment.
+pub fn source_label(source: VarSource, env: Option<&str>) -> String {
+    match source {
+        VarSource::RuntimeEnv => match env {
+            Some(env) => format!("runtime ({env})"),
+            None => "runtime".to_string(),
+        },
+        VarSource::RuntimeCollection => "runtime (collection)".to_string(),
+        VarSource::Secret => "secret".to_string(),
+        VarSource::Environment => "environment".to_string(),
+        VarSource::Collection => "collection".to_string(),
+        VarSource::Dynamic => "dynamic".to_string(),
+    }
+}
+
+/// `name = value`, the value masked for a secret unless `revealed`;
+/// `name (unresolved)` when no layer defines it.
+pub fn chip_view(chip: &VarChip, env: Option<&str>, revealed: bool) -> ChipView {
+    let (label, tooltip) = match (&chip.value, chip.source) {
+        (Some(value), Some(source)) => {
+            let value = if chip.secret && !revealed {
+                MASK
+            } else {
+                value
+            };
+            (
+                format!("{} = {value}", chip.name),
+                source_label(source, env),
+            )
+        }
+        _ => (
+            format!("{} (unresolved)", chip.name),
+            "unresolved".to_string(),
+        ),
+    };
+    ChipView {
+        label: label.into(),
+        tooltip: tooltip.into(),
+        unresolved: chip.value.is_none(),
+        secret: chip.secret,
+    }
+}
+
+/// The chip's text colour: the theme's danger colour when unresolved.
+pub fn chip_color(view: &ChipView, cx: &App) -> Hsla {
+    if view.unresolved {
+        cx.theme().danger
+    } else {
+        cx.theme().secondary_foreground
+    }
+}
+
+pub struct UrlBar {
+    model: Entity<WorkspaceModel>,
+    method: Entity<SelectState<MethodList>>,
+    url: Entity<InputState>,
+    /// The tab the fields show.
+    shown: Option<TabId>,
+    chips: Vec<VarChip>,
+    /// Secret variables whose value the user revealed in this tab.
+    revealed: HashSet<String>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl UrlBar {
+    pub fn new(model: Entity<WorkspaceModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let url = cx.new(|cx| InputState::new(window, cx).placeholder("Enter a URL"));
+        let method = cx.new(|cx| {
+            SelectState::new(
+                MethodList::new(None),
+                Some(IndexPath::default()),
+                window,
+                cx,
+            )
+            .searchable(true)
+        });
+        let subscriptions = vec![
+            cx.observe_in(&model, window, |this, _, window, cx| this.sync(window, cx)),
+            cx.subscribe_in(&url, window, |this, _, event, _, cx| {
+                if let InputEvent::Change = event {
+                    this.url_changed(cx);
+                }
+            }),
+            cx.subscribe_in(&method, window, |this, _, event, _, cx| {
+                let SelectEvent::Confirm(Some(name)) = event else {
+                    return;
+                };
+                if let Some(tab) = this.shown {
+                    let method = Method::from_name(name);
+                    this.model.update(cx, |m, cx| {
+                        m.ws.update_draft(tab, |r| r.method = method);
+                        cx.notify();
+                    });
+                }
+            }),
+        ];
+        let mut bar = UrlBar {
+            model,
+            method,
+            url,
+            shown: None,
+            chips: Vec::new(),
+            revealed: HashSet::new(),
+            _subscriptions: subscriptions,
+        };
+        bar.sync(window, cx);
+        bar
+    }
+
+    /// The text in the URL field.
+    pub fn url_text(&self, cx: &App) -> String {
+        self.url.read(cx).value().to_string()
+    }
+
+    /// The method the select shows.
+    pub fn method_text(&self, cx: &App) -> Option<String> {
+        self.method.read(cx).selected_value().map(|v| v.to_string())
+    }
+
+    /// The chips as rendered, left to right.
+    pub fn chip_views(&self, cx: &App) -> Vec<ChipView> {
+        let ws = &self.model.read(cx).ws;
+        let env = self
+            .shown
+            .and_then(|t| ws.tab(t))
+            .and_then(|t| ws.collection(t.collection))
+            .and_then(|c| c.active_env.as_deref());
+        self.chips
+            .iter()
+            .map(|chip| chip_view(chip, env, self.revealed.contains(&chip.name)))
+            .collect()
+    }
+
+    pub fn focus_url(&self, window: &mut Window, cx: &mut App) {
+        self.url.focus_handle(cx).focus(window, cx);
+    }
+
+    /// Show the active tab's request. The fields are only rewritten when the
+    /// tab changed or its draft changed elsewhere (a reload, "Take disk"),
+    /// never while they already match, so typing is not disturbed.
+    fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let ws = &self.model.read(cx).ws;
+        let Some(tab) = ws.active_tab().and_then(|t| ws.tab(t)) else {
+            self.shown = None;
+            self.chips.clear();
+            return;
+        };
+        let (id, url, method) = (tab.id, tab.draft.url.clone(), tab.draft.method.clone());
+        self.chips = ws.var_chips(id, &url);
+        let switched = self.shown != Some(id);
+        if switched {
+            self.shown = Some(id);
+            self.revealed.clear();
+        }
+        if switched || self.url.read(cx).value() != url {
+            self.url.update(cx, |s, cx| s.set_value(url, window, cx));
+        }
+        if switched || self.method_text(cx).as_deref() != Some(method.as_str()) {
+            let custom = matches!(method, Method::Custom(_)).then_some(method.as_str());
+            let list = MethodList::new(custom);
+            let name = SharedString::from(method.as_str().to_string());
+            self.method.update(cx, |s, cx| {
+                s.set_items(list, window, cx);
+                s.set_selected_value(&name, window, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    fn url_changed(&mut self, cx: &mut Context<Self>) {
+        let Some(tab) = self.shown else {
+            return;
+        };
+        let url = self.url_text(cx);
+        self.model.update(cx, |m, cx| {
+            m.ws.update_draft(tab, |r| r.url = url);
+            cx.notify();
+        });
+    }
+
+    fn toggle_reveal(&mut self, name: &str, cx: &mut Context<Self>) {
+        if !self.revealed.remove(name) {
+            self.revealed.insert(name.to_string());
+        }
+        cx.notify();
+    }
+
+    fn render_chips(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let (bg, muted) = (theme.secondary, theme.muted_foreground);
+        let chips =
+            self.chip_views(cx)
+                .into_iter()
+                .zip(&self.chips)
+                .enumerate()
+                .map(|(ix, (view, chip))| {
+                    let color = chip_color(&view, cx);
+                    let revealed = self.revealed.contains(&chip.name);
+                    let name = chip.name.clone();
+                    let tooltip = view.tooltip.clone();
+                    h_flex()
+                        .id(("chip", ix))
+                        .aria_label(view.label.clone())
+                        .test_support()
+                        .gap_1()
+                        .px_1p5()
+                        .rounded_sm()
+                        .bg(bg)
+                        .text_xs()
+                        .text_color(color)
+                        .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+                        .child(view.label.clone())
+                        .when(view.secret, |el| {
+                            let label = if revealed { "Hide value" } else { "Show value" };
+                            el.child(
+                                div()
+                                    .id(("chip-eye", ix))
+                                    .aria_label(label)
+                                    .test_support()
+                                    .cursor_pointer()
+                                    .text_color(muted)
+                                    .child(
+                                        Icon::new(if revealed {
+                                            IconName::EyeOff
+                                        } else {
+                                            IconName::Eye
+                                        })
+                                        .xsmall(),
+                                    )
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.toggle_reveal(&name, cx)
+                                    })),
+                            )
+                        })
+                })
+                .collect::<Vec<_>>();
+        h_flex()
+            .id("var-chips")
+            .flex_wrap()
+            .gap_1()
+            .px_2()
+            .children(chips)
+    }
+}
+
+impl Render for UrlBar {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let ws = &self.model.read(cx).ws;
+        let tab = self.shown;
+        let running = tab
+            .and_then(|t| ws.tab(t))
+            .is_some_and(|t| matches!(t.run, RunState::Running { .. }));
+        let model = self.model.clone();
+        let action = if running {
+            div().id("cancel").test_support().child(
+                Button::new("cancel-button")
+                    .label("Cancel")
+                    .on_click(move |_, _, cx| {
+                        if let Some(tab) = tab {
+                            model.update(cx, |m, cx| {
+                                m.ws.cancel_run(tab);
+                                cx.notify();
+                            });
+                        }
+                    }),
+            )
+        } else {
+            div().id("send").test_support().child(
+                Button::new("send-button")
+                    .primary()
+                    .label("Send")
+                    .on_click(move |_, _, cx| {
+                        if let Some(tab) = tab {
+                            model.update(cx, |m, cx| m.send(tab, cx));
+                        }
+                    }),
+            )
+        };
+        v_flex()
+            .id("url-bar")
+            .gap_1()
+            .py_2()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .px_2()
+                    .child(
+                        div()
+                            .id("method-select")
+                            .test_support()
+                            .w(px(120.))
+                            .flex_none()
+                            .child(Select::new(&self.method).menu_width(px(160.))),
+                    )
+                    .child(div().id("url").flex_1().child(Input::new(&self.url)))
+                    .child(action),
+            )
+            .when(!self.chips.is_empty(), |el| el.child(self.render_chips(cx)))
+    }
+}

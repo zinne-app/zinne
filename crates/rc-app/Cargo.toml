@@ -12,3 +12,6 @@ gpui-kit = { version = "=0.7.3", features = ["tree-sitter", "tree-sitter-javascr
 [dev-dependencies]
 gpui-kit = { version = "=0.7.3", features = ["test-support"] }
 tempfile = { workspace = true }
+rc-testserver = { workspace = true }
+rc-http = { workspace = true }
+rc-runner = { workspace = true }

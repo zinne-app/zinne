@@ -570,3 +570,171 @@ fn tabs_under_lists_tabs_at_or_below_a_path() {
     // `auth` is not a prefix match for a sibling such as `authz`.
     assert_eq!(ws.tabs_under(c, &p("aut")).count(), 0);
 }
+
+#[test]
+fn save_split_writes_off_thread_then_marks_clean() {
+    let (dir, mut ws) = setup();
+    let c = ws.open_collection(dir.path()).unwrap();
+    let t = ws.open_request(c, &p("users/list.toml")).unwrap();
+    ws.update_draft(t, |r| r.url = "{{baseUrl}}/people".into());
+    let before = ws.write_generation(c);
+    let job = ws.begin_save(t).unwrap();
+    // `begin` records the write but touches no files.
+    assert_eq!(ws.write_generation(c), before + 1);
+    assert!(!read(dir.path(), "users/list.toml").contains("/people"));
+
+    let done = std::thread::spawn(move || job.run()).join().unwrap();
+    // The disk changed; the workspace has not been touched yet.
+    assert!(read(dir.path(), "users/list.toml").contains("/people"));
+    assert!(ws.tab(t).unwrap().is_dirty());
+
+    // An edit made while the save ran stays unsaved.
+    ws.update_draft(t, |r| r.name = "People".into());
+    ws.finish_save(done).unwrap();
+    let tab = ws.tab(t).unwrap();
+    assert_eq!(tab.saved.as_ref().unwrap().url, "{{baseUrl}}/people");
+    assert_eq!(tab.saved.as_ref().unwrap().name, "List users");
+    assert!(tab.is_dirty());
+    let col = &ws.collection(c).unwrap().collection;
+    assert_eq!(
+        col.request(&p("users/list.toml")).unwrap().url,
+        "{{baseUrl}}/people"
+    );
+
+    // The collection's fingerprint moved with the write: the next save goes through.
+    ws.save_tab(t).unwrap();
+    assert!(!ws.tab(t).unwrap().is_dirty());
+    assert!(read(dir.path(), "users/list.toml").contains("name = \"People\""));
+}
+
+#[test]
+fn begin_save_validates_before_touching_anything() {
+    let (dir, mut ws) = setup();
+    let c = ws.open_collection(dir.path()).unwrap();
+    let draft = ws.new_draft(c);
+    let before = ws.write_generation(c);
+    assert!(matches!(
+        ws.begin_save(draft),
+        Err(WorkspaceError::NeedsLocation)
+    ));
+    assert_eq!(ws.write_generation(c), before);
+
+    let t = ws.open_request(c, &p("users/list.toml")).unwrap();
+    ws.update_draft(t, |r| r.url = "{{baseUrl}}/mine".into());
+    fs::write(
+        p("users/list.toml").to_path(dir.path()),
+        "name = \"List users\"\nurl = \"{{baseUrl}}/theirs\"\n",
+    )
+    .unwrap();
+    ws.reload_collection(c).unwrap();
+    assert!(ws.tab(t).unwrap().conflict.is_some());
+    let before_conflict = ws.write_generation(c);
+    assert!(matches!(
+        ws.begin_save(t),
+        Err(WorkspaceError::ConflictPending)
+    ));
+
+    ws.force_close_tab(t);
+    assert!(ws.begin_save(t).is_err());
+    // Nothing was recorded as a write.
+    assert_eq!(ws.write_generation(c), before_conflict);
+}
+
+#[test]
+fn save_split_failure_keeps_the_tab_dirty() {
+    let (dir, mut ws) = setup();
+    let c = ws.open_collection(dir.path()).unwrap();
+    let t = ws.open_request(c, &p("users/list.toml")).unwrap();
+    ws.update_draft(t, |r| r.url = "{{baseUrl}}/mine".into());
+    let job = ws.begin_save(t).unwrap();
+    // Someone else edits the file before the job writes.
+    let file = p("users/list.toml").to_path(dir.path());
+    fs::write(
+        &file,
+        "name = \"List users\"\nurl = \"{{baseUrl}}/theirs\"\n",
+    )
+    .unwrap();
+    let done = std::thread::spawn(move || job.run()).join().unwrap();
+    assert!(matches!(ws.finish_save(done), Err(WorkspaceError::Save(_))));
+    assert!(ws.tab(t).unwrap().is_dirty());
+    assert!(fs::read_to_string(&file).unwrap().contains("/theirs"));
+}
+
+#[test]
+fn stale_save_is_refused_but_the_tab_follows_the_disk() {
+    let (dir, mut ws) = setup();
+    let c = ws.open_collection(dir.path()).unwrap();
+    let t = ws.open_request(c, &p("users/list.toml")).unwrap();
+    let login = ws.open_request(c, &p("auth/login.toml")).unwrap();
+    ws.update_draft(t, |r| r.url = "{{baseUrl}}/people".into());
+    let job = ws.begin_save(t).unwrap();
+    // Another write lands while the save is in flight.
+    ws.update_draft(login, |r| r.url = "{{baseUrl}}/signin".into());
+    ws.save_tab(login).unwrap();
+    let generation = ws.write_generation(c);
+
+    let done = std::thread::spawn(move || job.run()).join().unwrap();
+    assert!(matches!(
+        ws.finish_save(done),
+        Err(WorkspaceError::StaleSave)
+    ));
+    assert_eq!(ws.write_generation(c), generation);
+    // The collection is not installed: it predates the racing save, which is kept.
+    let col = &ws.collection(c).unwrap().collection;
+    assert_eq!(
+        col.request(&p("users/list.toml")).unwrap().url,
+        "{{baseUrl}}/users"
+    );
+    assert!(
+        col.request(&p("auth/login.toml"))
+            .unwrap()
+            .url
+            .ends_with("/signin")
+    );
+    // The write did land, so the tab records it as saved.
+    assert!(!ws.tab(t).unwrap().is_dirty());
+
+    // A reload brings the workspace in line without a conflict.
+    ws.reload_collection(c).unwrap();
+    let col = &ws.collection(c).unwrap().collection;
+    assert_eq!(
+        col.request(&p("users/list.toml")).unwrap().url,
+        "{{baseUrl}}/people"
+    );
+    let tab = ws.tab(t).unwrap();
+    assert!(tab.conflict.is_none());
+    assert!(!tab.is_dirty());
+}
+
+#[test]
+fn collections_revision_moves_with_collections_not_drafts() {
+    let (dir, mut ws) = setup();
+    let r0 = ws.collections_revision();
+    let c = ws.open_collection(dir.path()).unwrap();
+    let r1 = ws.collections_revision();
+    assert_ne!(r0, r1);
+
+    let t = ws.open_request(c, &p("users/list.toml")).unwrap();
+    ws.update_draft(t, |r| r.url = "{{baseUrl}}/people".into());
+    ws.activate_tab(t);
+    assert_eq!(ws.collections_revision(), r1);
+
+    ws.save_tab(t).unwrap();
+    let r2 = ws.collections_revision();
+    assert_ne!(r2, r1);
+    ws.file_op(
+        c,
+        FileOp::CreateFolder {
+            parent: RelPath::root(),
+            name: "admin".into(),
+        },
+    )
+    .unwrap();
+    let r3 = ws.collections_revision();
+    assert_ne!(r3, r2);
+    ws.reload_collection(c).unwrap();
+    let r4 = ws.collections_revision();
+    assert_ne!(r4, r3);
+    ws.force_close_collection(c);
+    assert_ne!(ws.collections_revision(), r4);
+}

@@ -1,16 +1,18 @@
 //! The app-wide workspace entity and the global tokio runner.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use gpui_kit::{AppContext as _, Context, EventEmitter, Global, Task};
 use rc_core::collection::{Collection, Folder, Node, RelPath};
-use rc_workspace::runs::Runner;
+use rc_workspace::runs::{RunTicket, Runner};
 use rc_workspace::settings::Settings;
-use rc_workspace::workspace::{CollectionId, FileOp, LoadedCollection, Workspace, WorkspaceError};
+use rc_workspace::workspace::{
+    CollectionId, FileOp, LoadedCollection, TabId, Workspace, WorkspaceError,
+};
 
 /// The headless workspace plus where its settings are saved. `settings_path`
 /// is `None` when there is nowhere to save, or the settings file was
@@ -19,20 +21,23 @@ pub struct WorkspaceModel {
     pub ws: Workspace,
     pub settings_path: Option<PathBuf>,
     saves: Arc<SaveOrder>,
-    /// File operations wait here and run one at a time, so each starts from
-    /// the collection the previous one left.
-    file_ops: VecDeque<(CollectionId, QueuedOp)>,
-    file_op_running: bool,
+    runtime_saves: Arc<SaveOrder>,
+    /// File operations and saves wait here and run one at a time, so each
+    /// starts from the collection the previous one left.
+    disk_ops: VecDeque<DiskOp>,
+    disk_op_running: bool,
 }
 
-enum QueuedOp {
-    Op(FileOp),
+enum DiskOp {
+    File(CollectionId, FileOp),
     /// Move `path` one place up (-1) or down (+1) among its siblings,
     /// resolved against the tree when the operation starts.
     Step {
+        c: CollectionId,
         path: RelPath,
         delta: isize,
     },
+    Save(TabId),
 }
 
 /// How many times a reload raced by a write is tried again.
@@ -49,6 +54,19 @@ pub enum ModelEvent {
         collection: CollectionId,
         error: WorkspaceError,
     },
+    /// A queued save finished. On failure the tab keeps its unsaved edits.
+    SaveFinished {
+        tab: TabId,
+        result: Result<(), WorkspaceError>,
+    },
+    /// A run's task died without a result; the tab is idle again.
+    RunFailed { tab: TabId, message: String },
+    /// A run's captures are applied, but `.local/state.toml` could not be
+    /// written.
+    RuntimeSaveFailed {
+        collection: CollectionId,
+        error: String,
+    },
 }
 
 impl EventEmitter<ModelEvent> for WorkspaceModel {}
@@ -58,12 +76,43 @@ pub struct RunnerGlobal(pub Arc<Runner>);
 
 impl Global for RunnerGlobal {}
 
-/// Background settings saves finish in any order; the gate makes sure an
-/// older snapshot never lands after a newer one.
+/// Background saves of a file finish in any order; the gate makes sure an
+/// older snapshot never lands after a newer one of the same file.
 #[derive(Default)]
 struct SaveOrder {
-    latest: AtomicU64,
-    lock: Mutex<()>,
+    next: AtomicU64,
+    /// The newest save started per file. Held only briefly.
+    latest: Mutex<HashMap<PathBuf, u64>>,
+    /// Held while writing, off the UI thread only.
+    write: Mutex<()>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl SaveOrder {
+    /// Record a new save of `file`; pass the result to [`SaveOrder::write_if_latest`].
+    fn begin(&self, file: &Path) -> u64 {
+        let generation = self.next.fetch_add(1, Ordering::SeqCst) + 1;
+        lock(&self.latest).insert(file.to_path_buf(), generation);
+        generation
+    }
+
+    /// Run `write` unless a newer save of `file` began; blocks on other
+    /// writes, so call it off the UI thread.
+    fn write_if_latest(
+        &self,
+        file: &Path,
+        generation: u64,
+        write: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<()> {
+        let _guard = lock(&self.write);
+        if lock(&self.latest).get(file) != Some(&generation) {
+            return Ok(());
+        }
+        write()
+    }
 }
 
 /// The settings to start with, from [`load_settings`].
@@ -106,8 +155,9 @@ impl WorkspaceModel {
             ws,
             settings_path,
             saves: Arc::default(),
-            file_ops: VecDeque::new(),
-            file_op_running: false,
+            runtime_saves: Arc::default(),
+            disk_ops: VecDeque::new(),
+            disk_op_running: false,
         }
     }
 
@@ -117,8 +167,8 @@ impl WorkspaceModel {
     /// changed meanwhile triggers a reload. Operations on a collection closed
     /// in the meantime are dropped silently.
     pub fn queue_file_op(&mut self, c: CollectionId, op: FileOp, cx: &mut Context<Self>) {
-        self.file_ops.push_back((c, QueuedOp::Op(op)));
-        self.next_file_op(cx);
+        self.disk_ops.push_back(DiskOp::File(c, op));
+        self.next_disk_op(cx);
     }
 
     /// Queue moving `path` one place up (`delta` -1) or down (+1) within its
@@ -131,31 +181,80 @@ impl WorkspaceModel {
         delta: isize,
         cx: &mut Context<Self>,
     ) {
-        self.file_ops.push_back((c, QueuedOp::Step { path, delta }));
-        self.next_file_op(cx);
+        self.disk_ops.push_back(DiskOp::Step { c, path, delta });
+        self.next_disk_op(cx);
     }
 
-    fn next_file_op(&mut self, cx: &mut Context<Self>) {
-        if self.file_op_running {
+    /// Queue saving the tab's draft to its file. The write runs off the UI
+    /// thread, in turn with file operations; then [`ModelEvent::SaveFinished`]
+    /// reports it. A save refused because the collection changed meanwhile
+    /// triggers a reload. A tab closed before its save starts is skipped.
+    pub fn queue_save(&mut self, tab: TabId, cx: &mut Context<Self>) {
+        self.disk_ops.push_back(DiskOp::Save(tab));
+        self.next_disk_op(cx);
+    }
+
+    fn next_disk_op(&mut self, cx: &mut Context<Self>) {
+        if self.disk_op_running {
             return;
         }
-        let Some((c, queued)) = self.file_ops.pop_front() else {
-            return;
+        match self.disk_ops.pop_front() {
+            None => {}
+            Some(DiskOp::File(c, op)) => self.start_file_op(c, Some(op), cx),
+            Some(DiskOp::Step { c, path, delta }) => {
+                let op = step_op(&self.ws, c, &path, delta);
+                self.start_file_op(c, op, cx)
+            }
+            Some(DiskOp::Save(tab)) => self.start_save(tab, cx),
+        }
+    }
+
+    fn start_save(&mut self, tab: TabId, cx: &mut Context<Self>) {
+        let job = match self.ws.begin_save(tab) {
+            Ok(job) => job,
+            Err(e) => {
+                if self.ws.tab(tab).is_some() {
+                    cx.emit(ModelEvent::SaveFinished {
+                        tab,
+                        result: Err(e),
+                    });
+                }
+                return self.next_disk_op(cx);
+            }
         };
-        let op = match queued {
-            QueuedOp::Op(op) => Some(op),
-            QueuedOp::Step { path, delta } => step_op(&self.ws, c, &path, delta),
-        };
-        // Fails only when the collection was closed: nothing to report.
-        let Some(job) = op.and_then(|op| self.ws.begin_file_op(c, op).ok()) else {
-            return self.next_file_op(cx);
-        };
-        self.file_op_running = true;
+        self.disk_op_running = true;
         let run = cx.background_spawn(async move { job.run() });
         cx.spawn(async move |this, cx| {
             let done = run.await;
             this.update(cx, |m, cx| {
-                m.file_op_running = false;
+                m.disk_op_running = false;
+                let c = done.collection_id();
+                if m.ws.collection(c).is_some() {
+                    let result = m.ws.finish_save(done);
+                    if matches!(result, Err(WorkspaceError::StaleSave)) {
+                        m.reload(c, None, RELOAD_RETRIES, cx);
+                    }
+                    cx.emit(ModelEvent::SaveFinished { tab, result });
+                    cx.notify();
+                }
+                m.next_disk_op(cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn start_file_op(&mut self, c: CollectionId, op: Option<FileOp>, cx: &mut Context<Self>) {
+        // Fails only when the collection was closed: nothing to report.
+        let Some(job) = op.and_then(|op| self.ws.begin_file_op(c, op).ok()) else {
+            return self.next_disk_op(cx);
+        };
+        self.disk_op_running = true;
+        let run = cx.background_spawn(async move { job.run() });
+        cx.spawn(async move |this, cx| {
+            let done = run.await;
+            this.update(cx, |m, cx| {
+                m.disk_op_running = false;
                 if m.ws.collection(c).is_some() {
                     let opens = done.opens().cloned();
                     let result = m.ws.finish_file_op(done);
@@ -168,7 +267,7 @@ impl WorkspaceModel {
                     });
                     cx.notify();
                 }
-                m.next_file_op(cx);
+                m.next_disk_op(cx);
             })
             .ok();
         })
@@ -242,14 +341,75 @@ impl WorkspaceModel {
         };
         let settings = self.ws.settings().clone();
         let saves = Arc::clone(&self.saves);
-        let generation = saves.latest.fetch_add(1, Ordering::SeqCst) + 1;
+        let generation = saves.begin(&path);
         cx.background_spawn(async move {
-            let _guard = saves.lock.lock().unwrap_or_else(|e| e.into_inner());
-            if saves.latest.load(Ordering::SeqCst) != generation {
-                return Ok(());
-            }
-            settings.save(&path)
+            saves.write_if_latest(&path, generation, || settings.save(&path))
         })
+    }
+
+    /// Send the tab's draft on the [`RunnerGlobal`] runtime (nothing happens
+    /// without one). The result lands in the tab on the UI thread; captured
+    /// values are then written to `.local/state.toml` off it. A run whose
+    /// task dies emits [`ModelEvent::RunFailed`], a failed write
+    /// [`ModelEvent::RuntimeSaveFailed`].
+    pub fn send(&mut self, tab: TabId, cx: &mut Context<Self>) {
+        let Some(rt) = cx.try_global::<RunnerGlobal>().map(|r| r.0.handle()) else {
+            return;
+        };
+        let Some(RunTicket {
+            tab,
+            run_id,
+            env_at_send,
+            join,
+        }) = self.ws.start_run(tab, &rt)
+        else {
+            return;
+        };
+        cx.notify();
+        let order = Arc::clone(&self.runtime_saves);
+        cx.spawn(async move |this, cx| {
+            let joined = join.await;
+            let save = this.update(cx, |m, cx| {
+                cx.notify();
+                match joined {
+                    Ok(result) => {
+                        let c = m.ws.tab(tab).map(|t| t.collection)?;
+                        let (_, save) = m.ws.apply_run_result(tab, run_id, env_at_send, result);
+                        let save = save?;
+                        let generation = order.begin(&save.root);
+                        Some((c, generation, save))
+                    }
+                    Err(e) => {
+                        if m.ws.abandon_run(tab, run_id) {
+                            cx.emit(ModelEvent::RunFailed {
+                                tab,
+                                message: e.to_string(),
+                            });
+                        }
+                        None
+                    }
+                }
+            });
+            let Ok(Some((c, generation, save))) = save else {
+                return;
+            };
+            let written = cx
+                .background_spawn(async move {
+                    let root = save.root.clone();
+                    order.write_if_latest(&root, generation, || save.run())
+                })
+                .await;
+            if let Err(e) = written {
+                this.update(cx, |_, cx| {
+                    cx.emit(ModelEvent::RuntimeSaveFailed {
+                        collection: c,
+                        error: e.to_string(),
+                    })
+                })
+                .ok();
+            }
+        })
+        .detach();
     }
 
     /// Load the collection at `root` off the UI thread, then open it.

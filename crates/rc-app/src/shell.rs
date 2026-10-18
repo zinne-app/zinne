@@ -14,12 +14,15 @@ use gpui_kit::{
 };
 use rc_workspace::commands::CommandId;
 use rc_workspace::settings::{DockSide, Settings, ThemeChoice};
+use rc_workspace::workspace::{RunState, TabId};
 
 use crate::actions::{
-    ThemeFrappe, ThemeLatte, ThemeMacchiato, ThemeMocha, ThemeSystem, ToggleDockSide,
-    ToggleSidebar, key_label,
+    Cancel, CloseTab, FocusUrl, NextTab, PrevTab, Send, ThemeFrappe, ThemeLatte, ThemeMacchiato,
+    ThemeMocha, ThemeSystem, ToggleDockSide, ToggleSidebar, key_label,
 };
 use crate::model::WorkspaceModel;
+use crate::request::url_bar::UrlBar;
+use crate::request::{TabBar, cycle_tab};
 use crate::sidebar::Sidebar;
 use crate::theme::apply_theme;
 
@@ -29,6 +32,8 @@ const SIDEBAR_WIDTH: f32 = 240.;
 pub struct Shell {
     model: Entity<WorkspaceModel>,
     sidebar: Entity<Sidebar>,
+    tab_bar: Entity<TabBar>,
+    url_bar: Entity<UrlBar>,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -41,6 +46,8 @@ impl Shell {
         focus.focus(window, cx);
         apply_theme(model.read(cx).ws.settings().theme, window, cx);
         let sidebar = cx.new(|cx| Sidebar::new(model.clone(), window, cx));
+        let tab_bar = cx.new(|cx| TabBar::new(model.clone(), window, cx));
+        let url_bar = cx.new(|cx| UrlBar::new(model.clone(), window, cx));
         let subscriptions = vec![
             cx.observe(&model, |_, _, cx| cx.notify()),
             cx.observe_window_appearance(window, |this, window, cx| {
@@ -51,6 +58,8 @@ impl Shell {
         Shell {
             model,
             sidebar,
+            tab_bar,
+            url_bar,
             focus,
             _subscriptions: subscriptions,
         }
@@ -58,6 +67,59 @@ impl Shell {
 
     pub fn sidebar(&self) -> &Entity<Sidebar> {
         &self.sidebar
+    }
+
+    pub fn url_bar(&self) -> &Entity<UrlBar> {
+        &self.url_bar
+    }
+
+    fn active_tab(&self, cx: &App) -> Option<TabId> {
+        self.model.read(cx).ws.active_tab()
+    }
+
+    fn send(&mut self, _: &Send, _: &mut Window, cx: &mut Context<Self>) {
+        match self.active_tab(cx) {
+            Some(tab) => self.model.update(cx, |m, cx| m.send(tab, cx)),
+            None => cx.propagate(),
+        }
+    }
+
+    /// Cancels the active tab's run; with nothing running, Escape goes on.
+    fn cancel(&mut self, _: &Cancel, _: &mut Window, cx: &mut Context<Self>) {
+        let ws = &self.model.read(cx).ws;
+        let running = self.active_tab(cx).filter(|t| {
+            ws.tab(*t)
+                .is_some_and(|t| matches!(t.run, RunState::Running { .. }))
+        });
+        match running {
+            Some(tab) => self.model.update(cx, |m, cx| {
+                m.ws.cancel_run(tab);
+                cx.notify();
+            }),
+            None => cx.propagate(),
+        }
+    }
+
+    fn close_tab(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
+        match self.active_tab(cx) {
+            Some(tab) => self
+                .tab_bar
+                .update(cx, |bar, cx| bar.close_tab(tab, window, cx)),
+            None => cx.propagate(),
+        }
+    }
+
+    fn step_tab(&mut self, delta: isize, cx: &mut Context<Self>) {
+        self.model.update(cx, |m, cx| {
+            cycle_tab(&mut m.ws, delta);
+            cx.notify();
+        });
+    }
+
+    fn focus_url(&mut self, _: &FocusUrl, window: &mut Window, cx: &mut Context<Self>) {
+        if self.active_tab(cx).is_some() {
+            self.url_bar.update(cx, |bar, cx| bar.focus_url(window, cx));
+        }
     }
 
     /// Change the settings, then save them off the UI thread, reporting a
@@ -119,7 +181,15 @@ impl Shell {
             .bg(theme.title_bar)
             .border_b_1()
             .border_color(theme.title_bar_border)
-            .child(div().id("tab-bar").test_support().flex_1().h_full())
+            .child(
+                div()
+                    .id("tab-bar")
+                    .test_support()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .child(self.tab_bar.clone()),
+            )
             .child(div().id("env-switcher").test_support().w(px(200.)).h_full())
     }
 
@@ -132,11 +202,12 @@ impl Shell {
                 cx,
             );
         }
-        let editor = div()
+        let editor = v_flex()
             .id("request-editor")
             .key_context("RequestTab")
             .test_support()
-            .size_full();
+            .size_full()
+            .child(self.url_bar.clone());
         let dock = div().id("response-dock").test_support().size_full();
         match ws.settings().dock {
             DockSide::Right => h_resizable("editor-dock")
@@ -184,6 +255,12 @@ impl Render for Shell {
             .text_color(foreground)
             .on_action(cx.listener(Self::toggle_sidebar))
             .on_action(cx.listener(Self::toggle_dock_side))
+            .on_action(cx.listener(Self::send))
+            .on_action(cx.listener(Self::cancel))
+            .on_action(cx.listener(Self::close_tab))
+            .on_action(cx.listener(|this, _: &NextTab, _, cx| this.step_tab(1, cx)))
+            .on_action(cx.listener(|this, _: &PrevTab, _, cx| this.step_tab(-1, cx)))
+            .on_action(cx.listener(Self::focus_url))
             .on_action(cx.listener(|this, _: &ThemeSystem, window, cx| {
                 this.set_theme(ThemeChoice::System, window, cx)
             }))

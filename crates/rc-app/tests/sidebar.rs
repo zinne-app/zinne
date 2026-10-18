@@ -348,6 +348,7 @@ fn record_errors(s: &mut Setup) -> (Rc<RefCell<Vec<String>>>, gpui_kit::Subscrip
             ModelEvent::ReloadFailed { error, .. } => {
                 sink.borrow_mut().push(format!("reload: {error}"))
             }
+            _ => {}
         })
     });
     (errors, subscription)

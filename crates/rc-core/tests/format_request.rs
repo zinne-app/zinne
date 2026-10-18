@@ -77,3 +77,13 @@ fn bad_body_type_is_error() {
     let e = parse_request("[body]\ntype=\"yaml\"").unwrap_err();
     assert!(e.message.contains("yaml"));
 }
+
+#[test]
+fn method_from_name_maps_known_and_custom() {
+    for m in Method::KNOWN {
+        assert_eq!(Method::from_name(m.as_str()), m);
+    }
+    assert_eq!(Method::from_name("PURGE"), Method::Custom("PURGE".into()));
+    // Wire names are case-sensitive.
+    assert_eq!(Method::from_name("get"), Method::Custom("get".into()));
+}

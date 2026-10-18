@@ -159,6 +159,20 @@ impl Workspace {
         (FinishEffect::Applied, save)
     }
 
+    /// Give up on run `run_id` of the tab without a result (its task died),
+    /// so the tab goes back to idle. `false` when that run is not the tab's
+    /// current one.
+    pub fn abandon_run(&mut self, tab: TabId, run_id: u64) -> bool {
+        match self.tab_mut(tab) {
+            Some(t) if matches!(t.run, RunState::Running { run_id: current, .. } if current == run_id) =>
+            {
+                t.run = RunState::Idle;
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Cancel the tab's run if one is in flight. Its cancelled result still
     /// arrives through `finish_run`.
     pub fn cancel_run(&mut self, tab: TabId) {

@@ -14,6 +14,26 @@ pub enum Method {
 }
 
 impl Method {
+    /// The seven methods with their own variant, in menu order.
+    pub const KNOWN: [Method; 7] = [
+        Method::Get,
+        Method::Post,
+        Method::Put,
+        Method::Patch,
+        Method::Delete,
+        Method::Head,
+        Method::Options,
+    ];
+
+    /// The method for a wire name: a known name gets its variant, anything
+    /// else is `Custom`. Names are case-sensitive, as on the wire.
+    pub fn from_name(name: &str) -> Method {
+        Method::KNOWN
+            .into_iter()
+            .find(|m| m.as_str() == name)
+            .unwrap_or_else(|| Method::Custom(name.to_string()))
+    }
+
     /// The wire form of the method, e.g. `GET`.
     pub fn as_str(&self) -> &str {
         match self {

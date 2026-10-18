@@ -197,7 +197,11 @@ impl FileRequest {
     fn into_model(self) -> Result<Request, FormatError> {
         Ok(Request {
             name: self.name,
-            method: self.method.map(method_from_str).unwrap_or_default(),
+            method: self
+                .method
+                .as_deref()
+                .map(Method::from_name)
+                .unwrap_or_default(),
             url: self.url,
             params: from_tables(self.params, self.params_disabled),
             headers: from_tables(self.headers, self.headers_disabled),
@@ -239,19 +243,6 @@ impl FileRequest {
                 operation: s.operation,
             }),
         })
-    }
-}
-
-fn method_from_str(s: String) -> Method {
-    match s.as_str() {
-        "GET" => Method::Get,
-        "POST" => Method::Post,
-        "PUT" => Method::Put,
-        "PATCH" => Method::Patch,
-        "DELETE" => Method::Delete,
-        "HEAD" => Method::Head,
-        "OPTIONS" => Method::Options,
-        _ => Method::Custom(s),
     }
 }
 

@@ -88,6 +88,8 @@ pub enum WorkspaceError {
     ConflictPending,
     #[error("the collection changed while the file operation ran; reloading it from disk")]
     StaleFileOp,
+    #[error("the collection changed while saving; reloading it from disk")]
+    StaleSave,
 }
 
 #[derive(Clone, Debug)]
@@ -173,6 +175,8 @@ pub struct Workspace {
     next_collection: u32,
     next_tab: u64,
     next_run: u64,
+    /// Bumped whenever the set of collections or one of them may change.
+    collections_revision: u64,
 }
 
 /// `path` is `ancestor` or lies below it.
@@ -221,6 +225,7 @@ impl Workspace {
             next_collection: 1,
             next_tab: 1,
             next_run: 1,
+            collections_revision: 0,
         }
     }
 
@@ -260,6 +265,7 @@ impl Workspace {
             None => {
                 let id = CollectionId(self.next_collection);
                 self.next_collection += 1;
+                self.collections_revision += 1;
                 let active_env = loaded
                     .collection
                     .environments
@@ -306,6 +312,7 @@ impl Workspace {
             self.force_close_tab(tab);
         }
         self.collections.retain(|c| c.id != id);
+        self.collections_revision += 1;
     }
 
     pub fn collections(&self) -> &[OpenCollection] {
@@ -316,8 +323,18 @@ impl Workspace {
         self.collections.iter().find(|c| c.id == id)
     }
 
+    /// Every mutable access counts as a change for [`Workspace::collections_revision`].
     pub(crate) fn collection_mut(&mut self, id: CollectionId) -> Option<&mut OpenCollection> {
+        self.collections_revision += 1;
         self.collections.iter_mut().find(|c| c.id == id)
+    }
+
+    /// A counter that moves whenever a collection is opened, closed or
+    /// changed (its tree, problems, environments or runtime values), but not
+    /// on tab or draft edits. Views that render collections compare it to
+    /// skip work while the user types.
+    pub fn collections_revision(&self) -> u64 {
+        self.collections_revision
     }
 
     /// How many times the workspace has written files of collection `c` (0
@@ -418,19 +435,68 @@ impl Workspace {
 
     /// Write the tab's draft to its file, refusing if the file changed on disk
     /// since it was loaded, last saved or last reloaded. Never overwrites
-    /// unconditionally, not even after "Keep mine".
+    /// unconditionally, not even after "Keep mine". Touches the disk on the
+    /// calling thread: the app runs the same three steps split,
+    /// [`Workspace::begin_save`], [`SaveJob::run`] off-thread, then
+    /// [`Workspace::finish_save`].
     pub fn save_tab(&mut self, tab: TabId) -> Result<(), WorkspaceError> {
+        let done = self.begin_save(tab)?.run();
+        self.finish_save(done)
+    }
+
+    /// Snapshot what saving the tab's draft needs, recording the write so an
+    /// in-flight reload is recognised as stale. Refuses a tab with a pending
+    /// conflict or without a file. Touches no files.
+    pub fn begin_save(&mut self, tab: TabId) -> Result<SaveJob, WorkspaceError> {
         let t = self.tab(tab).ok_or_else(|| no_tab(tab))?;
         if t.conflict.is_some() {
             return Err(WorkspaceError::ConflictPending);
         }
         let path = t.location.clone().ok_or(WorkspaceError::NeedsLocation)?;
-        let (c, draft) = (t.collection, t.draft.clone());
+        let (c, request) = (t.collection, t.draft.clone());
+        if self.collection(c).is_none() {
+            return Err(no_collection(c));
+        }
         self.note_write(c);
-        let open = self.collection_mut(c).ok_or_else(|| no_collection(c))?;
-        Arc::make_mut(&mut open.collection).save_request_if_unchanged(&path, &draft)?;
-        self.tab_mut(tab).expect("checked above").saved = Some(draft);
-        Ok(())
+        let open = self.collection(c).expect("checked above");
+        Ok(SaveJob {
+            tab,
+            c,
+            generation: open.write_generation,
+            collection: Arc::clone(&open.collection),
+            path,
+            request,
+        })
+    }
+
+    /// Install the collection a [`SaveJob`] wrote through and record the
+    /// written request as the tab's saved version (edits made meanwhile stay
+    /// unsaved). Touches no files.
+    ///
+    /// Refused with [`WorkspaceError::StaleSave`] when the workspace wrote
+    /// files of the collection since the job began: the job's collection
+    /// predates that write, so it is not installed and the app reloads the
+    /// collection. A write that did land is still recorded on the tab, so the
+    /// reload finds the tab matching the disk.
+    pub fn finish_save(&mut self, done: SaveDone) -> Result<(), WorkspaceError> {
+        let open = self
+            .collection_mut(done.c)
+            .ok_or_else(|| no_collection(done.c))?;
+        let stale = open.write_generation != done.generation;
+        if !stale {
+            // Installed even on failure, as the in-place save did.
+            open.collection = Arc::new(done.collection);
+        }
+        if done.result.is_ok()
+            && let Some(t) = self.tab_mut(done.tab)
+            && t.location.as_ref() == Some(&done.path)
+        {
+            t.saved = Some(done.request);
+        }
+        if stale {
+            return Err(WorkspaceError::StaleSave);
+        }
+        done.result
     }
 
     /// Write the tab's draft to a new file at `path` (never over an existing
@@ -604,6 +670,58 @@ impl Workspace {
                 *loc = reroot(loc, old, new);
             }
         }
+    }
+}
+
+/// A tab's save snapshotted by [`Workspace::begin_save`], ready to run off
+/// the UI thread.
+pub struct SaveJob {
+    tab: TabId,
+    c: CollectionId,
+    generation: u64,
+    collection: Arc<Collection>,
+    path: RelPath,
+    request: Request,
+}
+
+/// What [`SaveJob::run`] did, for [`Workspace::finish_save`] to apply.
+pub struct SaveDone {
+    tab: TabId,
+    c: CollectionId,
+    generation: u64,
+    collection: Collection,
+    path: RelPath,
+    request: Request,
+    result: Result<(), WorkspaceError>,
+}
+
+impl SaveJob {
+    /// Write the request through an owned copy of the collection (copied
+    /// here, off the UI thread), refusing if the file changed on disk.
+    pub fn run(self) -> SaveDone {
+        let mut collection = Arc::unwrap_or_clone(self.collection);
+        let result = collection
+            .save_request_if_unchanged(&self.path, &self.request)
+            .map_err(WorkspaceError::from);
+        SaveDone {
+            tab: self.tab,
+            c: self.c,
+            generation: self.generation,
+            collection,
+            path: self.path,
+            request: self.request,
+            result,
+        }
+    }
+}
+
+impl SaveDone {
+    pub fn tab(&self) -> TabId {
+        self.tab
+    }
+
+    pub fn collection_id(&self) -> CollectionId {
+        self.c
     }
 }
 

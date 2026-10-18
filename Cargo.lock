@@ -5908,6 +5908,9 @@ version = "0.1.0"
 dependencies = [
  "gpui-kit",
  "rc-core",
+ "rc-http",
+ "rc-runner",
+ "rc-testserver",
  "rc-workspace",
  "tempfile",
 ]
