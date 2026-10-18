@@ -4,14 +4,15 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
-use reqwest::{Client, Method, multipart, redirect};
+use reqwest::{Client, Method, Url, multipart};
 use reqwest_cookie_store::CookieStoreMutex;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    HttpError, HttpResponse, HttpSettings, PreparedBody, PreparedPartKind, PreparedRequest,
-    ProxySetting,
+    CookieInfo, HttpError, HttpResponse, HttpSettings, PreparedBody, PreparedPart,
+    PreparedPartKind, PreparedRequest, RedirectHop,
 };
+use crate::{redirect, tls};
 
 /// One engine per open collection. Owns the cookie jar shared by all its clients.
 pub struct HttpEngine {
@@ -43,21 +44,40 @@ impl HttpEngine {
         Ok(client)
     }
 
-    /// Per-client configuration lives here; redirects, CA/client-cert and
-    /// manual proxy settings are applied to this builder.
     fn build_client(&self, skip_tls_verify: bool) -> Result<Client, HttpError> {
-        let mut builder = Client::builder()
-            .redirect(redirect::Policy::none())
+        // Redirects are followed by hand in `exchange` so every hop is recorded.
+        let builder = Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
             .cookie_provider(self.cookies.clone());
-        if skip_tls_verify {
-            builder = builder.tls_danger_accept_invalid_certs(true);
-        }
-        match &self.settings.proxy {
-            ProxySetting::Off => builder = builder.no_proxy(),
-            ProxySetting::System => {}
-            ProxySetting::Manual(_) => {}
-        }
+        let builder = tls::apply_tls(builder, &self.settings, skip_tls_verify)?;
+        let builder = tls::apply_proxy(builder, &self.settings.proxy)?;
         builder.build().map_err(|e| map_error(&e))
+    }
+
+    /// Every cookie currently in the jar.
+    pub fn cookies(&self) -> Vec<CookieInfo> {
+        let store = self.cookies.lock().unwrap_or_else(|e| e.into_inner());
+        store
+            .iter_any()
+            .map(|c| CookieInfo {
+                name: c.name().to_owned(),
+                value: c.value().to_owned(),
+                domain: c
+                    .domain
+                    .as_cow()
+                    .map(|d| d.into_owned())
+                    .unwrap_or_default(),
+                path: String::from(&c.path),
+            })
+            .collect()
+    }
+
+    /// Remove every cookie from the jar.
+    pub fn clear_cookies(&self) {
+        self.cookies
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
     }
 
     pub async fn send(
@@ -76,13 +96,24 @@ impl HttpEngine {
     }
 }
 
+/// The request body in a form that can be re-sent on 307/308 hops.
+enum SendBody {
+    None,
+    Bytes(bytes::Bytes),
+    Multipart(Vec<PreparedPart>),
+}
+
+/// Send the request and follow redirects (when enabled), then read the final
+/// body. The caller's timeout and cancellation cover this whole chain.
 async fn exchange(
     client: &Client,
     req: PreparedRequest,
     start: Instant,
 ) -> Result<HttpResponse, HttpError> {
-    let method = Method::from_bytes(req.method.as_bytes())
+    let mut method = Method::from_bytes(req.method.as_bytes())
         .map_err(|e| HttpError::InvalidRequest(format!("method {:?}: {e}", req.method)))?;
+    let mut url = Url::parse(&req.url)
+        .map_err(|e| HttpError::InvalidRequest(format!("url {:?}: {e}", req.url)))?;
     let mut headers = HeaderMap::new();
     for (k, v) in &req.headers {
         let name = HeaderName::from_bytes(k.as_bytes())
@@ -91,14 +122,45 @@ async fn exchange(
             .map_err(|e| HttpError::InvalidRequest(format!("header {k:?} value: {e}")))?;
         headers.append(name, value);
     }
-    let mut builder = client.request(method, &req.url).headers(headers);
-    builder = match req.body {
-        PreparedBody::None => builder,
-        PreparedBody::Bytes(b) => builder.body(b),
-        PreparedBody::Multipart(parts) => builder.multipart(build_form(parts).await?),
+    let mut body = match req.body {
+        PreparedBody::None => SendBody::None,
+        PreparedBody::Bytes(b) => SendBody::Bytes(b.into()),
+        PreparedBody::Multipart(parts) => SendBody::Multipart(parts),
+    };
+    let mut redirects = Vec::new();
+
+    let mut resp = loop {
+        let mut builder = client
+            .request(method.clone(), url.clone())
+            .headers(headers.clone());
+        builder = match &body {
+            SendBody::None => builder,
+            SendBody::Bytes(b) => builder.body(b.clone()),
+            SendBody::Multipart(parts) => builder.multipart(build_form(parts).await?),
+        };
+        let resp = builder.send().await.map_err(|e| map_error(&e))?;
+        if !req.follow_redirects {
+            break resp;
+        }
+        let status = resp.status().as_u16();
+        let Some(next) = redirect::next_hop(status, resp.headers(), &url, &method) else {
+            break resp;
+        };
+        if redirects.len() == redirect::MAX_REDIRECTS {
+            return Err(HttpError::TooManyRedirects);
+        }
+        redirects.push(RedirectHop {
+            status,
+            url: url.to_string(),
+        });
+        redirect::strip_headers(&mut headers, next.drop_body, &url, &next.url);
+        if next.drop_body {
+            body = SendBody::None;
+        }
+        method = next.method;
+        url = next.url;
     };
 
-    let mut resp = builder.send().await.map_err(|e| map_error(&e))?;
     let status = resp.status();
     let final_url = resp.url().to_string();
     let headers = resp
@@ -122,29 +184,29 @@ async fn exchange(
         body: body.into(),
         elapsed: start.elapsed(),
         final_url,
-        redirects: Vec::new(),
+        redirects,
     })
 }
 
-async fn build_form(parts: Vec<crate::PreparedPart>) -> Result<multipart::Form, HttpError> {
+async fn build_form(parts: &[PreparedPart]) -> Result<multipart::Form, HttpError> {
     let mut form = multipart::Form::new();
     for part in parts {
-        match part.kind {
-            PreparedPartKind::Text(text) => form = form.text(part.name, text),
+        match &part.kind {
+            PreparedPartKind::Text(text) => form = form.text(part.name.clone(), text.clone()),
             PreparedPartKind::File { path } => {
-                let data = tokio::fs::read(&path)
+                let data = tokio::fs::read(path)
                     .await
                     .map_err(|e| HttpError::Io(format!("{}: {e}", path.display())))?;
                 let filename = path
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                let mime = mime_guess::from_path(&path).first_or_octet_stream();
+                let mime = mime_guess::from_path(path).first_or_octet_stream();
                 let p = multipart::Part::bytes(data)
                     .file_name(filename)
                     .mime_str(mime.as_ref())
                     .map_err(|e| HttpError::InvalidRequest(e.to_string()))?;
-                form = form.part(part.name, p);
+                form = form.part(part.name.clone(), p);
             }
         }
     }

@@ -1,12 +1,14 @@
 //! Local axum servers used by integration tests. No external network access.
 
-use std::time::Duration;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::{
     Router,
     body::Body,
-    extract::{Multipart, Path, Request},
-    http::StatusCode,
+    extract::{Multipart, Path, Query, Request},
+    http::{StatusCode, Uri, header},
     response::{IntoResponse, Response},
     routing::{any, get},
 };
@@ -32,6 +34,9 @@ pub fn router() -> Router {
         .route("/status/{code}", any(status))
         .route("/slow/{ms}", any(slow))
         .route("/bytes/{n}", get(bytes))
+        .route("/redirect/{n}", any(redirect_chain))
+        .route("/redirect-to", any(redirect_to))
+        .route("/set-cookie/{name}/{value}", any(set_cookie))
 }
 
 /// Serve `app` on `127.0.0.1:0` and return its handle.
@@ -52,6 +57,83 @@ pub async fn serve(app: Router) -> TestServer {
 /// Spawn the standard test server.
 pub async fn spawn() -> TestServer {
     serve(router()).await
+}
+
+/// A running HTTPS test server with a fresh self-signed certificate for
+/// `localhost`. The server stops and the certificate file is removed when
+/// this value is dropped.
+pub struct TlsTestServer {
+    /// `https://localhost:<port>`.
+    pub base_url: String,
+    /// PEM file holding the server's self-signed certificate.
+    pub cert_pem_path: PathBuf,
+    handle: axum_server::Handle<std::net::SocketAddr>,
+    _dir: tempfile::TempDir,
+}
+
+impl Drop for TlsTestServer {
+    fn drop(&mut self) {
+        self.handle.shutdown();
+    }
+}
+
+/// Spawn the standard router over HTTPS with a self-signed `localhost` cert.
+pub async fn spawn_tls() -> TlsTestServer {
+    let (cert_pem, key_pem) = self_signed_localhost();
+    let dir = tempfile::tempdir().expect("temp dir");
+    let cert_pem_path = dir.path().join("localhost.pem");
+    std::fs::write(&cert_pem_path, &cert_pem).expect("write cert pem");
+
+    let config = axum_server::tls_rustls::RustlsConfig::from_pem(
+        cert_pem.into_bytes(),
+        key_pem.into_bytes(),
+    )
+    .await
+    .expect("rustls config");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind tls server");
+    listener.set_nonblocking(true).expect("nonblocking");
+    let port = listener.local_addr().expect("local addr").port();
+    let handle = axum_server::Handle::new();
+    let server = axum_server::from_tcp_rustls(listener, config)
+        .expect("tls server")
+        .handle(handle.clone());
+    tokio::spawn(async move {
+        let _ = server.serve(router().into_make_service()).await;
+    });
+    TlsTestServer {
+        base_url: format!("https://localhost:{port}"),
+        cert_pem_path,
+        handle,
+        _dir: dir,
+    }
+}
+
+/// Spawn a fake forward proxy: every request, whatever its method or URI,
+/// gets the body `via-proxy <request URI as received>`.
+pub async fn spawn_proxy() -> TestServer {
+    serve(Router::new().fallback(proxy_answer)).await
+}
+
+/// Self-signed certificate (SAN `localhost` and `127.0.0.1`) valid from one
+/// day ago for 30 days. Returns `(cert_pem, key_pem)`.
+fn self_signed_localhost() -> (String, String) {
+    let mut params =
+        rcgen::CertificateParams::new(vec!["localhost".to_owned(), "127.0.0.1".to_owned()])
+            .expect("cert params");
+    params
+        .distinguished_name
+        .push(rcgen::DnType::CommonName, "localhost");
+    params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
+    // Short validity: platform verifiers reject very long-lived certificates.
+    let since_epoch = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock after epoch");
+    let now = rcgen::date_time_ymd(1970, 1, 1) + since_epoch;
+    params.not_before = now - Duration::from_secs(24 * 60 * 60);
+    params.not_after = now + Duration::from_secs(30 * 24 * 60 * 60);
+    let key = rcgen::KeyPair::generate().expect("key pair");
+    let cert = params.self_signed(&key).expect("self-signed cert");
+    (cert.pem(), key.serialize_pem())
 }
 
 async fn echo(req: Request) -> Response {
@@ -126,4 +208,40 @@ async fn bytes(Path(n): Path<usize>) -> Response {
         Body::from(buf),
     )
         .into_response()
+}
+
+/// `/redirect/{n}`: 302 to `/redirect/{n-1}`, and from `/redirect/1` to `/echo`.
+async fn redirect_chain(Path(n): Path<u32>) -> Response {
+    let next = if n <= 1 {
+        "/echo".to_owned()
+    } else {
+        format!("/redirect/{}", n - 1)
+    };
+    (StatusCode::FOUND, [(header::LOCATION, next)]).into_response()
+}
+
+/// `/redirect-to?url=<location>&status=<code>`: status defaults to 302.
+async fn redirect_to(Query(q): Query<HashMap<String, String>>) -> Response {
+    let Some(url) = q.get("url") else {
+        return (StatusCode::BAD_REQUEST, "missing url").into_response();
+    };
+    let code = q
+        .get("status")
+        .and_then(|s| s.parse::<u16>().ok())
+        .and_then(|c| StatusCode::from_u16(c).ok())
+        .unwrap_or(StatusCode::FOUND);
+    (code, [(header::LOCATION, url.clone())]).into_response()
+}
+
+/// `/set-cookie/{name}/{value}`: sets `name=value; Path=/`.
+async fn set_cookie(Path((name, value)): Path<(String, String)>) -> Response {
+    (
+        [(header::SET_COOKIE, format!("{name}={value}; Path=/"))],
+        "ok",
+    )
+        .into_response()
+}
+
+async fn proxy_answer(uri: Uri) -> Response {
+    format!("via-proxy {uri}").into_response()
 }

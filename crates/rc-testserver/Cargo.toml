@@ -9,3 +9,6 @@ publish = false
 axum = { workspace = true, features = ["multipart"] }
 tokio = { workspace = true }
 serde_json = { workspace = true }
+axum-server = { workspace = true }
+rcgen = { workspace = true }
+tempfile = { workspace = true }
