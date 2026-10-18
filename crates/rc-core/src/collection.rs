@@ -165,7 +165,7 @@ pub enum SaveError {
     Io(#[from] io::Error),
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Collection {
     pub root: PathBuf,
     pub meta: CollectionMeta,

@@ -1,0 +1,531 @@
+//! The headless workspace: open collections, request tabs with their drafts,
+//! saving, closing and file operations. The UI renders and drives this model.
+
+use std::fs;
+use std::io;
+use std::path::Path;
+use std::sync::Arc;
+
+use rc_core::collection::{Collection, LoadError, LoadProblem, RelPath, SaveError};
+use rc_core::fsops::slugify;
+use rc_core::model::Request;
+use rc_core::runtime::RuntimeVars;
+use rc_http::{HttpEngine, HttpError};
+use rc_runner::RunResult;
+use tokio_util::sync::CancellationToken;
+
+use crate::settings::Settings;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct CollectionId(pub u32);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct TabId(pub u64);
+
+pub struct OpenCollection {
+    pub id: CollectionId,
+    /// Shared so a run in flight keeps its own snapshot; mutate via `Arc::make_mut`.
+    pub collection: Arc<Collection>,
+    pub runtime: RuntimeVars,
+    pub active_env: Option<String>,
+    /// One engine, and so one cookie jar, per collection.
+    pub engine: Arc<HttpEngine>,
+}
+
+#[derive(Debug)]
+pub struct Tab {
+    pub id: TabId,
+    pub collection: CollectionId,
+    /// `None` for an unsaved draft.
+    pub location: Option<RelPath>,
+    /// The request as last loaded or saved; `None` for an unsaved draft.
+    pub saved: Option<Request>,
+    pub draft: Request,
+    pub conflict: Option<Conflict>,
+    pub run: RunState,
+}
+
+/// The file behind a tab changed on disk while the tab had unsaved edits.
+/// One per tab at most, so the unboxed `Request` costs little.
+#[allow(clippy::large_enum_variant)]
+#[derive(Clone, Debug)]
+pub enum Conflict {
+    Changed { disk: Request },
+    Deleted,
+}
+
+#[derive(Clone, Debug)]
+pub enum RunState {
+    Idle,
+    Running {
+        run_id: u64,
+        cancel: CancellationToken,
+    },
+    Done(Arc<RunResult>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CloseOutcome {
+    Closed,
+    NeedsConfirm,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum WorkspaceError {
+    #[error(transparent)]
+    Load(#[from] LoadError),
+    #[error(transparent)]
+    Save(#[from] SaveError),
+    #[error(transparent)]
+    Io(#[from] io::Error),
+    #[error(transparent)]
+    Http(#[from] HttpError),
+    #[error("unsaved draft needs a location")]
+    NeedsLocation,
+    #[error("resolve the conflict first")]
+    ConflictPending,
+}
+
+#[derive(Clone, Debug)]
+pub enum FileOp {
+    CreateFolder {
+        parent: RelPath,
+        name: String,
+    },
+    /// For a request, `new_name` is the display name and the file becomes
+    /// `slugify(new_name).toml`; for a folder it is the directory name.
+    Rename {
+        path: RelPath,
+        new_name: String,
+    },
+    Move {
+        path: RelPath,
+        dest: RelPath,
+    },
+    Duplicate {
+        path: RelPath,
+    },
+    Delete {
+        path: RelPath,
+    },
+    Reorder {
+        folder: RelPath,
+        order: Vec<String>,
+    },
+    NewRequest {
+        folder: RelPath,
+        name: String,
+    },
+}
+
+impl Tab {
+    pub fn is_dirty(&self) -> bool {
+        self.saved.as_ref() != Some(&self.draft)
+    }
+
+    pub fn title(&self) -> String {
+        if self.draft.name.is_empty() {
+            "Untitled".to_string()
+        } else {
+            self.draft.name.clone()
+        }
+    }
+}
+
+pub struct Workspace {
+    settings: Settings,
+    collections: Vec<OpenCollection>,
+    /// In tab-strip order.
+    tabs: Vec<Tab>,
+    active_tab: Option<TabId>,
+    next_collection: u32,
+    next_tab: u64,
+}
+
+/// `path` is `ancestor` or lies below it.
+fn is_within(path: &RelPath, ancestor: &RelPath) -> bool {
+    path == ancestor
+        || path
+            .as_str()
+            .strip_prefix(ancestor.as_str())
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// `path` (within `old`) re-rooted under `new`.
+fn reroot(path: &RelPath, old: &RelPath, new: &RelPath) -> RelPath {
+    RelPath::from(format!("{}{}", new.as_str(), &path.as_str()[old.as_str().len()..]).as_str())
+}
+
+fn parent_of(path: &RelPath) -> RelPath {
+    match path.as_str().rsplit_once('/') {
+        Some((parent, _)) => RelPath::from(parent),
+        None => RelPath::root(),
+    }
+}
+
+fn already_exists(path: &RelPath) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        format!("`{}` already exists", path.as_str()),
+    )
+}
+
+fn same_root(a: &Path, b: &Path) -> bool {
+    a == b
+        || matches!(
+            (fs::canonicalize(a), fs::canonicalize(b)),
+            (Ok(x), Ok(y)) if x == y
+        )
+}
+
+impl Workspace {
+    pub fn new(settings: Settings) -> Workspace {
+        Workspace {
+            settings,
+            collections: Vec::new(),
+            tabs: Vec::new(),
+            active_tab: None,
+            next_collection: 1,
+            next_tab: 1,
+        }
+    }
+
+    pub fn settings(&self) -> &Settings {
+        &self.settings
+    }
+
+    pub fn settings_mut(&mut self) -> &mut Settings {
+        &mut self.settings
+    }
+
+    /// Open the collection at `root`, or return the id it is already open under.
+    pub fn open_collection(&mut self, root: &Path) -> Result<CollectionId, WorkspaceError> {
+        if let Some(open) = self
+            .collections
+            .iter()
+            .find(|c| same_root(&c.collection.root, root))
+        {
+            let id = open.id;
+            self.settings.push_recent(root.to_path_buf());
+            return Ok(id);
+        }
+        let mut collection = Collection::load(root)?;
+        // A malformed state file is a load problem, not a reason to refuse opening.
+        let runtime = RuntimeVars::load(root).unwrap_or_else(|error| {
+            collection.problems.push(LoadProblem {
+                path: RelPath::from(".local/state.toml"),
+                error,
+            });
+            RuntimeVars::default()
+        });
+        let engine = HttpEngine::new(self.settings.http_settings())?;
+        let id = CollectionId(self.next_collection);
+        self.next_collection += 1;
+        let active_env = collection.environments.first().map(|e| e.name.clone());
+        self.collections.push(OpenCollection {
+            id,
+            collection: Arc::new(collection),
+            runtime,
+            active_env,
+            engine: Arc::new(engine),
+        });
+        self.settings.push_recent(root.to_path_buf());
+        Ok(id)
+    }
+
+    pub fn close_collection(&mut self, id: CollectionId) -> CloseOutcome {
+        if self.tabs.iter().any(|t| t.collection == id && t.is_dirty()) {
+            return CloseOutcome::NeedsConfirm;
+        }
+        self.force_close_collection(id);
+        CloseOutcome::Closed
+    }
+
+    pub fn force_close_collection(&mut self, id: CollectionId) {
+        let tabs: Vec<TabId> = self
+            .tabs
+            .iter()
+            .filter(|t| t.collection == id)
+            .map(|t| t.id)
+            .collect();
+        for tab in tabs {
+            self.force_close_tab(tab);
+        }
+        self.collections.retain(|c| c.id != id);
+    }
+
+    pub fn collections(&self) -> &[OpenCollection] {
+        &self.collections
+    }
+
+    pub fn collection(&self, id: CollectionId) -> Option<&OpenCollection> {
+        self.collections.iter().find(|c| c.id == id)
+    }
+
+    fn collection_mut(&mut self, id: CollectionId) -> Option<&mut OpenCollection> {
+        self.collections.iter_mut().find(|c| c.id == id)
+    }
+
+    pub fn tabs(&self) -> &[Tab] {
+        &self.tabs
+    }
+
+    pub fn tab(&self, id: TabId) -> Option<&Tab> {
+        self.tabs.iter().find(|t| t.id == id)
+    }
+
+    fn tab_mut(&mut self, id: TabId) -> Option<&mut Tab> {
+        self.tabs.iter_mut().find(|t| t.id == id)
+    }
+
+    pub fn active_tab(&self) -> Option<TabId> {
+        self.active_tab
+    }
+
+    pub fn activate_tab(&mut self, id: TabId) {
+        if self.tab(id).is_some() {
+            self.active_tab = Some(id);
+        }
+    }
+
+    fn push_tab(
+        &mut self,
+        collection: CollectionId,
+        location: Option<RelPath>,
+        saved: Option<Request>,
+        draft: Request,
+    ) -> TabId {
+        let id = TabId(self.next_tab);
+        self.next_tab += 1;
+        self.tabs.push(Tab {
+            id,
+            collection,
+            location,
+            saved,
+            draft,
+            conflict: None,
+            run: RunState::Idle,
+        });
+        self.active_tab = Some(id);
+        id
+    }
+
+    /// Open the request at `path` in a tab (reusing one already open on it) and
+    /// make it active. `None` when the collection has no such request.
+    pub fn open_request(&mut self, c: CollectionId, path: &RelPath) -> Option<TabId> {
+        if let Some(tab) = self
+            .tabs
+            .iter()
+            .find(|t| t.collection == c && t.location.as_ref() == Some(path))
+        {
+            let id = tab.id;
+            self.active_tab = Some(id);
+            return Some(id);
+        }
+        let req = self.collection(c)?.collection.request(path)?.clone();
+        Some(self.push_tab(c, Some(path.clone()), Some(req.clone()), req))
+    }
+
+    /// A new unsaved request named "Untitled".
+    pub fn new_draft(&mut self, c: CollectionId) -> TabId {
+        let draft = Request {
+            name: "Untitled".to_string(),
+            ..Request::default()
+        };
+        self.push_tab(c, None, None, draft)
+    }
+
+    pub fn update_draft(&mut self, tab: TabId, f: impl FnOnce(&mut Request)) {
+        if let Some(t) = self.tab_mut(tab) {
+            f(&mut t.draft);
+        }
+    }
+
+    /// Write the tab's draft to its file, refusing if the file changed on disk.
+    pub fn save_tab(&mut self, tab: TabId) -> Result<(), WorkspaceError> {
+        let t = self.tab(tab).ok_or_else(|| no_tab(tab))?;
+        if t.conflict.is_some() {
+            return Err(WorkspaceError::ConflictPending);
+        }
+        let path = t.location.clone().ok_or(WorkspaceError::NeedsLocation)?;
+        let (c, draft) = (t.collection, t.draft.clone());
+        let open = self.collection_mut(c).ok_or_else(|| no_tab(tab))?;
+        Arc::make_mut(&mut open.collection).save_request_if_unchanged(&path, &draft)?;
+        self.tab_mut(tab).expect("checked above").saved = Some(draft);
+        Ok(())
+    }
+
+    /// Write the tab's draft to a new file at `path` (never over an existing
+    /// file); the tab then lives at `path`. The old file, if any, stays.
+    pub fn save_tab_as(&mut self, tab: TabId, path: RelPath) -> Result<(), WorkspaceError> {
+        let t = self.tab(tab).ok_or_else(|| no_tab(tab))?;
+        if t.conflict.is_some() {
+            return Err(WorkspaceError::ConflictPending);
+        }
+        if t.location.as_ref() == Some(&path) {
+            return self.save_tab(tab);
+        }
+        path.validate_request_path()?;
+        let (c, draft) = (t.collection, t.draft.clone());
+        let open = self.collection_mut(c).ok_or_else(|| no_tab(tab))?;
+        if path
+            .to_path(&open.collection.root)
+            .symlink_metadata()
+            .is_ok()
+        {
+            return Err(already_exists(&path).into());
+        }
+        Arc::make_mut(&mut open.collection).save_request_if_unchanged(&path, &draft)?;
+        let t = self.tab_mut(tab).expect("checked above");
+        t.location = Some(path);
+        t.saved = Some(draft);
+        Ok(())
+    }
+
+    pub fn close_tab(&mut self, tab: TabId) -> CloseOutcome {
+        if self.tab(tab).is_some_and(Tab::is_dirty) {
+            return CloseOutcome::NeedsConfirm;
+        }
+        self.force_close_tab(tab);
+        CloseOutcome::Closed
+    }
+
+    /// Close the tab without asking, cancelling its run if one is in flight.
+    /// The next tab (or the previous one at the end) becomes active.
+    pub fn force_close_tab(&mut self, tab: TabId) {
+        let Some(idx) = self.tabs.iter().position(|t| t.id == tab) else {
+            return;
+        };
+        let closed = self.tabs.remove(idx);
+        if let RunState::Running { cancel, .. } = &closed.run {
+            cancel.cancel();
+        }
+        if self.active_tab == Some(tab) {
+            self.active_tab = self
+                .tabs
+                .get(idx)
+                .or_else(|| self.tabs.last())
+                .map(|t| t.id);
+        }
+    }
+
+    pub fn dirty_tabs(&self) -> Vec<TabId> {
+        self.tabs
+            .iter()
+            .filter(|t| t.is_dirty())
+            .map(|t| t.id)
+            .collect()
+    }
+
+    pub fn set_active_env(&mut self, c: CollectionId, env: Option<String>) {
+        if let Some(open) = self.collection_mut(c) {
+            open.active_env = env;
+        }
+    }
+
+    /// Run a file operation on collection `c`. Returns the resulting path for
+    /// create, rename, move, duplicate and new-request; `None` otherwise.
+    pub fn file_op(
+        &mut self,
+        c: CollectionId,
+        op: FileOp,
+    ) -> Result<Option<RelPath>, WorkspaceError> {
+        let open = self.collection_mut(c).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::NotFound, format!("no open collection {c:?}"))
+        })?;
+        let col = Arc::make_mut(&mut open.collection);
+        match op {
+            FileOp::CreateFolder { parent, name } => Ok(Some(col.create_folder(&parent, &name)?)),
+            FileOp::Rename { path, new_name } => {
+                let new_path = match col.request(&path).cloned() {
+                    Some(mut req) => {
+                        let parent = parent_of(&path);
+                        let new_path = parent.join(&format!("{}.toml", slugify(&new_name)));
+                        if new_path != path
+                            && new_path.to_path(&col.root).symlink_metadata().is_ok()
+                        {
+                            return Err(already_exists(&new_path).into());
+                        }
+                        // Write the request as it is on disk, never a tab's unsaved edits.
+                        req.name = new_name.clone();
+                        col.save_request_if_unchanged(&path, &req)?;
+                        let renamed = if new_path == path {
+                            Ok(path.clone())
+                        } else {
+                            col.rename(&path, &slugify(&new_name))
+                        };
+                        for t in self
+                            .tabs
+                            .iter_mut()
+                            .filter(|t| t.collection == c && t.location.as_ref() == Some(&path))
+                        {
+                            if let Some(saved) = &mut t.saved {
+                                saved.name = new_name.clone();
+                            }
+                            t.draft.name = new_name.clone();
+                        }
+                        renamed?
+                    }
+                    None => col.rename(&path, &new_name)?,
+                };
+                self.retarget(c, &path, &new_path);
+                Ok(Some(new_path))
+            }
+            FileOp::Move { path, dest } => {
+                let new_path = col.move_to(&path, &dest)?;
+                self.retarget(c, &path, &new_path);
+                Ok(Some(new_path))
+            }
+            FileOp::Duplicate { path } => Ok(Some(col.duplicate_request(&path)?)),
+            FileOp::Delete { path } => {
+                col.delete(&path)?;
+                let doomed: Vec<TabId> = self
+                    .tabs
+                    .iter()
+                    .filter(|t| {
+                        t.collection == c
+                            && t.location.as_ref().is_some_and(|l| is_within(l, &path))
+                    })
+                    .map(|t| t.id)
+                    .collect();
+                for tab in doomed {
+                    self.force_close_tab(tab);
+                }
+                Ok(None)
+            }
+            FileOp::Reorder { folder, order } => {
+                col.reorder(&folder, order)?;
+                Ok(None)
+            }
+            FileOp::NewRequest { folder, name } => {
+                let path = folder.join(&format!("{}.toml", slugify(&name)));
+                path.validate_request_path()?;
+                if path.to_path(&col.root).symlink_metadata().is_ok() {
+                    return Err(already_exists(&path).into());
+                }
+                let req = Request {
+                    name,
+                    ..Request::default()
+                };
+                col.save_request_if_unchanged(&path, &req)?;
+                self.open_request(c, &path);
+                Ok(Some(path))
+            }
+        }
+    }
+
+    /// Point tabs of collection `c` at or under `old` to the same place under `new`.
+    fn retarget(&mut self, c: CollectionId, old: &RelPath, new: &RelPath) {
+        for t in self.tabs.iter_mut().filter(|t| t.collection == c) {
+            if let Some(loc) = &mut t.location
+                && is_within(loc, old)
+            {
+                *loc = reroot(loc, old, new);
+            }
+        }
+    }
+}
+
+fn no_tab(tab: TabId) -> WorkspaceError {
+    io::Error::new(io::ErrorKind::NotFound, format!("no tab {tab:?}")).into()
+}

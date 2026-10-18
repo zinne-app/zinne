@@ -1,0 +1,311 @@
+mod common;
+
+use std::fs;
+use std::path::Path;
+
+use rc_core::collection::RelPath;
+use rc_workspace::settings::Settings;
+use rc_workspace::workspace::{CloseOutcome, FileOp, Workspace, WorkspaceError};
+use tempfile::TempDir;
+
+fn p(s: &str) -> RelPath {
+    RelPath::from(s)
+}
+
+fn setup() -> (TempDir, Workspace) {
+    let dir = TempDir::new().unwrap();
+    common::copy_fixture(dir.path());
+    (dir, Workspace::new(Settings::default()))
+}
+
+fn read(root: &Path, rel: &str) -> String {
+    fs::read_to_string(p(rel).to_path(root)).unwrap()
+}
+
+#[test]
+fn open_collection_twice_same_id() {
+    let (dir, mut ws) = setup();
+    let a = ws.open_collection(dir.path()).unwrap();
+    let b = ws.open_collection(dir.path()).unwrap();
+    assert_eq!(a, b);
+    assert_eq!(ws.collections().len(), 1);
+    assert_eq!(ws.settings().recent_collections[0], dir.path());
+}
+
+#[test]
+fn open_collection_reports_problems() {
+    let (dir, mut ws) = setup();
+    let id = ws.open_collection(dir.path()).unwrap();
+    let problems = &ws.collection(id).unwrap().collection.problems;
+    assert!(problems.iter().any(|pr| pr.path == p("broken/bad.toml")));
+}
+
+#[test]
+fn open_request_reuses_tab() {
+    let (dir, mut ws) = setup();
+    let c = ws.open_collection(dir.path()).unwrap();
+    let t1 = ws.open_request(c, &p("users/list.toml")).unwrap();
+    let t2 = ws.open_request(c, &p("auth/login.toml")).unwrap();
+    let again = ws.open_request(c, &p("users/list.toml")).unwrap();
+    assert_eq!(t1, again);
+    assert_ne!(t1, t2);
+    assert_eq!(ws.tabs().len(), 2);
+    assert_eq!(ws.active_tab(), Some(t1));
+    assert!(ws.open_request(c, &p("users/nope.toml")).is_none());
+}
+
+#[test]
+fn edit_makes_dirty_and_save_cleans() {
+    let (dir, mut ws) = setup();
+    let c = ws.open_collection(dir.path()).unwrap();
+    let before = read(dir.path(), "users/list.toml");
+    let t = ws.open_request(c, &p("users/list.toml")).unwrap();
+    assert!(!ws.tab(t).unwrap().is_dirty());
+    ws.update_draft(t, |r| r.url = "{{baseUrl}}/people".into());
+    assert!(ws.tab(t).unwrap().is_dirty());
+    assert_eq!(ws.dirty_tabs(), vec![t]);
+    ws.save_tab(t).unwrap();
+    assert!(!ws.tab(t).unwrap().is_dirty());
+    assert!(ws.dirty_tabs().is_empty());
+    let after = read(dir.path(), "users/list.toml");
+    assert_eq!(
+        after,
+        before.replace(
+            "url = \"{{baseUrl}}/users\"",
+            "url = \"{{baseUrl}}/people\""
+        )
+    );
+    assert_ne!(after, before);
+    let col = &ws.collection(c).unwrap().collection;
+    assert_eq!(
+        col.request(&p("users/list.toml")).unwrap().url,
+        "{{baseUrl}}/people"
+    );
+}
+
+#[test]
+fn close_dirty_tab_needs_confirm() {
+    let (dir, mut ws) = setup();
+    let c = ws.open_collection(dir.path()).unwrap();
+    let t = ws.open_request(c, &p("users/list.toml")).unwrap();
+    ws.update_draft(t, |r| r.name = "Changed".into());
+    assert!(matches!(ws.close_tab(t), CloseOutcome::NeedsConfirm));
+    assert!(ws.tab(t).is_some());
+    ws.force_close_tab(t);
+    assert!(ws.tab(t).is_none());
+    assert_eq!(ws.active_tab(), None);
+
+    let clean = ws.open_request(c, &p("users/list.toml")).unwrap();
+    assert!(matches!(ws.close_tab(clean), CloseOutcome::Closed));
+    assert!(ws.tabs().is_empty());
+}
+
+#[test]
+fn draft_save_needs_location_then_save_as() {
+    let (dir, mut ws) = setup();
+    let c = ws.open_collection(dir.path()).unwrap();
+    let t = ws.new_draft(c);
+    assert_eq!(ws.tab(t).unwrap().title(), "Untitled");
+    assert!(ws.tab(t).unwrap().location.is_none());
+    assert!(ws.tab(t).unwrap().is_dirty());
+    assert!(matches!(ws.save_tab(t), Err(WorkspaceError::NeedsLocation)));
+
+    // An existing file is never overwritten by save-as.
+    let taken = ws.save_tab_as(t, p("users/list.toml"));
+    assert!(matches!(taken, Err(WorkspaceError::Io(_))));
+    assert!(read(dir.path(), "users/list.toml").contains("List users"));
+
+    ws.update_draft(t, |r| r.url = "https://example.com/ping".into());
+    ws.save_tab_as(t, p("users/ping.toml")).unwrap();
+    let tab = ws.tab(t).unwrap();
+    assert_eq!(tab.location, Some(p("users/ping.toml")));
+    assert!(!tab.is_dirty());
+    assert!(read(dir.path(), "users/ping.toml").contains("https://example.com/ping"));
+
+    ws.update_draft(t, |r| r.url = "https://example.com/pong".into());
+    ws.save_tab(t).unwrap();
+    assert!(read(dir.path(), "users/ping.toml").contains("https://example.com/pong"));
+}
+
+#[test]
+fn rename_request_moves_file_and_retargets_tab() {
+    let (dir, mut ws) = setup();
+    let c = ws.open_collection(dir.path()).unwrap();
+    let t = ws.open_request(c, &p("users/list.toml")).unwrap();
+    // An unsaved edit stays a draft edit and is not written by the rename.
+    ws.update_draft(t, |r| r.url = "{{baseUrl}}/unsaved".into());
+
+    let new = ws
+        .file_op(
+            c,
+            FileOp::Rename {
+                path: p("users/list.toml"),
+                new_name: "All Users".into(),
+            },
+        )
+        .unwrap();
+    assert_eq!(new, Some(p("users/all-users.toml")));
+    assert!(!p("users/list.toml").to_path(dir.path()).exists());
+    let text = read(dir.path(), "users/all-users.toml");
+    assert!(text.contains("name = \"All Users\""));
+    assert!(!text.contains("unsaved"));
+
+    let tab = ws.tab(t).unwrap();
+    assert_eq!(tab.location, Some(p("users/all-users.toml")));
+    assert_eq!(tab.draft.name, "All Users");
+    assert_eq!(tab.saved.as_ref().unwrap().name, "All Users");
+    assert_eq!(tab.draft.url, "{{baseUrl}}/unsaved");
+    assert_eq!(tab.title(), "All Users");
+
+    let col = &ws.collection(c).unwrap().collection;
+    assert_eq!(
+        col.request(&p("users/all-users.toml")).unwrap().name,
+        "All Users"
+    );
+    assert!(col.request(&p("users/list.toml")).is_none());
+}
+
+#[test]
+fn move_folder_retargets_nested_tabs() {
+    let (dir, mut ws) = setup();
+    let c = ws.open_collection(dir.path()).unwrap();
+    let login = ws.open_request(c, &p("auth/login.toml")).unwrap();
+    let me = ws.open_request(c, &p("auth/me.toml")).unwrap();
+    let other = ws.open_request(c, &p("users/list.toml")).unwrap();
+
+    let new = ws
+        .file_op(
+            c,
+            FileOp::Move {
+                path: p("auth"),
+                dest: p("users"),
+            },
+        )
+        .unwrap();
+    assert_eq!(new, Some(p("users/auth")));
+    assert!(p("users/auth/login.toml").to_path(dir.path()).exists());
+    assert_eq!(
+        ws.tab(login).unwrap().location,
+        Some(p("users/auth/login.toml"))
+    );
+    assert_eq!(ws.tab(me).unwrap().location, Some(p("users/auth/me.toml")));
+    assert_eq!(ws.tab(other).unwrap().location, Some(p("users/list.toml")));
+
+    // A retargeted tab saves to its new location.
+    ws.update_draft(login, |r| r.url = "{{baseUrl}}/signin".into());
+    ws.save_tab(login).unwrap();
+    assert!(read(dir.path(), "users/auth/login.toml").contains("/signin"));
+}
+
+#[test]
+fn delete_closes_tabs() {
+    let (dir, mut ws) = setup();
+    let c = ws.open_collection(dir.path()).unwrap();
+    let login = ws.open_request(c, &p("auth/login.toml")).unwrap();
+    let me = ws.open_request(c, &p("auth/me.toml")).unwrap();
+    let list = ws.open_request(c, &p("users/list.toml")).unwrap();
+    ws.update_draft(me, |r| r.name = "dirty".into());
+
+    let res = ws.file_op(c, FileOp::Delete { path: p("auth") }).unwrap();
+    assert_eq!(res, None);
+    assert!(!p("auth").to_path(dir.path()).exists());
+    assert!(ws.tab(login).is_none());
+    assert!(ws.tab(me).is_none());
+    assert!(ws.tab(list).is_some());
+    assert_eq!(ws.tabs().len(), 1);
+}
+
+#[test]
+fn active_env_defaults_to_first() {
+    let (dir, mut ws) = setup();
+    let c = ws.open_collection(dir.path()).unwrap();
+    assert_eq!(
+        ws.collection(c).unwrap().active_env.as_deref(),
+        Some("local")
+    );
+    ws.set_active_env(c, Some("staging".into()));
+    assert_eq!(
+        ws.collection(c).unwrap().active_env.as_deref(),
+        Some("staging")
+    );
+
+    let empty = TempDir::new().unwrap();
+    fs::write(
+        empty.path().join("collection.toml"),
+        "version = 1\nname = \"Empty\"\n",
+    )
+    .unwrap();
+    let e = ws.open_collection(empty.path()).unwrap();
+    assert_ne!(e, c);
+    assert_eq!(ws.collection(e).unwrap().active_env, None);
+}
+
+#[test]
+fn close_collection_with_dirty_tab_needs_confirm() {
+    let (dir, mut ws) = setup();
+    let c = ws.open_collection(dir.path()).unwrap();
+    let t = ws.open_request(c, &p("users/list.toml")).unwrap();
+    ws.update_draft(t, |r| r.url = "x".into());
+    assert!(matches!(ws.close_collection(c), CloseOutcome::NeedsConfirm));
+    assert!(ws.collection(c).is_some());
+    assert!(ws.tab(t).is_some());
+
+    ws.force_close_collection(c);
+    assert!(ws.collection(c).is_none());
+    assert!(ws.tabs().is_empty());
+    assert_eq!(ws.active_tab(), None);
+
+    let c2 = ws.open_collection(dir.path()).unwrap();
+    ws.open_request(c2, &p("users/list.toml")).unwrap();
+    assert!(matches!(ws.close_collection(c2), CloseOutcome::Closed));
+    assert!(ws.collections().is_empty());
+    assert!(ws.tabs().is_empty());
+}
+
+#[test]
+fn new_request_creates_file_and_opens_tab() {
+    let (dir, mut ws) = setup();
+    let c = ws.open_collection(dir.path()).unwrap();
+    let op = || FileOp::NewRequest {
+        folder: p("users"),
+        name: "Create User".into(),
+    };
+    let path = ws.file_op(c, op()).unwrap();
+    assert_eq!(path, Some(p("users/create-user.toml")));
+    assert!(read(dir.path(), "users/create-user.toml").contains("name = \"Create User\""));
+    let t = ws.active_tab().unwrap();
+    assert_eq!(
+        ws.tab(t).unwrap().location,
+        Some(p("users/create-user.toml"))
+    );
+    assert!(!ws.tab(t).unwrap().is_dirty());
+
+    let again = ws.file_op(c, op());
+    assert!(
+        matches!(again, Err(WorkspaceError::Io(e)) if e.kind() == std::io::ErrorKind::AlreadyExists)
+    );
+}
+
+#[test]
+fn rename_refused_when_file_changed_on_disk() {
+    let (dir, mut ws) = setup();
+    let c = ws.open_collection(dir.path()).unwrap();
+    let file = p("users/list.toml").to_path(dir.path());
+    let edited = read(dir.path(), "users/list.toml").replace("page = \"1\"", "page = \"2\"");
+    fs::write(&file, &edited).unwrap();
+    let res = ws.file_op(
+        c,
+        FileOp::Rename {
+            path: p("users/list.toml"),
+            new_name: "All Users".into(),
+        },
+    );
+    assert!(matches!(
+        res,
+        Err(WorkspaceError::Save(
+            rc_core::collection::SaveError::Conflict
+        ))
+    ));
+    assert_eq!(fs::read_to_string(&file).unwrap(), edited);
+    assert!(!p("users/all-users.toml").to_path(dir.path()).exists());
+}
