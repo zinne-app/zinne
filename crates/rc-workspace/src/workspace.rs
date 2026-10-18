@@ -43,6 +43,8 @@ pub struct Tab {
     pub draft: Request,
     pub conflict: Option<Conflict>,
     pub run: RunState,
+    /// Set by "Keep mine": the next save overwrites the file unconditionally.
+    pub(crate) force_next_save: bool,
 }
 
 /// The file behind a tab changed on disk while the tab had unsaved edits.
@@ -287,6 +289,10 @@ impl Workspace {
         self.tabs.iter_mut().find(|t| t.id == id)
     }
 
+    pub(crate) fn tabs_mut(&mut self) -> impl Iterator<Item = &mut Tab> {
+        self.tabs.iter_mut()
+    }
+
     pub fn active_tab(&self) -> Option<TabId> {
         self.active_tab
     }
@@ -314,6 +320,7 @@ impl Workspace {
             draft,
             conflict: None,
             run: RunState::Idle,
+            force_next_save: false,
         });
         self.active_tab = Some(id);
         id
@@ -350,17 +357,25 @@ impl Workspace {
         }
     }
 
-    /// Write the tab's draft to its file, refusing if the file changed on disk.
+    /// Write the tab's draft to its file, refusing if the file changed on disk
+    /// (unless "Keep mine" asked for this one save to overwrite).
     pub fn save_tab(&mut self, tab: TabId) -> Result<(), WorkspaceError> {
         let t = self.tab(tab).ok_or_else(|| no_tab(tab))?;
         if t.conflict.is_some() {
             return Err(WorkspaceError::ConflictPending);
         }
         let path = t.location.clone().ok_or(WorkspaceError::NeedsLocation)?;
-        let (c, draft) = (t.collection, t.draft.clone());
+        let (c, draft, force) = (t.collection, t.draft.clone(), t.force_next_save);
         let open = self.collection_mut(c).ok_or_else(|| no_collection(c))?;
-        Arc::make_mut(&mut open.collection).save_request_if_unchanged(&path, &draft)?;
-        self.tab_mut(tab).expect("checked above").saved = Some(draft);
+        let col = Arc::make_mut(&mut open.collection);
+        if force {
+            col.save_request(&path, &draft)?;
+        } else {
+            col.save_request_if_unchanged(&path, &draft)?;
+        }
+        let t = self.tab_mut(tab).expect("checked above");
+        t.saved = Some(draft);
+        t.force_next_save = false;
         Ok(())
     }
 
@@ -388,6 +403,8 @@ impl Workspace {
         let t = self.tab_mut(tab).expect("checked above");
         t.location = Some(path);
         t.saved = Some(draft);
+        // "Keep mine" was about the old file.
+        t.force_next_save = false;
         Ok(())
     }
 
@@ -541,10 +558,10 @@ impl Workspace {
     }
 }
 
-fn no_tab(tab: TabId) -> WorkspaceError {
+pub(crate) fn no_tab(tab: TabId) -> WorkspaceError {
     io::Error::new(io::ErrorKind::NotFound, format!("no tab {tab:?}")).into()
 }
 
-fn no_collection(c: CollectionId) -> WorkspaceError {
+pub(crate) fn no_collection(c: CollectionId) -> WorkspaceError {
     io::Error::new(io::ErrorKind::NotFound, format!("no open collection {c:?}")).into()
 }
