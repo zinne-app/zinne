@@ -1,6 +1,7 @@
 //! Variable precedence and `{{name}}` interpolation.
 
 use std::collections::HashMap;
+use std::ops::Range;
 
 use chrono::{SecondsFormat, Utc};
 use indexmap::IndexMap;
@@ -99,46 +100,31 @@ impl<'a> VarContext<'a> {
             unresolved: Vec::new(),
             volatile: false,
         };
-        let mut rest = input;
-        while let Some(start) = rest.find("{{") {
-            out.text.push_str(&rest[..start]);
-            let after = &rest[start + 2..];
-            let Some(end) = after.find("}}") else {
-                // Unclosed: the remainder is literal.
-                out.text.push_str(&rest[start..]);
-                return out;
-            };
-            if after[..end].contains('{') {
-                // Not a name (e.g. `{{{a}}}`): emit one brace and rescan.
-                out.text.push('{');
-                rest = &rest[start + 1..];
-                continue;
-            }
-            let name = after[..end].trim();
-            let literal = &rest[start..start + 2 + end + 2];
-            if name.is_empty() {
-                out.text.push_str(literal);
+        let mut copied = 0;
+        let mut from = 0;
+        while let Some((range, name)) = next_ref(input, from) {
+            out.text.push_str(&input[copied..range.start]);
+            let literal = &input[range.clone()];
+            let expanded = if out.text.len() >= MAX_LEN {
+                None
             } else {
-                let expanded = if out.text.len() >= MAX_LEN {
-                    None
-                } else {
-                    self.expand_name(name, depth, cache)
-                };
-                match expanded {
-                    Some(e) => {
-                        out.text.push_str(&e.text);
-                        out.volatile |= e.volatile;
-                        merge(&mut out.unresolved, &e.unresolved);
-                    }
-                    None => {
-                        out.text.push_str(literal);
-                        merge(&mut out.unresolved, &[name.to_string()]);
-                    }
+                self.expand_name(&name, depth, cache)
+            };
+            match expanded {
+                Some(e) => {
+                    out.text.push_str(&e.text);
+                    out.volatile |= e.volatile;
+                    merge(&mut out.unresolved, &e.unresolved);
+                }
+                None => {
+                    out.text.push_str(literal);
+                    merge(&mut out.unresolved, &[name]);
                 }
             }
-            rest = &after[end + 2..];
+            copied = range.end;
+            from = range.end;
         }
-        out.text.push_str(rest);
+        out.text.push_str(&input[copied..]);
         out
     }
 
@@ -181,6 +167,39 @@ impl<'a> VarContext<'a> {
         }
         Some(e)
     }
+}
+
+/// The next `{{name}}` reference in `input` at or after byte `from`: its byte
+/// range and trimmed name. Unclosed `{{`, empty names and `{{{a}}}`-style
+/// text are not references (the latter is rescanned one brace later).
+fn next_ref(input: &str, mut from: usize) -> Option<(Range<usize>, String)> {
+    loop {
+        let start = from + input[from..].find("{{")?;
+        let after = &input[start + 2..];
+        let end = after.find("}}")?;
+        if after[..end].contains('{') {
+            from = start + 1;
+            continue;
+        }
+        let name = after[..end].trim();
+        let stop = start + 2 + end + 2;
+        if name.is_empty() {
+            from = stop;
+            continue;
+        }
+        return Some((start..stop, name.to_string()));
+    }
+}
+
+/// Every `{{name}}` reference in `text`, with its byte range, in order.
+pub fn var_refs(text: &str) -> Vec<(Range<usize>, String)> {
+    let mut refs = Vec::new();
+    let mut from = 0;
+    while let Some((range, name)) = next_ref(text, from) {
+        from = range.end;
+        refs.push((range, name));
+    }
+    refs
 }
 
 fn merge(into: &mut Vec<String>, names: &[String]) {
