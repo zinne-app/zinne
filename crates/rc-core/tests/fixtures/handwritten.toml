@@ -1,0 +1,44 @@
+# Hand-written request. Keep my comments!
+url  = "{{baseUrl}}/users"   # endpoint under test
+name = "Create user"
+x-team = "core"
+method = "POST"
+
+# auth comes first here, on purpose
+[auth]
+token = "{{token}}"
+type  = "bearer"
+
+[headers]
+# content negotiation
+Accept       = "application/json"
+Content-Type = "application/json"   # sent with the body
+
+[headers_disabled]
+X-Debug = "1"
+
+[params]
+tag = ["a", "b"]
+
+
+[body]
+content = '''
+{
+  "name": "{{name}}",
+  "email": "{{email}}"
+}
+'''
+type = "json"
+
+# checks
+[[assert]]
+op   = "eq"
+expr = "res.status"
+value = 201
+
+[[capture]]
+from = "res.body.id"
+var  = "userId"
+
+[settings]
+timeout_ms = 5000 # five seconds

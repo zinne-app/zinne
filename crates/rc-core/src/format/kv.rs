@@ -33,3 +33,28 @@ pub(crate) fn from_tables(enabled: KvTable, disabled: KvTable) -> Vec<KeyValue> 
     }
     out
 }
+
+/// Inverse of [`from_tables`]: entries grouped by name in first-seen order,
+/// repeated names becoming arrays.
+pub(crate) fn to_tables(entries: &[KeyValue]) -> (KvTable, KvTable) {
+    let mut tables: [IndexMap<String, Vec<String>>; 2] = Default::default();
+    for kv in entries {
+        tables[usize::from(!kv.enabled)]
+            .entry(kv.name.clone())
+            .or_default()
+            .push(kv.value.clone());
+    }
+    let [enabled, disabled] = tables.map(|t| {
+        t.into_iter()
+            .map(|(name, mut values)| {
+                let v = if values.len() == 1 {
+                    OneOrMany::One(values.remove(0))
+                } else {
+                    OneOrMany::Many(values)
+                };
+                (name, v)
+            })
+            .collect()
+    });
+    (enabled, disabled)
+}

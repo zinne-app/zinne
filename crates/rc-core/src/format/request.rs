@@ -1,16 +1,23 @@
 //! Request file (TOML) <-> `Request`. The private serde structs below define the
-//! canonical key names once; the writer reuses them.
+//! canonical key names and order once; parsing and writing both go through them.
 
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use super::kv::{KvTable, from_tables};
+use toml_edit::{DocumentMut, Item, Value};
+
+use super::kv::{KvTable, from_tables, to_tables};
+use super::write::{Schema, reconcile, to_document};
 use crate::error::FormatError;
 use crate::model::*;
 
 fn yes() -> bool {
     true
+}
+
+fn is_true(b: &bool) -> bool {
+    *b
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -19,19 +26,27 @@ pub(crate) struct FileRequest {
     pub name: String,
     pub method: Option<String>,
     pub url: String,
+    #[serde(skip_serializing_if = "KvTable::is_empty")]
     pub params: KvTable,
+    #[serde(skip_serializing_if = "KvTable::is_empty")]
     pub params_disabled: KvTable,
+    #[serde(skip_serializing_if = "KvTable::is_empty")]
     pub headers: KvTable,
+    #[serde(skip_serializing_if = "KvTable::is_empty")]
     pub headers_disabled: KvTable,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub auth: Option<FileAuth>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub body: Option<FileBody>,
-    #[serde(rename = "assert")]
+    #[serde(rename = "assert", skip_serializing_if = "Vec::is_empty")]
     pub asserts: Vec<FileAssert>,
-    #[serde(rename = "capture")]
+    #[serde(rename = "capture", skip_serializing_if = "Vec::is_empty")]
     pub captures: Vec<FileCapture>,
-    #[serde(rename = "script")]
+    #[serde(rename = "script", skip_serializing_if = "FileScripts::is_empty")]
     pub scripts: FileScripts,
+    #[serde(skip_serializing_if = "FileSettings::is_empty")]
     pub settings: FileSettings,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<FileSource>,
 }
 
@@ -40,12 +55,17 @@ pub(crate) struct FileRequest {
 pub(crate) struct FileAuth {
     #[serde(rename = "type")]
     pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub token: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub username: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub password: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub value: Option<String>,
-    #[serde(rename = "in")]
+    #[serde(rename = "in", skip_serializing_if = "Option::is_none")]
     pub location: Option<String>,
 }
 
@@ -54,20 +74,26 @@ pub(crate) struct FileAuth {
 pub(crate) struct FileBody {
     #[serde(rename = "type")]
     pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub content: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    #[serde(skip_serializing_if = "KvTable::is_empty")]
     pub fields: KvTable,
+    #[serde(skip_serializing_if = "KvTable::is_empty")]
     pub fields_disabled: KvTable,
-    #[serde(rename = "part")]
+    #[serde(rename = "part", skip_serializing_if = "Vec::is_empty")]
     pub parts: Vec<FilePart>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct FilePart {
     pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub value: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
-    #[serde(default = "yes")]
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub enabled: bool,
 }
 
@@ -75,8 +101,9 @@ pub(crate) struct FilePart {
 pub(crate) struct FileAssert {
     pub expr: String,
     pub op: FileAssertOp,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub value: Option<serde_json::Value>,
-    #[serde(default = "yes")]
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub enabled: bool,
 }
 
@@ -98,23 +125,42 @@ pub(crate) enum FileAssertOp {
 pub(crate) struct FileCapture {
     pub var: String,
     pub from: String,
-    #[serde(default = "yes")]
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub enabled: bool,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct FileScripts {
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub pre: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub post: String,
+}
+
+impl FileScripts {
+    fn is_empty(&self) -> bool {
+        self.pre.is_empty() && self.post.is_empty()
+    }
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct FileSettings {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub timeout_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub follow_redirects: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub skip_tls_verify: Option<bool>,
+}
+
+impl FileSettings {
+    fn is_empty(&self) -> bool {
+        self.timeout_ms.is_none()
+            && self.follow_redirects.is_none()
+            && self.skip_tls_verify.is_none()
+    }
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -274,6 +320,285 @@ impl FileAssert {
             },
             value: self.value,
             enabled: self.enabled,
+        }
+    }
+}
+
+/// Write a request file. With `existing`, only what changed semantically is
+/// rewritten (see [`reconcile`]); without it (or if it is not valid TOML), the
+/// canonical layout is produced.
+pub fn write_request(req: &Request, existing: Option<&str>) -> String {
+    let fresh = to_document(&FileRequest::from_model(req));
+    match existing.and_then(|text| text.parse::<DocumentMut>().ok()) {
+        Some(mut doc) => {
+            reconcile(&mut doc, &fresh, &RequestSchema);
+            doc.to_string()
+        }
+        None => fresh.to_string(),
+    }
+}
+
+impl FileRequest {
+    fn from_model(r: &Request) -> Self {
+        let (params, params_disabled) = to_tables(&r.params);
+        let (headers, headers_disabled) = to_tables(&r.headers);
+        FileRequest {
+            name: r.name.clone(),
+            method: Some(method_to_str(&r.method).to_string()),
+            url: r.url.clone(),
+            params,
+            params_disabled,
+            headers,
+            headers_disabled,
+            auth: FileAuth::from_model(&r.auth),
+            body: FileBody::from_model(&r.body),
+            asserts: r.asserts.iter().map(FileAssert::from_model).collect(),
+            captures: r
+                .captures
+                .iter()
+                .map(|c| FileCapture {
+                    var: c.var.clone(),
+                    from: c.from.clone(),
+                    enabled: c.enabled,
+                })
+                .collect(),
+            scripts: FileScripts {
+                pre: r.scripts.pre.clone(),
+                post: r.scripts.post.clone(),
+            },
+            settings: FileSettings {
+                timeout_ms: r.settings.timeout_ms,
+                follow_redirects: r.settings.follow_redirects,
+                skip_tls_verify: r.settings.skip_tls_verify,
+            },
+            source: r.source.as_ref().map(|s| FileSource {
+                openapi: s.openapi.clone(),
+                operation: s.operation.clone(),
+            }),
+        }
+    }
+}
+
+fn method_to_str(m: &Method) -> &str {
+    match m {
+        Method::Get => "GET",
+        Method::Post => "POST",
+        Method::Put => "PUT",
+        Method::Patch => "PATCH",
+        Method::Delete => "DELETE",
+        Method::Head => "HEAD",
+        Method::Options => "OPTIONS",
+        Method::Custom(s) => s,
+    }
+}
+
+impl FileAuth {
+    fn from_model(a: &Auth) -> Option<Self> {
+        let kind = |k: &str| FileAuth {
+            kind: k.to_string(),
+            ..Default::default()
+        };
+        Some(match a {
+            Auth::Inherit => return None,
+            Auth::None => kind("none"),
+            Auth::Bearer { token } => FileAuth {
+                token: Some(token.clone()),
+                ..kind("bearer")
+            },
+            Auth::Basic { username, password } => FileAuth {
+                username: Some(username.clone()),
+                password: Some(password.clone()),
+                ..kind("basic")
+            },
+            Auth::ApiKey {
+                key,
+                value,
+                location,
+            } => FileAuth {
+                key: Some(key.clone()),
+                value: Some(value.clone()),
+                location: Some(
+                    match location {
+                        ApiKeyLocation::Header => "header",
+                        ApiKeyLocation::Query => "query",
+                    }
+                    .to_string(),
+                ),
+                ..kind("apikey")
+            },
+        })
+    }
+}
+
+impl FileBody {
+    fn from_model(b: &Body) -> Option<Self> {
+        let kind = |k: &str| FileBody {
+            kind: k.to_string(),
+            ..Default::default()
+        };
+        let content = |k: &str, c: &String| FileBody {
+            content: Some(c.clone()),
+            ..kind(k)
+        };
+        Some(match b {
+            Body::None => return None,
+            Body::Json(c) => content("json", c),
+            Body::Text(c) => content("text", c),
+            Body::Xml(c) => content("xml", c),
+            Body::FormUrlEncoded(fields) => {
+                let (fields, fields_disabled) = to_tables(fields);
+                FileBody {
+                    fields,
+                    fields_disabled,
+                    ..kind("form-urlencoded")
+                }
+            }
+            Body::Multipart(parts) => FileBody {
+                parts: parts
+                    .iter()
+                    .map(|p| {
+                        let (value, file) = match &p.value {
+                            PartValue::Text(t) => (Some(t.clone()), None),
+                            PartValue::File(f) => (None, Some(f.to_string_lossy().into_owned())),
+                        };
+                        FilePart {
+                            name: p.name.clone(),
+                            value,
+                            file,
+                            enabled: p.enabled,
+                        }
+                    })
+                    .collect(),
+                ..kind("multipart")
+            },
+            Body::File(path) => FileBody {
+                path: Some(path.to_string_lossy().into_owned()),
+                ..kind("file")
+            },
+        })
+    }
+}
+
+impl FileAssert {
+    fn from_model(a: &Assert) -> Self {
+        FileAssert {
+            expr: a.expr.clone(),
+            op: match a.op {
+                AssertOp::Eq => FileAssertOp::Eq,
+                AssertOp::Neq => FileAssertOp::Neq,
+                AssertOp::Gt => FileAssertOp::Gt,
+                AssertOp::Lt => FileAssertOp::Lt,
+                AssertOp::Contains => FileAssertOp::Contains,
+                AssertOp::Matches => FileAssertOp::Matches,
+                AssertOp::Exists => FileAssertOp::Exists,
+                AssertOp::IsType => FileAssertOp::IsType,
+            },
+            value: a.value.clone().and_then(toml_safe_json),
+            enabled: a.enabled,
+        }
+    }
+}
+
+/// TOML has no null and only signed 64-bit integers: drop nulls and widen
+/// out-of-range integers to floats so serialization cannot fail.
+fn toml_safe_json(v: serde_json::Value) -> Option<serde_json::Value> {
+    use serde_json::Value as J;
+    Some(match v {
+        J::Null => return None,
+        J::Number(n) if n.as_i64().is_none() && n.as_u64().is_some() => {
+            J::from(n.as_f64().unwrap_or_default())
+        }
+        J::Array(a) => J::Array(a.into_iter().filter_map(toml_safe_json).collect()),
+        J::Object(o) => J::Object(
+            o.into_iter()
+                .filter_map(|(k, v)| Some((k, toml_safe_json(v)?)))
+                .collect(),
+        ),
+        other => other,
+    })
+}
+
+/// Which request-file keys the model owns, and which values mean "absent".
+struct RequestSchema;
+
+const OWNED_ROOT: &[&str] = &[
+    "name",
+    "method",
+    "url",
+    "params",
+    "params_disabled",
+    "headers",
+    "headers_disabled",
+    "auth",
+    "body",
+    "assert",
+    "capture",
+    "script",
+    "settings",
+    "source",
+];
+
+/// Keys of the fixed-shape tables; `None` for data tables (params, headers,
+/// form fields, assert values) where every key is an entry.
+fn struct_keys(path: &[&str]) -> Option<&'static [&'static str]> {
+    Some(match path {
+        [] => OWNED_ROOT,
+        ["auth"] => &[
+            "type", "token", "username", "password", "key", "value", "in",
+        ],
+        ["body"] => &[
+            "type",
+            "content",
+            "path",
+            "fields",
+            "fields_disabled",
+            "part",
+        ],
+        ["body", "part"] => &["name", "value", "file", "enabled"],
+        ["assert"] => &["expr", "op", "value", "enabled"],
+        ["capture"] => &["var", "from", "enabled"],
+        ["script"] => &["pre", "post"],
+        ["settings"] => &["timeout_ms", "follow_redirects", "skip_tls_verify"],
+        ["source"] => &["openapi", "operation"],
+        _ => return None,
+    })
+}
+
+impl Schema for RequestSchema {
+    fn owns(&self, path: &[&str], key: &str) -> bool {
+        struct_keys(path).is_none_or(|keys| keys.contains(&key))
+    }
+
+    fn ordered(&self, path: &[&str]) -> bool {
+        struct_keys(path).is_none()
+    }
+
+    fn is_default(&self, path: &[&str], key: &str, item: &Item) -> bool {
+        if struct_keys(path).is_none() {
+            return false; // every data entry means something
+        }
+        let str_is = |allowed: &[&str]| item.as_str().is_some_and(|s| allowed.contains(&s));
+        match (path, key) {
+            ([], "method") => str_is(&["GET"]),
+            ([], "source") => false,
+            (["auth"], "type") => str_is(&["", "inherit"]),
+            (["auth"], "in") => str_is(&["header"]),
+            (["body"], "type") => str_is(&["", "none"]),
+            (["body", "part"] | ["assert"] | ["capture"], "enabled") => {
+                item.as_bool() == Some(true)
+            }
+            // Required, or presence alone changes the model.
+            (["body", "part"], "name" | "file")
+            | (["assert"], "expr" | "op" | "value")
+            | (["capture"], "var" | "from")
+            | (["settings"], _) => false,
+            _ => match item {
+                Item::Table(_) => true,
+                Item::Value(Value::InlineTable(_)) => true,
+                Item::Value(Value::String(s)) => s.value().is_empty(),
+                Item::Value(Value::Array(a)) => a.is_empty(),
+                _ => false,
+            },
         }
     }
 }
