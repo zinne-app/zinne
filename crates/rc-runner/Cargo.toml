@@ -1,0 +1,9 @@
+[package]
+name = "rc-runner"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+rc-core = { workspace = true }
+rc-http = { workspace = true }
