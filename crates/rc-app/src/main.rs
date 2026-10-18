@@ -24,6 +24,7 @@ fn main() {
             gpui_kit::init(cx);
             load_themes(cx);
             cx.bind_keys(keymap());
+            cx.bind_keys(rc_app::sidebar::key_bindings());
             cx.on_action(|_: &Quit, cx| cx.quit());
             cx.set_global(RunnerGlobal(app_runner));
 

@@ -382,3 +382,138 @@ fn open_loaded_matches_open_collection() {
     assert_eq!(ws.open_collection(dir.path()).unwrap(), id);
     assert_eq!(ws.collections().len(), 1);
 }
+
+#[test]
+fn file_op_split_runs_off_thread_then_applies() {
+    let (dir, mut ws) = setup();
+    let c = ws.open_collection(dir.path()).unwrap();
+    let t = ws.open_request(c, &p("users/list.toml")).unwrap();
+    let job = ws
+        .begin_file_op(
+            c,
+            FileOp::Rename {
+                path: p("users/list.toml"),
+                new_name: "All Users".into(),
+            },
+        )
+        .unwrap();
+    let done = std::thread::spawn(move || job.run()).join().unwrap();
+    assert_eq!(done.collection_id(), c);
+    // The disk changed; the workspace has not been touched yet.
+    assert!(p("users/all-users.toml").to_path(dir.path()).exists());
+    assert_eq!(ws.tab(t).unwrap().location, Some(p("users/list.toml")));
+    let col = &ws.collection(c).unwrap().collection;
+    assert!(col.request(&p("users/list.toml")).is_some());
+
+    let new = ws.finish_file_op(done).unwrap();
+    assert_eq!(new, Some(p("users/all-users.toml")));
+    let tab = ws.tab(t).unwrap();
+    assert_eq!(tab.location, Some(p("users/all-users.toml")));
+    assert_eq!(tab.draft.name, "All Users");
+    assert!(!tab.is_dirty());
+    let col = &ws.collection(c).unwrap().collection;
+    assert!(col.request(&p("users/list.toml")).is_none());
+    assert!(col.request(&p("users/all-users.toml")).is_some());
+
+    // A new request opens its tab when applied.
+    let job = ws
+        .begin_file_op(
+            c,
+            FileOp::NewRequest {
+                folder: p("auth"),
+                name: "Logout".into(),
+            },
+        )
+        .unwrap();
+    let done = std::thread::spawn(move || job.run()).join().unwrap();
+    assert_eq!(
+        ws.finish_file_op(done).unwrap(),
+        Some(p("auth/logout.toml"))
+    );
+    let active = ws.active_tab().unwrap();
+    assert_eq!(
+        ws.tab(active).unwrap().location,
+        Some(p("auth/logout.toml"))
+    );
+}
+
+#[test]
+fn file_op_split_failure_applies_nothing_but_the_error() {
+    let (dir, mut ws) = setup();
+    let c = ws.open_collection(dir.path()).unwrap();
+    let job = ws
+        .begin_file_op(
+            c,
+            FileOp::NewRequest {
+                folder: p("nope"),
+                name: "X".into(),
+            },
+        )
+        .unwrap();
+    let done = job.run();
+    assert!(matches!(
+        ws.finish_file_op(done),
+        Err(WorkspaceError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound
+    ));
+    assert!(ws.tabs().is_empty());
+}
+
+#[test]
+fn stale_file_op_is_refused_and_changes_nothing() {
+    let (dir, mut ws) = setup();
+    let c = ws.open_collection(dir.path()).unwrap();
+    let t = ws.open_request(c, &p("users/list.toml")).unwrap();
+    let login = ws.open_request(c, &p("auth/login.toml")).unwrap();
+    let job = ws
+        .begin_file_op(
+            c,
+            FileOp::Rename {
+                path: p("users/list.toml"),
+                new_name: "All Users".into(),
+            },
+        )
+        .unwrap();
+    // Another write lands while the job is in flight.
+    ws.update_draft(login, |r| r.url = "{{baseUrl}}/signin".into());
+    ws.save_tab(login).unwrap();
+    let generation = ws.write_generation(c);
+
+    let done = std::thread::spawn(move || job.run()).join().unwrap();
+    assert!(matches!(
+        ws.finish_file_op(done),
+        Err(WorkspaceError::StaleFileOp)
+    ));
+    assert_eq!(ws.write_generation(c), generation);
+    assert_eq!(ws.tab(t).unwrap().location, Some(p("users/list.toml")));
+    assert_eq!(ws.tab(t).unwrap().draft.name, "List users");
+    let col = &ws.collection(c).unwrap().collection;
+    assert!(col.request(&p("users/list.toml")).is_some());
+    assert!(col.request(&p("users/all-users.toml")).is_none());
+    // The save that raced it is kept.
+    assert!(
+        col.request(&p("auth/login.toml"))
+            .unwrap()
+            .url
+            .ends_with("/signin")
+    );
+
+    // A reload brings the workspace in line with the disk.
+    ws.reload_collection(c).unwrap();
+    let col = &ws.collection(c).unwrap().collection;
+    assert!(col.request(&p("users/all-users.toml")).is_some());
+}
+
+#[test]
+fn tabs_under_lists_tabs_at_or_below_a_path() {
+    let (dir, mut ws) = setup();
+    let c = ws.open_collection(dir.path()).unwrap();
+    let login = ws.open_request(c, &p("auth/login.toml")).unwrap();
+    let me = ws.open_request(c, &p("auth/me.toml")).unwrap();
+    ws.open_request(c, &p("users/list.toml")).unwrap();
+    let under: Vec<_> = ws.tabs_under(c, &p("auth")).map(|t| t.id).collect();
+    assert_eq!(under, vec![login, me]);
+    let one: Vec<_> = ws.tabs_under(c, &p("auth/me.toml")).map(|t| t.id).collect();
+    assert_eq!(one, vec![me]);
+    // `auth` is not a prefix match for a sibling such as `authz`.
+    assert_eq!(ws.tabs_under(c, &p("aut")).count(), 0);
+}

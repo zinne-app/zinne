@@ -86,6 +86,8 @@ pub enum WorkspaceError {
     NeedsLocation,
     #[error("resolve the conflict first")]
     ConflictPending,
+    #[error("the collection changed while the file operation ran; reloading it from disk")]
+    StaleFileOp,
 }
 
 #[derive(Clone, Debug)]
@@ -502,100 +504,87 @@ impl Workspace {
 
     /// Run a file operation on collection `c`. Returns the resulting path for
     /// create, rename, move, duplicate and new-request; `None` otherwise.
+    /// Touches the disk on the calling thread: the app runs the same three
+    /// steps split, [`Workspace::begin_file_op`], [`FileOpJob::run`] off-thread,
+    /// then [`Workspace::finish_file_op`].
     pub fn file_op(
         &mut self,
         c: CollectionId,
         op: FileOp,
     ) -> Result<Option<RelPath>, WorkspaceError> {
+        let done = self.begin_file_op(c, op)?.run();
+        self.finish_file_op(done)
+    }
+
+    /// Snapshot what `op` on collection `c` needs, recording the write so an
+    /// in-flight reload is recognised as stale. Touches no files.
+    pub fn begin_file_op(
+        &mut self,
+        c: CollectionId,
+        op: FileOp,
+    ) -> Result<FileOpJob, WorkspaceError> {
         self.note_write(c);
+        let open = self.collection(c).ok_or_else(|| no_collection(c))?;
+        Ok(FileOpJob {
+            c,
+            generation: open.write_generation,
+            collection: Arc::clone(&open.collection),
+            op,
+        })
+    }
+
+    /// Install the collection a [`FileOpJob`] produced and bring the tabs in
+    /// line: retarget renamed or moved ones, close deleted ones, open a new
+    /// request. Touches no files. Refused with [`WorkspaceError::StaleFileOp`],
+    /// changing nothing, when the workspace wrote files of the collection
+    /// since the job began; the disk may then be ahead of the workspace, so
+    /// the app reloads the collection.
+    pub fn finish_file_op(&mut self, done: FileOpDone) -> Result<Option<RelPath>, WorkspaceError> {
+        let c = done.c;
         let open = self.collection_mut(c).ok_or_else(|| no_collection(c))?;
-        let col = Arc::make_mut(&mut open.collection);
-        match op {
-            FileOp::CreateFolder { parent, name } => Ok(Some(col.create_folder(&parent, &name)?)),
-            FileOp::Rename { path, new_name } => {
-                let new_path = match col.request(&path).cloned() {
-                    Some(mut req) => {
-                        let parent = parent_of(&path);
-                        let new_path = parent.join(&format!("{}.toml", slugify(&new_name)));
-                        if new_path != path
-                            && new_path.to_path(&col.root).symlink_metadata().is_ok()
-                        {
-                            return Err(already_exists(&new_path).into());
+        if open.write_generation != done.generation {
+            return Err(WorkspaceError::StaleFileOp);
+        }
+        // Installed even on failure: an operation can fail after writing.
+        open.collection = Arc::new(done.collection);
+        for effect in done.effects {
+            match effect {
+                TabEffect::Renamed { path, name } => {
+                    for t in self
+                        .tabs
+                        .iter_mut()
+                        .filter(|t| t.collection == c && t.location.as_ref() == Some(&path))
+                    {
+                        if let Some(saved) = &mut t.saved {
+                            saved.name = name.clone();
                         }
-                        // Write the request as it is on disk, never a tab's unsaved edits.
-                        req.name = new_name.clone();
-                        col.save_request_if_unchanged(&path, &req)?;
-                        let renamed = if new_path == path {
-                            Ok(path.clone())
-                        } else {
-                            col.rename(&path, &slugify(&new_name))
-                        };
-                        for t in self
-                            .tabs
-                            .iter_mut()
-                            .filter(|t| t.collection == c && t.location.as_ref() == Some(&path))
-                        {
-                            if let Some(saved) = &mut t.saved {
-                                saved.name = new_name.clone();
-                            }
-                            t.draft.name = new_name.clone();
-                        }
-                        renamed?
+                        t.draft.name = name.clone();
                     }
-                    None => col.rename(&path, &new_name)?,
-                };
-                self.retarget(c, &path, &new_path);
-                Ok(Some(new_path))
-            }
-            FileOp::Move { path, dest } => {
-                let new_path = col.move_to(&path, &dest)?;
-                self.retarget(c, &path, &new_path);
-                Ok(Some(new_path))
-            }
-            FileOp::Duplicate { path } => Ok(Some(col.duplicate_request(&path)?)),
-            FileOp::Delete { path } => {
-                col.delete(&path)?;
-                let doomed: Vec<TabId> = self
-                    .tabs
-                    .iter()
-                    .filter(|t| {
-                        t.collection == c
-                            && t.location.as_ref().is_some_and(|l| is_within(l, &path))
-                    })
-                    .map(|t| t.id)
-                    .collect();
-                for tab in doomed {
-                    self.force_close_tab(tab);
                 }
-                Ok(None)
-            }
-            FileOp::Reorder { folder, order } => {
-                col.reorder(&folder, order)?;
-                Ok(None)
-            }
-            FileOp::NewRequest { folder, name } => {
-                let path = folder.join(&format!("{}.toml", slugify(&name)));
-                path.validate_request_path()?;
-                // The folder must already be in the tree: its chain covers every component.
-                if col.folder_chain(&path).len() != folder.components().count() + 1 {
-                    return Err(io::Error::new(
-                        io::ErrorKind::NotFound,
-                        format!("no folder `{}` in the collection", folder.as_str()),
-                    )
-                    .into());
+                TabEffect::Retarget { old, new } => self.retarget(c, &old, &new),
+                TabEffect::CloseUnder(path) => {
+                    let doomed: Vec<TabId> = self.tabs_under(c, &path).map(|t| t.id).collect();
+                    for tab in doomed {
+                        self.force_close_tab(tab);
+                    }
                 }
-                if path.to_path(&col.root).symlink_metadata().is_ok() {
-                    return Err(already_exists(&path).into());
+                TabEffect::Open(path) => {
+                    self.open_request(c, &path);
                 }
-                let req = Request {
-                    name,
-                    ..Request::default()
-                };
-                col.save_request_if_unchanged(&path, &req)?;
-                self.open_request(c, &path);
-                Ok(Some(path))
             }
         }
+        done.result
+    }
+
+    /// The tabs of collection `c` whose file is `path` or lies below it.
+    pub fn tabs_under<'a>(
+        &'a self,
+        c: CollectionId,
+        path: &'a RelPath,
+    ) -> impl Iterator<Item = &'a Tab> + 'a {
+        self.tabs.iter().filter(move |t| {
+            t.collection == c && t.location.as_ref().is_some_and(|l| is_within(l, path))
+        })
     }
 
     /// Point tabs of collection `c` at or under `old` to the same place under `new`.
@@ -606,6 +595,141 @@ impl Workspace {
             {
                 *loc = reroot(loc, old, new);
             }
+        }
+    }
+}
+
+/// A file operation snapshotted by [`Workspace::begin_file_op`], ready to run
+/// off the UI thread.
+pub struct FileOpJob {
+    c: CollectionId,
+    generation: u64,
+    collection: Arc<Collection>,
+    op: FileOp,
+}
+
+/// What [`FileOpJob::run`] did, for [`Workspace::finish_file_op`] to apply.
+pub struct FileOpDone {
+    c: CollectionId,
+    generation: u64,
+    collection: Collection,
+    effects: Vec<TabEffect>,
+    result: Result<Option<RelPath>, WorkspaceError>,
+}
+
+/// Tab bookkeeping an operation calls for, applied in order.
+enum TabEffect {
+    /// A request's display name changed on disk.
+    Renamed {
+        path: RelPath,
+        name: String,
+    },
+    Retarget {
+        old: RelPath,
+        new: RelPath,
+    },
+    CloseUnder(RelPath),
+    Open(RelPath),
+}
+
+impl FileOpJob {
+    /// Perform the operation on the disk and on an owned copy of the
+    /// collection (copied here, off the UI thread).
+    pub fn run(self) -> FileOpDone {
+        let mut collection = Arc::unwrap_or_clone(self.collection);
+        let mut effects = Vec::new();
+        let result = perform(&mut collection, self.op, &mut effects);
+        FileOpDone {
+            c: self.c,
+            generation: self.generation,
+            collection,
+            effects,
+            result,
+        }
+    }
+}
+
+impl FileOpDone {
+    pub fn collection_id(&self) -> CollectionId {
+        self.c
+    }
+}
+
+fn perform(
+    col: &mut Collection,
+    op: FileOp,
+    effects: &mut Vec<TabEffect>,
+) -> Result<Option<RelPath>, WorkspaceError> {
+    match op {
+        FileOp::CreateFolder { parent, name } => Ok(Some(col.create_folder(&parent, &name)?)),
+        FileOp::Rename { path, new_name } => {
+            let new_path = match col.request(&path).cloned() {
+                Some(mut req) => {
+                    let parent = parent_of(&path);
+                    let new_path = parent.join(&format!("{}.toml", slugify(&new_name)));
+                    if new_path != path && new_path.to_path(&col.root).symlink_metadata().is_ok() {
+                        return Err(already_exists(&new_path).into());
+                    }
+                    // Write the request as it is on disk, never a tab's unsaved edits.
+                    req.name = new_name.clone();
+                    col.save_request_if_unchanged(&path, &req)?;
+                    effects.push(TabEffect::Renamed {
+                        path: path.clone(),
+                        name: new_name.clone(),
+                    });
+                    if new_path == path {
+                        path.clone()
+                    } else {
+                        col.rename(&path, &slugify(&new_name))?
+                    }
+                }
+                None => col.rename(&path, &new_name)?,
+            };
+            effects.push(TabEffect::Retarget {
+                old: path,
+                new: new_path.clone(),
+            });
+            Ok(Some(new_path))
+        }
+        FileOp::Move { path, dest } => {
+            let new_path = col.move_to(&path, &dest)?;
+            effects.push(TabEffect::Retarget {
+                old: path,
+                new: new_path.clone(),
+            });
+            Ok(Some(new_path))
+        }
+        FileOp::Duplicate { path } => Ok(Some(col.duplicate_request(&path)?)),
+        FileOp::Delete { path } => {
+            col.delete(&path)?;
+            effects.push(TabEffect::CloseUnder(path));
+            Ok(None)
+        }
+        FileOp::Reorder { folder, order } => {
+            col.reorder(&folder, order)?;
+            Ok(None)
+        }
+        FileOp::NewRequest { folder, name } => {
+            let path = folder.join(&format!("{}.toml", slugify(&name)));
+            path.validate_request_path()?;
+            // The folder must already be in the tree: its chain covers every component.
+            if col.folder_chain(&path).len() != folder.components().count() + 1 {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!("no folder `{}` in the collection", folder.as_str()),
+                )
+                .into());
+            }
+            if path.to_path(&col.root).symlink_metadata().is_ok() {
+                return Err(already_exists(&path).into());
+            }
+            let req = Request {
+                name,
+                ..Request::default()
+            };
+            col.save_request_if_unchanged(&path, &req)?;
+            effects.push(TabEffect::Open(path.clone()));
+            Ok(Some(path))
         }
     }
 }

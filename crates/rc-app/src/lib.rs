@@ -3,4 +3,5 @@
 pub mod actions;
 pub mod model;
 pub mod shell;
+pub mod sidebar;
 pub mod theme;
