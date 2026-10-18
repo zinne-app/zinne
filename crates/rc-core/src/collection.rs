@@ -18,8 +18,8 @@ use crate::format::{parse_request, write_request};
 use crate::model::Request;
 
 const COLLECTION_FILE: &str = "collection.toml";
-const FOLDER_FILE: &str = "_folder.toml";
-const ENVIRONMENTS_DIR: &str = "environments";
+pub(crate) const FOLDER_FILE: &str = "_folder.toml";
+pub(crate) const ENVIRONMENTS_DIR: &str = "environments";
 pub(crate) const LOCAL_DIR: &str = ".local";
 
 #[derive(Debug, Error)]
@@ -420,7 +420,7 @@ pub(crate) fn read_existing(path: &Path) -> io::Result<Option<String>> {
     Ok(existing)
 }
 
-fn invalid_input(message: String) -> io::Error {
+pub(crate) fn invalid_input(message: String) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
 }
 
@@ -507,7 +507,7 @@ fn insert_request(folder: &mut Folder, path: &RelPath, req: Request) {
     }
 }
 
-fn sort_children(folder: &mut Folder) {
+pub(crate) fn sort_children(folder: &mut Folder) {
     let mut keyed: Vec<(String, Node)> = folder
         .children
         .drain(..)
@@ -524,7 +524,7 @@ fn sort_children(folder: &mut Folder) {
     folder.children = ordered.into_iter().map(|(_, n)| n).collect();
 }
 
-fn find_folder_mut<'a>(root: &'a mut Folder, path: &RelPath) -> Option<&'a mut Folder> {
+pub(crate) fn find_folder_mut<'a>(root: &'a mut Folder, path: &RelPath) -> Option<&'a mut Folder> {
     path.components().try_fold(root, |folder, name| {
         folder.children.iter_mut().find_map(|n| match n {
             Node::Folder(f) if f.name == name => Some(f),
