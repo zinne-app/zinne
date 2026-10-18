@@ -1,5 +1,6 @@
 //! App state and logic for the REST client, free of any GUI dependency.
 
+pub mod body;
 pub mod commands;
 pub mod disk;
 pub mod env_edit;

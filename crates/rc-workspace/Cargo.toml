@@ -17,8 +17,8 @@ toml = { workspace = true }
 toml_edit = { workspace = true }
 indexmap = { workspace = true }
 thiserror = { workspace = true }
+serde_json = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
 rc-testserver = { workspace = true }
-serde_json = { workspace = true }

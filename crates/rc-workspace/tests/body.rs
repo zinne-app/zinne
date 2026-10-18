@@ -1,0 +1,135 @@
+use std::time::{Duration, Instant};
+
+use rc_workspace::body::{BodyDoc, BodyKind, Tok, format_size, status_line};
+
+#[test]
+fn pretty_prints_compact_json() {
+    let doc = BodyDoc::build(
+        br#"{"b":1,"a":[true,null,{}],"e":[]}"#,
+        Some("application/json"),
+    );
+    assert_eq!(doc.kind(), BodyKind::Json);
+    assert_eq!(
+        doc.text(),
+        "{\n  \"b\": 1,\n  \"a\": [\n    true,\n    null,\n    {}\n  ],\n  \"e\": []\n}"
+    );
+    assert_eq!(doc.line_count(), 9);
+    assert_eq!(doc.line(1), "  \"b\": 1,");
+    // Sniffed without a content type.
+    assert_eq!(BodyDoc::build(b"[1,2]", None).kind(), BodyKind::Json);
+    // Already multi-line: kept byte for byte, CRLF handled.
+    let original = "{\r\n \"a\":1\r\n}\r\n";
+    let doc = BodyDoc::build(original.as_bytes(), Some("application/json"));
+    assert_eq!(doc.text(), original);
+    assert_eq!(doc.line_count(), 3);
+    assert_eq!(doc.line(1), " \"a\":1");
+    // Escapes and structural characters inside strings survive.
+    let doc = BodyDoc::build(br#"{"k":"a\"{,}:[ ]\\"}"#, None);
+    assert_eq!(doc.line(1), r#"  "k": "a\"{,}:[ ]\\""#);
+}
+
+#[test]
+fn body_doc_handles_binary_empty_and_invalid_utf8() {
+    let empty = BodyDoc::build(b"", Some("application/json"));
+    assert_eq!(empty.kind(), BodyKind::Empty);
+    assert_eq!(empty.line_count(), 0);
+    assert_eq!(empty.text(), "");
+    assert_eq!(
+        BodyDoc::build(&[0xff, 0xfe, 0x41], None).kind(),
+        BodyKind::Binary
+    );
+    assert_eq!(
+        BodyDoc::build(b"ab\0cd", Some("text/plain")).kind(),
+        BodyKind::Binary
+    );
+    let text = BodyDoc::build(b"hello\nworld", Some("text/plain"));
+    assert_eq!(text.kind(), BodyKind::Text);
+    assert_eq!(text.line_count(), 2);
+    assert_eq!(text.line(1), "world");
+    // JSON content type with a broken body stays Json, text untouched.
+    let bad = BodyDoc::build(b"{oops", Some("application/json"));
+    assert_eq!(bad.kind(), BodyKind::Json);
+    assert_eq!(bad.text(), "{oops");
+    // Trailing newline does not add a phantom line.
+    assert_eq!(BodyDoc::build(b"a\n", None).line_count(), 1);
+}
+
+#[test]
+fn spans_mark_keys_strings_numbers() {
+    let doc = BodyDoc::build(br#"{"a":"x","n":-1.5e3,"t":true,"z":null}"#, None);
+    let line = doc.line(1);
+    let spans = doc.spans(1);
+    assert_eq!(line, r#"  "a": "x","#);
+    assert_eq!(spans[0], (2..5, Tok::Key));
+    assert_eq!(spans[1], (5..6, Tok::Punct));
+    assert_eq!(spans[2], (7..10, Tok::String));
+    assert_eq!(spans[3], (10..11, Tok::Punct));
+    assert_eq!(doc.spans(2)[2], (7..13, Tok::Number));
+    assert_eq!(doc.spans(3)[2].1, Tok::Bool);
+    assert_eq!(doc.spans(4)[2].1, Tok::Null);
+    let text = BodyDoc::build(b"plain text", Some("text/plain"));
+    assert_eq!(text.spans(0), vec![(0..10, Tok::Plain)]);
+}
+
+#[test]
+fn search_finds_all_case_insensitive() {
+    let doc = BodyDoc::build(b"Foo bar foo\nxFOOx\nnothing", Some("text/plain"));
+    assert_eq!(
+        doc.search("foo", false),
+        vec![(0, 0..3), (0, 8..11), (1, 1..4)]
+    );
+    assert_eq!(doc.search("foo", true), vec![(0, 8..11)]);
+    assert!(doc.search("", false).is_empty());
+    assert!(doc.search("zzz", false).is_empty());
+}
+
+#[test]
+fn format_size_cases() {
+    assert_eq!(format_size(0), "0 B");
+    assert_eq!(format_size(251), "251 B");
+    assert_eq!(format_size(1229), "1.2 KB");
+    assert_eq!(format_size(52_428_800), "50.0 MB");
+}
+
+#[test]
+fn status_line_format() {
+    assert_eq!(
+        status_line(200, "OK", Duration::from_millis(42), 1229),
+        "200 OK · 42 ms · 1.2 KB"
+    );
+}
+
+#[test]
+#[ignore]
+fn fifty_mb_json_indexes_off_thread() {
+    let mut s = String::from("[");
+    let mut i = 0u64;
+    while s.len() < 50 * 1024 * 1024 {
+        if i > 0 {
+            s.push(',');
+        }
+        s.push_str(&format!(
+            r#"{{"id":{i},"name":"item {i}","tags":["a","b"],"ok":true}}"#
+        ));
+        i += 1;
+    }
+    s.push(']');
+    let bytes = s.into_bytes();
+    let start = Instant::now();
+    let doc = std::thread::spawn(move || BodyDoc::build(&bytes, Some("application/json")))
+        .join()
+        .unwrap();
+    let build = start.elapsed();
+    eprintln!("build 50 MB: {build:?}, {} lines", doc.line_count());
+    assert_eq!(doc.kind(), BodyKind::Json);
+    assert!(build < Duration::from_secs(3), "build took {build:?}");
+    let n = doc.line_count();
+    let start = Instant::now();
+    let mut total = 0;
+    for k in 0..10_000usize {
+        total += doc.line(k.wrapping_mul(2_654_435_761) % n).len();
+    }
+    let avg = start.elapsed() / 10_000;
+    eprintln!("line(i) avg: {avg:?} ({total})");
+    assert!(avg < Duration::from_micros(1), "line(i) avg {avg:?}");
+}
