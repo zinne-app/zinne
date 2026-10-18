@@ -140,6 +140,7 @@ pub struct Workspace {
     active_tab: Option<TabId>,
     next_collection: u32,
     next_tab: u64,
+    next_run: u64,
 }
 
 /// `path` is `ancestor` or lies below it.
@@ -187,6 +188,7 @@ impl Workspace {
             active_tab: None,
             next_collection: 1,
             next_tab: 1,
+            next_run: 1,
         }
     }
 
@@ -196,6 +198,13 @@ impl Workspace {
 
     pub fn settings_mut(&mut self) -> &mut Settings {
         &mut self.settings
+    }
+
+    /// A fresh id for a run, unique within this workspace.
+    pub(crate) fn next_run_id(&mut self) -> u64 {
+        let id = self.next_run;
+        self.next_run += 1;
+        id
     }
 
     /// Open the collection at `root`, or return the id it is already open under.
@@ -262,7 +271,7 @@ impl Workspace {
         self.collections.iter().find(|c| c.id == id)
     }
 
-    fn collection_mut(&mut self, id: CollectionId) -> Option<&mut OpenCollection> {
+    pub(crate) fn collection_mut(&mut self, id: CollectionId) -> Option<&mut OpenCollection> {
         self.collections.iter_mut().find(|c| c.id == id)
     }
 
@@ -274,7 +283,7 @@ impl Workspace {
         self.tabs.iter().find(|t| t.id == id)
     }
 
-    fn tab_mut(&mut self, id: TabId) -> Option<&mut Tab> {
+    pub(crate) fn tab_mut(&mut self, id: TabId) -> Option<&mut Tab> {
         self.tabs.iter_mut().find(|t| t.id == id)
     }
 
