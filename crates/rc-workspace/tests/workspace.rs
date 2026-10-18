@@ -3,7 +3,7 @@ mod common;
 use std::fs;
 use std::path::Path;
 
-use rc_core::collection::RelPath;
+use rc_core::collection::{Collection, RelPath};
 use rc_workspace::settings::Settings;
 use rc_workspace::workspace::{CloseOutcome, FileOp, LoadedCollection, Workspace, WorkspaceError};
 use tempfile::TempDir;
@@ -483,7 +483,9 @@ fn stale_file_op_keeps_collection_but_follows_tabs() {
         ws.finish_file_op(done),
         Err(WorkspaceError::StaleFileOp)
     ));
-    assert_eq!(ws.write_generation(c), generation);
+    // Finishing counts as a write too, so a reload that read the disk
+    // before it is dropped.
+    assert_eq!(ws.write_generation(c), generation + 1);
     // The rename did happen on disk, so the tab follows the file.
     assert_eq!(ws.tab(t).unwrap().location, Some(p("users/all-users.toml")));
     assert_eq!(ws.tab(t).unwrap().draft.name, "All Users");
@@ -678,7 +680,9 @@ fn stale_save_is_refused_but_the_tab_follows_the_disk() {
         ws.finish_save(done),
         Err(WorkspaceError::StaleSave)
     ));
-    assert_eq!(ws.write_generation(c), generation);
+    // Finishing counts as a write too, so a reload that read the disk
+    // before it is dropped.
+    assert_eq!(ws.write_generation(c), generation + 1);
     // The collection is not installed: it predates the racing save, which is kept.
     let col = &ws.collection(c).unwrap().collection;
     assert_eq!(
@@ -737,4 +741,69 @@ fn collections_revision_moves_with_collections_not_drafts() {
     assert_ne!(r4, r3);
     ws.force_close_collection(c);
     assert_ne!(ws.collections_revision(), r4);
+}
+
+#[test]
+fn reload_loaded_before_a_save_finished_is_dropped() {
+    let (dir, mut ws) = setup();
+    let c = ws.open_collection(dir.path()).unwrap();
+    let t = ws.open_request(c, &p("users/list.toml")).unwrap();
+    ws.update_draft(t, |r| r.url = "{{baseUrl}}/people".into());
+    let job = ws.begin_save(t).unwrap();
+    // A reload starts after `begin` and reads the disk before the job writes.
+    let generation = ws.write_generation(c);
+    let fresh = Collection::load(dir.path()).unwrap();
+    let done = job.run();
+    ws.finish_save(done).unwrap();
+    assert!(!ws.apply_reload_if_current(c, fresh, generation).unwrap());
+    let tab = ws.tab(t).unwrap();
+    assert!(!tab.is_dirty() && tab.conflict.is_none());
+    assert_eq!(tab.draft.url, "{{baseUrl}}/people");
+    // The fingerprint still matches the disk: the next save goes through.
+    ws.update_draft(t, |r| r.url = "{{baseUrl}}/folks".into());
+    ws.save_tab(t).unwrap();
+}
+
+#[test]
+fn reload_loaded_before_a_file_op_finished_is_dropped() {
+    let (dir, mut ws) = setup();
+    let c = ws.open_collection(dir.path()).unwrap();
+    let t = ws.open_request(c, &p("users/list.toml")).unwrap();
+    let job = ws
+        .begin_file_op(
+            c,
+            FileOp::Rename {
+                path: p("users/list.toml"),
+                new_name: "All Users".into(),
+            },
+        )
+        .unwrap();
+    let generation = ws.write_generation(c);
+    let fresh = Collection::load(dir.path()).unwrap();
+    let done = job.run();
+    ws.finish_file_op(done).unwrap();
+    assert!(!ws.apply_reload_if_current(c, fresh, generation).unwrap());
+    let col = &ws.collection(c).unwrap().collection;
+    assert!(col.request(&p("users/all-users.toml")).is_some());
+    assert_eq!(ws.tab(t).unwrap().location, Some(p("users/all-users.toml")));
+}
+
+#[test]
+fn stale_save_that_failed_reports_its_own_error() {
+    let (dir, mut ws) = setup();
+    let c = ws.open_collection(dir.path()).unwrap();
+    let t = ws.open_request(c, &p("users/list.toml")).unwrap();
+    let login = ws.open_request(c, &p("auth/login.toml")).unwrap();
+    ws.update_draft(t, |r| r.url = "{{baseUrl}}/mine".into());
+    let job = ws.begin_save(t).unwrap();
+    ws.update_draft(login, |r| r.url = "{{baseUrl}}/signin".into());
+    ws.save_tab(login).unwrap();
+    fs::write(
+        p("users/list.toml").to_path(dir.path()),
+        "name = \"List users\"\nurl = \"{{baseUrl}}/theirs\"\n",
+    )
+    .unwrap();
+    let done = job.run();
+    assert!(matches!(ws.finish_save(done), Err(WorkspaceError::Save(_))));
+    assert!(ws.tab(t).unwrap().is_dirty());
 }

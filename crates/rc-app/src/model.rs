@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use gpui_kit::{AppContext as _, Context, EventEmitter, Global, Task};
-use rc_core::collection::{Collection, Folder, Node, RelPath};
+use rc_core::collection::{Collection, Folder, LoadError, Node, RelPath};
 use rc_workspace::runs::{RunTicket, Runner};
 use rc_workspace::settings::Settings;
 use rc_workspace::workspace::{
@@ -22,8 +22,9 @@ pub struct WorkspaceModel {
     pub settings_path: Option<PathBuf>,
     saves: Arc<SaveOrder>,
     runtime_saves: Arc<SaveOrder>,
-    /// File operations and saves wait here and run one at a time, so each
-    /// starts from the collection the previous one left.
+    /// File operations, saves and reloads wait here and run one at a time,
+    /// so each starts from the collection the previous one left, and a
+    /// reload never reads the disk while a write is under way.
     disk_ops: VecDeque<DiskOp>,
     disk_op_running: bool,
 }
@@ -38,6 +39,12 @@ enum DiskOp {
         delta: isize,
     },
     Save(TabId),
+    /// Load the collection again and apply it, then open `open` in tabs.
+    Reload {
+        c: CollectionId,
+        open: Vec<RelPath>,
+        retries: u32,
+    },
 }
 
 /// How many times a reload raced by a write is tried again.
@@ -59,7 +66,8 @@ pub enum ModelEvent {
         tab: TabId,
         result: Result<(), WorkspaceError>,
     },
-    /// A run's task died without a result; the tab is idle again.
+    /// A run could not start (no HTTP runtime), or its task died without a
+    /// result; the tab is idle.
     RunFailed { tab: TabId, message: String },
     /// A run's captures are applied, but `.local/state.toml` could not be
     /// written.
@@ -206,6 +214,7 @@ impl WorkspaceModel {
                 self.start_file_op(c, op, cx)
             }
             Some(DiskOp::Save(tab)) => self.start_save(tab, cx),
+            Some(DiskOp::Reload { c, open, retries }) => self.start_reload(c, open, retries, cx),
         }
     }
 
@@ -232,7 +241,7 @@ impl WorkspaceModel {
                 if m.ws.collection(c).is_some() {
                     let result = m.ws.finish_save(done);
                     if matches!(result, Err(WorkspaceError::StaleSave)) {
-                        m.reload(c, None, RELOAD_RETRIES, cx);
+                        m.reload_next(c, Vec::new());
                     }
                     cx.emit(ModelEvent::SaveFinished { tab, result });
                     cx.notify();
@@ -256,10 +265,10 @@ impl WorkspaceModel {
             this.update(cx, |m, cx| {
                 m.disk_op_running = false;
                 if m.ws.collection(c).is_some() {
-                    let opens = done.opens().cloned();
+                    let opens = done.opens().cloned().into_iter().collect();
                     let result = m.ws.finish_file_op(done);
                     if matches!(result, Err(WorkspaceError::StaleFileOp)) {
-                        m.reload(c, opens, RELOAD_RETRIES, cx);
+                        m.reload_next(c, opens);
                     }
                     cx.emit(ModelEvent::FileOpFinished {
                         collection: c,
@@ -274,62 +283,109 @@ impl WorkspaceModel {
         .detach();
     }
 
-    /// Load collection `c` again off the UI thread and apply it, trying again
-    /// when a write raced the load. A failure emits [`ModelEvent::ReloadFailed`].
-    pub fn reload_in_background(&self, c: CollectionId, cx: &mut Context<Self>) {
-        self.reload(c, None, RELOAD_RETRIES, cx);
+    /// Queue loading collection `c` again off the UI thread and applying it,
+    /// then opening the requests in `then_open` that it has. It runs in turn
+    /// with file operations and saves, and is tried again when a write raced
+    /// it anyway. A failure emits [`ModelEvent::ReloadFailed`]; a collection
+    /// closed meanwhile is skipped.
+    pub fn queue_reload(
+        &mut self,
+        c: CollectionId,
+        then_open: Vec<RelPath>,
+        cx: &mut Context<Self>,
+    ) {
+        self.disk_ops.push_back(DiskOp::Reload {
+            c,
+            open: then_open,
+            retries: RELOAD_RETRIES,
+        });
+        self.next_disk_op(cx);
     }
 
-    /// [`Self::reload_in_background`], then open `open` in a tab if the
-    /// reloaded collection has it (a request created by a stale file op).
-    fn reload(&self, c: CollectionId, open: Option<RelPath>, retries: u32, cx: &mut Context<Self>) {
+    /// Put a reload at the front of the queue, to run right after the
+    /// current operation (one that finished stale).
+    fn reload_next(&mut self, c: CollectionId, open: Vec<RelPath>) {
+        self.disk_ops.push_front(DiskOp::Reload {
+            c,
+            open,
+            retries: RELOAD_RETRIES,
+        });
+    }
+
+    fn start_reload(
+        &mut self,
+        c: CollectionId,
+        open: Vec<RelPath>,
+        retries: u32,
+        cx: &mut Context<Self>,
+    ) {
         let Some(collection) = self.ws.collection(c) else {
-            return;
+            return self.next_disk_op(cx);
         };
         let root = collection.collection.root.clone();
         let generation = self.ws.write_generation(c);
+        self.disk_op_running = true;
         let load = cx.background_spawn(async move { Collection::load(&root) });
         cx.spawn(async move |this, cx| {
             let loaded = load.await;
             this.update(cx, |m, cx| {
-                let fresh = match loaded {
-                    Ok(fresh) => fresh,
-                    Err(e) => {
-                        if m.ws.collection(c).is_some() {
-                            cx.emit(ModelEvent::ReloadFailed {
-                                collection: c,
-                                error: e.into(),
-                            });
-                        }
-                        return;
-                    }
-                };
-                match m.ws.apply_reload_if_current(c, fresh, generation) {
-                    Ok(true) => {
-                        if let Some(path) = open
-                            && m.ws
-                                .collection(c)
-                                .is_some_and(|o| o.collection.request(&path).is_some())
-                        {
-                            m.ws.open_request(c, &path);
-                        }
-                        cx.notify();
-                    }
-                    Ok(false) if retries > 0 => m.reload(c, open, retries - 1, cx),
-                    Ok(false) => cx.emit(ModelEvent::ReloadFailed {
-                        collection: c,
-                        error: io::Error::other(
-                            "the collection kept changing while it was reloaded",
-                        )
-                        .into(),
-                    }),
-                    // The collection was closed meanwhile.
-                    Err(_) => {}
-                }
+                m.disk_op_running = false;
+                m.apply_reload(c, loaded, generation, open, retries, cx);
+                m.next_disk_op(cx);
             })
             .ok();
         })
         .detach();
+    }
+
+    fn apply_reload(
+        &mut self,
+        c: CollectionId,
+        loaded: Result<Collection, LoadError>,
+        generation: u64,
+        open: Vec<RelPath>,
+        retries: u32,
+        cx: &mut Context<Self>,
+    ) {
+        let fresh = match loaded {
+            Ok(fresh) => fresh,
+            Err(e) => {
+                if self.ws.collection(c).is_some() {
+                    cx.emit(ModelEvent::ReloadFailed {
+                        collection: c,
+                        error: e.into(),
+                    });
+                }
+                return;
+            }
+        };
+        match self.ws.apply_reload_if_current(c, fresh, generation) {
+            Ok(true) => {
+                for path in &open {
+                    if self
+                        .ws
+                        .collection(c)
+                        .is_some_and(|o| o.collection.request(path).is_some())
+                    {
+                        self.ws.open_request(c, path);
+                    }
+                }
+                cx.notify();
+            }
+            // A write on the UI thread raced the load: load again next.
+            Ok(false) if retries > 0 => self.disk_ops.push_front(DiskOp::Reload {
+                c,
+                open,
+                retries: retries - 1,
+            }),
+            Ok(false) => cx.emit(ModelEvent::ReloadFailed {
+                collection: c,
+                error: io::Error::other("the collection kept changing while it was reloaded")
+                    .into(),
+            }),
+            // The collection was closed meanwhile.
+            Err(_) => {}
+        }
     }
 
     /// Write a snapshot of the settings off the UI thread. Resolves to `Ok`
@@ -347,13 +403,17 @@ impl WorkspaceModel {
         })
     }
 
-    /// Send the tab's draft on the [`RunnerGlobal`] runtime (nothing happens
-    /// without one). The result lands in the tab on the UI thread; captured
-    /// values are then written to `.local/state.toml` off it. A run whose
-    /// task dies emits [`ModelEvent::RunFailed`], a failed write
+    /// Send the tab's draft on the [`RunnerGlobal`] runtime. The result
+    /// lands in the tab on the UI thread; captured values are then written to
+    /// `.local/state.toml` off it. A missing runtime or a run whose task dies
+    /// emits [`ModelEvent::RunFailed`], a failed write
     /// [`ModelEvent::RuntimeSaveFailed`].
     pub fn send(&mut self, tab: TabId, cx: &mut Context<Self>) {
         let Some(rt) = cx.try_global::<RunnerGlobal>().map(|r| r.0.handle()) else {
+            cx.emit(ModelEvent::RunFailed {
+                tab,
+                message: "the HTTP runtime is not running".to_string(),
+            });
             return;
         };
         let Some(RunTicket {

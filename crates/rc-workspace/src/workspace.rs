@@ -477,7 +477,9 @@ impl Workspace {
     /// files of the collection since the job began: the job's collection
     /// predates that write, so it is not installed and the app reloads the
     /// collection. A write that did land is still recorded on the tab, so the
-    /// reload finds the tab matching the disk.
+    /// reload finds the tab matching the disk; a failed write reports its own
+    /// error instead. Either way the write generation moves, so a reload that
+    /// loaded while the job ran is recognised as stale.
     pub fn finish_save(&mut self, done: SaveDone) -> Result<(), WorkspaceError> {
         let open = self
             .collection_mut(done.c)
@@ -487,16 +489,19 @@ impl Workspace {
             // Installed even on failure, as the in-place save did.
             open.collection = Arc::new(done.collection);
         }
+        // A reload that read the disk while the job ran must not apply.
+        open.write_generation += 1;
         if done.result.is_ok()
             && let Some(t) = self.tab_mut(done.tab)
             && t.location.as_ref() == Some(&done.path)
         {
             t.saved = Some(done.request);
         }
-        if stale {
-            return Err(WorkspaceError::StaleSave);
+        match done.result {
+            Ok(()) if stale => Err(WorkspaceError::StaleSave),
+            // A failed write changed nothing on disk, so there is nothing to reload.
+            result => result,
         }
-        done.result
     }
 
     /// Write the tab's draft to a new file at `path` (never over an existing
@@ -609,6 +614,9 @@ impl Workspace {
     /// collection. The disk work did happen, though, so the tabs still follow
     /// it (renamed, retargeted, closed); only opening a new request is left
     /// to the caller ([`FileOpDone::opens`]), once the reload has it.
+    ///
+    /// Either way the write generation moves, so a reload that loaded while
+    /// the job ran is recognised as stale.
     pub fn finish_file_op(&mut self, done: FileOpDone) -> Result<Option<RelPath>, WorkspaceError> {
         let c = done.c;
         let open = self.collection_mut(c).ok_or_else(|| no_collection(c))?;
@@ -617,6 +625,8 @@ impl Workspace {
             // Installed even on failure: an operation can fail after writing.
             open.collection = Arc::new(done.collection);
         }
+        // A reload that read the disk while the job ran must not apply.
+        open.write_generation += 1;
         for effect in done.effects {
             match effect {
                 TabEffect::Renamed { path, name } => {

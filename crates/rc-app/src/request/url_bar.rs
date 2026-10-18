@@ -80,15 +80,19 @@ impl SearchableListDelegate for MethodList {
     }
 
     fn perform_search(&mut self, query: &str, _: &mut Window, _: &mut App) -> Task<()> {
-        let typed = query.trim().to_ascii_uppercase();
+        let typed = query.trim();
+        let upper = typed.to_ascii_uppercase();
         self.matched = self
             .names
             .iter()
-            .filter(|n| n.to_ascii_uppercase().contains(&typed))
+            .filter(|n| n.to_ascii_uppercase().contains(&upper))
             .cloned()
             .collect();
-        if is_token(&typed) && !self.names.iter().any(|n| n.to_ascii_uppercase() == typed) {
-            self.matched.push(typed.into());
+        // A known method is matched whatever its case; anything else is
+        // offered as typed.
+        let known = Method::KNOWN.iter().any(|m| m.as_str() == upper);
+        if is_token(typed) && !known && !self.names.iter().any(|n| n == typed) {
+            self.matched.push(typed.to_string().into());
         }
         Task::ready(())
     }
@@ -142,7 +146,7 @@ pub fn source_label(source: VarSource, env: Option<&str>) -> String {
 /// `name = value`, the value masked for a secret unless `revealed`;
 /// `name (unresolved)` when no layer defines it.
 pub fn chip_view(chip: &VarChip, env: Option<&str>, revealed: bool) -> ChipView {
-    let (label, tooltip) = match (&chip.value, chip.source) {
+    let (label, tooltip, unresolved) = match (&chip.value, chip.source) {
         (Some(value), Some(source)) => {
             let value = if chip.secret && !revealed {
                 MASK
@@ -152,17 +156,19 @@ pub fn chip_view(chip: &VarChip, env: Option<&str>, revealed: bool) -> ChipView 
             (
                 format!("{} = {value}", chip.name),
                 source_label(source, env),
+                false,
             )
         }
         _ => (
             format!("{} (unresolved)", chip.name),
             "unresolved".to_string(),
+            true,
         ),
     };
     ChipView {
         label: label.into(),
         tooltip: tooltip.into(),
-        unresolved: chip.value.is_none(),
+        unresolved,
         secret: chip.secret,
     }
 }

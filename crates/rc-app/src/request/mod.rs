@@ -59,7 +59,12 @@ pub struct TabBar {
 impl TabBar {
     pub fn new(model: Entity<WorkspaceModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let subscriptions = vec![
-            cx.observe(&model, |_, _, cx| cx.notify()),
+            cx.observe(&model, |this, model, cx| {
+                // A tab closed some other way no longer waits for its save.
+                let ws = &model.read(cx).ws;
+                this.closing.retain(|t| ws.tab(*t).is_some());
+                cx.notify()
+            }),
             cx.subscribe_in(&model, window, |this, _, event, window, cx| {
                 this.on_model_event(event, window, cx)
             }),

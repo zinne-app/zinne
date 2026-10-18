@@ -522,8 +522,18 @@ fn method_select_custom(cx: &mut TestAppContext) {
     let shown = s.vcx.update(|_, cx| s.url_bar.read(cx).method_text(cx));
     assert_eq!(shown.as_deref(), Some("PURGE"));
 
-    // A known name picks its own variant.
+    // A known name picks its own variant, whatever its case.
     pick(&mut s, "post");
+    assert_eq!(method(&mut s), Method::Post);
+
+    // Any other method keeps the spelling it was typed with (in another tab,
+    // whose list does not hold PURGE yet).
+    let me = open_tab(&mut s, "auth/me.toml");
+    pick(&mut s, "purge");
+    let me_method = s
+        .model
+        .read_with(s.vcx, |m, _| m.ws.tab(me).unwrap().draft.method.clone());
+    assert_eq!(me_method, Method::Custom("purge".into()));
     assert_eq!(method(&mut s), Method::Post);
 }
 
@@ -560,4 +570,77 @@ fn stale_save_reloads_and_leaves_the_tab_clean(cx: &mut TestAppContext) {
                 .ends_with("/signin")
         );
     });
+}
+
+// Several scheduler seeds: with an unserialized reload, some orders load
+// the disk before the save writes and revert the tab.
+#[gpui_kit::test(iterations = 50)]
+fn queued_reload_waits_for_a_queued_save(cx: &mut TestAppContext) {
+    let mut s = open(cx, false);
+    let (events, _sub) = record_events(&mut s);
+    let reload_errors = Rc::new(RefCell::new(0));
+    let sink = reload_errors.clone();
+    let _reloads = s.vcx.update(|_, cx| {
+        cx.subscribe(&s.model, move |_, event: &ModelEvent, _| {
+            if let ModelEvent::ReloadFailed { .. } = event {
+                *sink.borrow_mut() += 1;
+            }
+        })
+    });
+    let c = s.c;
+    let t = open_tab(&mut s, "users/list.toml");
+    s.model.update(s.vcx, |m, cx| {
+        m.ws.update_draft(t, |r| r.url = "{{baseUrl}}/people".into());
+        m.queue_save(t, cx);
+        m.queue_reload(c, Vec::new(), cx);
+    });
+    s.vcx.run_until_parked();
+    assert_eq!(*events.borrow(), ["saved"]);
+    assert_eq!(*reload_errors.borrow(), 0);
+    s.model.read_with(s.vcx, |m, _| {
+        let tab = m.ws.tab(t).unwrap();
+        assert!(!tab.is_dirty() && tab.conflict.is_none());
+        assert_eq!(tab.draft.url, "{{baseUrl}}/people");
+    });
+
+    // The fingerprint matches the disk, so the next save goes through.
+    s.model.update(s.vcx, |m, cx| {
+        m.ws.update_draft(t, |r| r.url = "{{baseUrl}}/folks".into());
+        m.queue_save(t, cx);
+    });
+    s.vcx.run_until_parked();
+    assert_eq!(*events.borrow(), ["saved", "saved"]);
+}
+
+#[gpui_kit::test]
+fn queued_reload_opens_requests_it_finds(cx: &mut TestAppContext) {
+    let s = open(cx, false);
+    let c = s.c;
+    fs::write(
+        p("users/new.toml").to_path(s.dir.path()),
+        "name = \"New\"\nurl = \"{{baseUrl}}/new\"\n",
+    )
+    .unwrap();
+    s.model.update(s.vcx, |m, cx| {
+        m.queue_reload(c, vec![p("users/new.toml"), p("users/missing.toml")], cx)
+    });
+    s.vcx.run_until_parked();
+    s.model.read_with(s.vcx, |m, _| {
+        let tabs: Vec<_> = m.ws.tabs().iter().map(|t| t.location.clone()).collect();
+        assert_eq!(tabs, [Some(p("users/new.toml"))]);
+    });
+}
+
+#[gpui_kit::test]
+fn send_without_a_runtime_is_reported(cx: &mut TestAppContext) {
+    let mut s = open(cx, false);
+    let (events, _sub) = record_events(&mut s);
+    let t = open_tab(&mut s, "users/list.toml");
+    s.vcx.simulate_keystrokes("cmd-enter");
+    s.vcx.run_until_parked();
+    assert_eq!(
+        *events.borrow(),
+        ["run failed: the HTTP runtime is not running"]
+    );
+    assert!(matches!(run_state(&mut s, t), RunState::Idle));
 }
