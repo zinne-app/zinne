@@ -13,8 +13,11 @@ mime_guess = { workspace = true }
 thiserror = { workspace = true }
 regex = { workspace = true }
 serde_json = { workspace = true }
+tokio-util = { workspace = true }
 
 [dev-dependencies]
 bytes = { workspace = true }
 indexmap = { workspace = true }
 tempfile = { workspace = true }
+rc-testserver = { workspace = true }
+tokio = { workspace = true }

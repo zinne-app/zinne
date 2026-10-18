@@ -37,6 +37,24 @@ pub fn router() -> Router {
         .route("/redirect/{n}", any(redirect_chain))
         .route("/redirect-to", any(redirect_to))
         .route("/set-cookie/{name}/{value}", any(set_cookie))
+        .route("/login", any(login))
+        .layer(axum::middleware::from_fn(handle_time))
+}
+
+/// Adds `x-handle-us`: the server's own handling time in microseconds.
+async fn handle_time(req: Request, next: axum::middleware::Next) -> Response {
+    let start = std::time::Instant::now();
+    let mut res = next.run(req).await;
+    let us = start.elapsed().as_micros();
+    if let Ok(v) = header::HeaderValue::from_str(&us.to_string()) {
+        res.headers_mut().insert("x-handle-us", v);
+    }
+    res
+}
+
+/// `/login`: always answers `{"access_token":"T1"}`.
+async fn login() -> Response {
+    axum::Json(json!({"access_token": "T1"})).into_response()
 }
 
 /// Serve `app` on `127.0.0.1:0` and return its handle.

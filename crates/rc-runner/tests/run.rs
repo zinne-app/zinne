@@ -1,0 +1,286 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use rc_core::collection::{Collection, RelPath};
+use rc_core::runtime::RuntimeVars;
+use rc_http::{HttpEngine, HttpSettings, ProxySetting};
+use rc_runner::{RunError, RunInput, RunResult, run};
+use serde_json::Value;
+use tokio_util::sync::CancellationToken;
+
+fn write(root: &Path, rel: &str, text: &str) {
+    let p = root.join(rel);
+    fs::create_dir_all(p.parent().unwrap()).unwrap();
+    fs::write(p, text).unwrap();
+}
+
+fn settings() -> HttpSettings {
+    HttpSettings {
+        proxy: ProxySetting::Off,
+        ..HttpSettings::default()
+    }
+}
+
+/// Temp collection with environment `local` pointing at `base_url`.
+fn make_collection(base_url: &str, files: &[(&str, &str)]) -> (tempfile::TempDir, Collection) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(root, "collection.toml", "version = 1\nname = \"T\"\n");
+    write(
+        root,
+        "environments/local.toml",
+        &format!("[vars]\nbaseUrl = \"{base_url}\"\n"),
+    );
+    for (rel, text) in files {
+        write(root, rel, text);
+    }
+    let c = Collection::load(root).unwrap();
+    (dir, c)
+}
+
+async fn run_req(c: &Collection, rel: &str, env: Option<&str>, rt: &mut RuntimeVars) -> RunResult {
+    let loc = RelPath::from(rel);
+    let request = c.request(&loc).expect("request loaded").clone();
+    let s = settings();
+    let engine = HttpEngine::new(s.clone()).expect("engine");
+    run(
+        RunInput {
+            collection: c,
+            location: &loc,
+            request: &request,
+            env,
+        },
+        rt,
+        &engine,
+        &s,
+        CancellationToken::new(),
+    )
+    .await
+}
+
+const LOGIN: &str = r#"name = "Login"
+method = "POST"
+url = "{{baseUrl}}/login"
+
+[[capture]]
+var = "token"
+from = "res.body.access_token"
+"#;
+
+const ME: &str = r#"name = "Me"
+url = "{{baseUrl}}/echo"
+
+[auth]
+type = "bearer"
+token = "{{token}}"
+"#;
+
+fn echoed_auth(r: &RunResult) -> String {
+    let resp = r.response.as_ref().expect("response ok");
+    let v: Value = serde_json::from_slice(&resp.body).unwrap();
+    v["headers"]["authorization"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn login_then_me_chains_token() {
+    let srv = rc_testserver::spawn().await;
+    let (_d, c) = make_collection(
+        &srv.base_url,
+        &[("auth/login.toml", LOGIN), ("auth/me.toml", ME)],
+    );
+    let mut rt = RuntimeVars::default();
+    let r = run_req(&c, "auth/login.toml", Some("local"), &mut rt).await;
+    assert!(r.response.is_ok());
+    assert_eq!(r.captures.len(), 1);
+    let r = run_req(&c, "auth/me.toml", Some("local"), &mut rt).await;
+    assert_eq!(echoed_auth(&r), "Bearer T1");
+    assert_eq!(rt.env_vars("local").unwrap()["token"], "T1");
+}
+
+fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+    for e in fs::read_dir(dir).unwrap() {
+        let p = e.unwrap().path();
+        if p.file_name().is_some_and(|n| n == ".local") {
+            continue;
+        }
+        if p.is_dir() {
+            walk(&p, out);
+        } else {
+            out.push(p);
+        }
+    }
+}
+
+#[tokio::test]
+async fn captured_token_not_written_to_committed_files() {
+    let srv = rc_testserver::spawn().await;
+    let (d, c) = make_collection(&srv.base_url, &[("auth/login.toml", LOGIN)]);
+    let mut rt = RuntimeVars::default();
+    run_req(&c, "auth/login.toml", Some("local"), &mut rt).await;
+    rt.save(d.path()).unwrap();
+    let state = fs::read_to_string(d.path().join(".local").join("state.toml")).unwrap();
+    assert!(state.contains("T1"), "token should be in .local state");
+    let mut files = vec![];
+    walk(d.path(), &mut files);
+    assert!(!files.is_empty());
+    for f in files {
+        let bytes = fs::read(&f).unwrap();
+        assert!(
+            !String::from_utf8_lossy(&bytes).contains("T1"),
+            "{} contains the token",
+            f.display()
+        );
+    }
+}
+
+#[tokio::test]
+async fn asserts_reported() {
+    let srv = rc_testserver::spawn().await;
+    let (_d, c) = make_collection(
+        &srv.base_url,
+        &[(
+            "a.toml",
+            r#"name = "A"
+url = "{{baseUrl}}/echo"
+
+[[assert]]
+expr = "res.status"
+op = "eq"
+value = 200
+
+[[assert]]
+expr = "res.status"
+op = "eq"
+value = 201
+"#,
+        )],
+    );
+    let mut rt = RuntimeVars::default();
+    let r = run_req(&c, "a.toml", Some("local"), &mut rt).await;
+    assert_eq!(r.asserts.len(), 2);
+    assert!(r.asserts[0].passed && !r.asserts[1].passed);
+}
+
+#[tokio::test]
+async fn run_reports_unresolved() {
+    let srv = rc_testserver::spawn().await;
+    let (_d, c) = make_collection(
+        &srv.base_url,
+        &[(
+            "u.toml",
+            "name = \"U\"\nurl = \"{{baseUrl}}/echo?x={{nope}}\"\n",
+        )],
+    );
+    let mut rt = RuntimeVars::default();
+    let r = run_req(&c, "u.toml", Some("local"), &mut rt).await;
+    assert!(r.response.is_ok());
+    assert_eq!(r.unresolved, vec!["nope".to_owned()]);
+    assert!(r.sent.is_some());
+}
+
+#[tokio::test]
+async fn prepare_error_no_send() {
+    let srv = rc_testserver::spawn().await;
+    let (_d, c) = make_collection(
+        &srv.base_url,
+        &[(
+            "p.toml",
+            r#"name = "P"
+method = "POST"
+url = "{{baseUrl}}/echo"
+
+[body]
+type = "file"
+path = "missing.bin"
+
+[[assert]]
+expr = "res.status"
+op = "eq"
+value = 200
+"#,
+        )],
+    );
+    let mut rt = RuntimeVars::default();
+    let r = run_req(&c, "p.toml", Some("local"), &mut rt).await;
+    assert!(matches!(r.response, Err(RunError::Prepare(_))));
+    assert!(r.sent.is_none());
+    assert!(r.asserts.is_empty());
+}
+
+#[tokio::test]
+async fn http_error_skips_asserts() {
+    // Reserve a port, then free it so the connection is refused.
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let (_d, c) = make_collection(
+        &format!("http://127.0.0.1:{port}"),
+        &[(
+            "h.toml",
+            r#"name = "H"
+url = "{{baseUrl}}/echo"
+
+[[assert]]
+expr = "res.status"
+op = "eq"
+value = 200
+"#,
+        )],
+    );
+    let mut rt = RuntimeVars::default();
+    let r = run_req(&c, "h.toml", Some("local"), &mut rt).await;
+    assert!(matches!(r.response, Err(RunError::Http(_))));
+    assert!(r.sent.is_some());
+    assert!(r.asserts.is_empty() && r.captures.is_empty());
+}
+
+#[tokio::test]
+#[ignore = "perf job: run with --release"]
+async fn overhead_under_5ms() {
+    let srv = rc_testserver::spawn().await;
+    let (_d, c) = make_collection(
+        &srv.base_url,
+        &[("g.toml", "name = \"G\"\nurl = \"{{baseUrl}}/echo\"\n")],
+    );
+    let loc = RelPath::from("g.toml");
+    let request = c.request(&loc).unwrap().clone();
+    let s = settings();
+    let engine = HttpEngine::new(s.clone()).expect("engine");
+    let mut rt = RuntimeVars::default();
+    let mut overheads = Vec::new();
+    for i in 0..210 {
+        let start = Instant::now();
+        let r = run(
+            RunInput {
+                collection: &c,
+                location: &loc,
+                request: &request,
+                env: Some("local"),
+            },
+            &mut rt,
+            &engine,
+            &s,
+            CancellationToken::new(),
+        )
+        .await;
+        let wall = start.elapsed();
+        let resp = r.response.expect("response");
+        let handle_us: u64 = resp
+            .headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("x-handle-us"))
+            .and_then(|(_, v)| v.parse().ok())
+            .expect("x-handle-us header");
+        // The first 10 runs warm the connection and are not measured.
+        if i >= 10 {
+            overheads.push(wall.saturating_sub(std::time::Duration::from_micros(handle_us)));
+        }
+    }
+    overheads.sort();
+    let median = overheads[overheads.len() / 2];
+    println!("median overhead: {median:?}");
+    assert!(median.as_millis() < 5, "median overhead {median:?}");
+}
