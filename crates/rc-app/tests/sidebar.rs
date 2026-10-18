@@ -334,15 +334,19 @@ fn copy_dir(from: &Path, to: &Path) {
     }
 }
 
-/// Collects the error messages of finished file operations.
+/// Collects the error messages the model emits; reload failures are
+/// prefixed with `reload: `.
 fn record_errors(s: &mut Setup) -> (Rc<RefCell<Vec<String>>>, gpui_kit::Subscription) {
     let errors = Rc::new(RefCell::new(Vec::new()));
     let sink = errors.clone();
     let subscription = s.vcx.update(|_, cx| {
-        cx.subscribe(&s.model, move |_, event: &ModelEvent, _| {
-            let ModelEvent::FileOpFinished { result, .. } = event;
-            if let Err(e) = result {
-                sink.borrow_mut().push(e.to_string());
+        cx.subscribe(&s.model, move |_, event: &ModelEvent, _| match event {
+            ModelEvent::FileOpFinished { result: Err(e), .. } => {
+                sink.borrow_mut().push(e.to_string())
+            }
+            ModelEvent::FileOpFinished { .. } => {}
+            ModelEvent::ReloadFailed { error, .. } => {
+                sink.borrow_mut().push(format!("reload: {error}"))
             }
         })
     });
@@ -436,4 +440,128 @@ fn escape_cancels_inline_rename(cx: &mut TestAppContext) {
     s.vcx.simulate_keystrokes("enter");
     s.vcx.run_until_parked();
     assert!(s.model.read_with(s.vcx, |m, _| m.ws.active_tab().is_some()));
+}
+
+#[gpui_kit::test]
+fn stale_new_request_opens_after_reload(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    let c = s.c;
+    let (errors, _sub) = record_errors(&mut s);
+    s.model.update(s.vcx, |m, cx| {
+        m.queue_file_op(
+            c,
+            FileOp::NewRequest {
+                folder: p("auth"),
+                name: "Logout".into(),
+            },
+            cx,
+        );
+        let t = m.ws.open_request(c, &p("users/list.toml")).unwrap();
+        m.ws.save_tab(t).unwrap();
+    });
+    s.vcx.run_until_parked();
+    assert_eq!(errors.borrow().len(), 1, "{:?}", errors.borrow());
+    s.model.read_with(s.vcx, |m, _| {
+        let tab = m.ws.tab(m.ws.active_tab().unwrap()).unwrap();
+        assert_eq!(tab.location, Some(p("auth/logout.toml")));
+        assert!(!tab.is_dirty());
+    });
+}
+
+#[gpui_kit::test]
+fn reload_failure_after_stale_op_is_reported(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    let c = s.c;
+    let (errors, _sub) = record_errors(&mut s);
+    let root = s.dir.path().to_path_buf();
+    s.model.update(s.vcx, |m, cx| {
+        m.queue_file_op(
+            c,
+            FileOp::Rename {
+                path: p("users/list.toml"),
+                new_name: "All Users".into(),
+            },
+            cx,
+        );
+        let t = m.ws.open_request(c, &p("auth/login.toml")).unwrap();
+        m.ws.save_tab(t).unwrap();
+    });
+    fs::write(root.join("collection.toml"), "version = [broken\n").unwrap();
+    s.vcx.run_until_parked();
+    let errors = errors.borrow();
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert!(errors[0].contains("reloading"), "{errors:?}");
+    assert!(errors[1].starts_with("reload: "), "{errors:?}");
+}
+
+#[gpui_kit::test]
+fn repeated_moves_each_take_effect(cx: &mut TestAppContext) {
+    let s = open(cx);
+    let c = s.c;
+    // Both are queued before the first one lands.
+    s.model.update(s.vcx, |m, cx| {
+        m.queue_move_step(c, p("auth/login.toml"), 1, cx);
+        m.queue_move_step(c, p("auth/login.toml"), 1, cx);
+        // At the end already: nothing to do.
+        m.queue_move_step(c, p("auth/login.toml"), 1, cx);
+    });
+    s.vcx.run_until_parked();
+    let folder = fs::read_to_string(p("auth/_folder.toml").to_path(s.dir.path())).unwrap();
+    assert!(
+        folder.contains(r#"order = ["refresh", "me", "login"]"#),
+        "{folder}"
+    );
+}
+
+#[gpui_kit::test]
+fn ops_on_a_closed_collection_are_dropped_silently(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    let c = s.c;
+    let (errors, _sub) = record_errors(&mut s);
+    s.model.update(s.vcx, |m, cx| {
+        m.queue_file_op(
+            c,
+            FileOp::Duplicate {
+                path: p("users/list.toml"),
+            },
+            cx,
+        );
+        m.queue_file_op(
+            c,
+            FileOp::Duplicate {
+                path: p("users/list.toml"),
+            },
+            cx,
+        );
+        m.ws.force_close_collection(c);
+    });
+    s.vcx.run_until_parked();
+    assert!(errors.borrow().is_empty(), "{:?}", errors.borrow());
+}
+
+#[gpui_kit::test]
+fn new_request_without_a_target_propagates(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    let c = s.c;
+    let reached = Rc::new(RefCell::new(0));
+    let counter = reached.clone();
+    s.vcx.update(|_, cx| {
+        cx.on_action(move |_: &actions::NewRequest, _| *counter.borrow_mut() += 1);
+    });
+    // With a row selected the sidebar handles it.
+    select(&mut s, node(c, "users"));
+    s.vcx.dispatch_action(actions::NewRequest);
+    s.vcx.run_until_parked();
+    assert_eq!(*reached.borrow(), 0);
+    s.vcx.simulate_keystrokes("escape");
+    s.vcx.run_until_parked();
+
+    s.model.update(s.vcx, |m, cx| {
+        m.ws.force_close_collection(c);
+        cx.notify();
+    });
+    s.vcx.run_until_parked();
+    s.vcx.dispatch_action(actions::NewRequest);
+    s.vcx.run_until_parked();
+    assert_eq!(*reached.borrow(), 1);
 }

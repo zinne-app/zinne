@@ -535,18 +535,22 @@ impl Workspace {
 
     /// Install the collection a [`FileOpJob`] produced and bring the tabs in
     /// line: retarget renamed or moved ones, close deleted ones, open a new
-    /// request. Touches no files. Refused with [`WorkspaceError::StaleFileOp`],
-    /// changing nothing, when the workspace wrote files of the collection
-    /// since the job began; the disk may then be ahead of the workspace, so
-    /// the app reloads the collection.
+    /// request. Touches no files.
+    ///
+    /// Refused with [`WorkspaceError::StaleFileOp`] when the workspace wrote
+    /// files of the collection since the job began: the job's collection
+    /// predates that write, so it is not installed and the app reloads the
+    /// collection. The disk work did happen, though, so the tabs still follow
+    /// it (renamed, retargeted, closed); only opening a new request is left
+    /// to the caller ([`FileOpDone::opens`]), once the reload has it.
     pub fn finish_file_op(&mut self, done: FileOpDone) -> Result<Option<RelPath>, WorkspaceError> {
         let c = done.c;
         let open = self.collection_mut(c).ok_or_else(|| no_collection(c))?;
-        if open.write_generation != done.generation {
-            return Err(WorkspaceError::StaleFileOp);
+        let stale = open.write_generation != done.generation;
+        if !stale {
+            // Installed even on failure: an operation can fail after writing.
+            open.collection = Arc::new(done.collection);
         }
-        // Installed even on failure: an operation can fail after writing.
-        open.collection = Arc::new(done.collection);
         for effect in done.effects {
             match effect {
                 TabEffect::Renamed { path, name } => {
@@ -568,10 +572,14 @@ impl Workspace {
                         self.force_close_tab(tab);
                     }
                 }
+                TabEffect::Open(_) if stale => {}
                 TabEffect::Open(path) => {
                     self.open_request(c, &path);
                 }
             }
+        }
+        if stale {
+            return Err(WorkspaceError::StaleFileOp);
         }
         done.result
     }
@@ -652,6 +660,14 @@ impl FileOpJob {
 impl FileOpDone {
     pub fn collection_id(&self) -> CollectionId {
         self.c
+    }
+
+    /// The request the operation created and wants opened in a tab.
+    pub fn opens(&self) -> Option<&RelPath> {
+        self.effects.iter().find_map(|e| match e {
+            TabEffect::Open(path) => Some(path),
+            _ => None,
+        })
     }
 }
 

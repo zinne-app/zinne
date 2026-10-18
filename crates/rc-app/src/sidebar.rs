@@ -28,7 +28,7 @@ use crate::actions::{
     CloseCollection, DeleteItem, DuplicateItem, MoveItemDown, MoveItemUp, NewFolder, NewRequest,
     RenameItem,
 };
-use crate::model::{ModelEvent, WorkspaceModel};
+use crate::model::{ModelEvent, WorkspaceModel, order_key, parent_of, sibling_keys};
 use crate::shell::{empty_state, hint};
 
 const CONTEXT: &str = "Sidebar";
@@ -173,12 +173,16 @@ impl Sidebar {
                 this.rebuild(cx);
                 cx.notify();
             }),
-            cx.subscribe_in(&model, window, |this, _, event, window, cx| {
-                let ModelEvent::FileOpFinished { collection, result } = event;
-                match result {
+            cx.subscribe_in(&model, window, |this, _, event, window, cx| match event {
+                ModelEvent::FileOpFinished { collection, result } => match result {
                     Ok(Some(path)) => this.select(RowKey::node(*collection, path.clone()), cx),
                     Ok(None) => {}
                     Err(e) => window.push_notification(Notification::error(e.to_string()), cx),
+                },
+                ModelEvent::ReloadFailed { error, .. } => {
+                    let note =
+                        Notification::error(format!("Could not reload the collection: {error}"));
+                    window.push_notification(note, cx);
                 }
             }),
         ];
@@ -463,14 +467,18 @@ impl Sidebar {
     }
 
     fn new_request(&mut self, _: &NewRequest, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((c, folder)) = self.target_folder() {
-            self.start_edit(EditKind::NewRequest { c, folder }, "", window, cx);
+        match self.target_folder() {
+            Some((c, folder)) => {
+                self.start_edit(EditKind::NewRequest { c, folder }, "", window, cx)
+            }
+            None => cx.propagate(),
         }
     }
 
     fn new_folder(&mut self, _: &NewFolder, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((c, parent)) = self.target_folder() {
-            self.start_edit(EditKind::NewFolder { c, parent }, "", window, cx);
+        match self.target_folder() {
+            Some((c, parent)) => self.start_edit(EditKind::NewFolder { c, parent }, "", window, cx),
+            None => cx.propagate(),
         }
     }
 
@@ -576,28 +584,8 @@ impl Sidebar {
         let Some((c, path, _)) = self.selected_node().filter(|(_, p, _)| !p.is_root()) else {
             return;
         };
-        let folder = parent_of(&path);
-        let Some(mut order) = self.sibling_keys(c, &folder, cx) else {
-            return;
-        };
-        let Some(ix) = order.iter().position(|k| *k == last_key(&path)) else {
-            return;
-        };
-        let Some(other) = ix.checked_add_signed(delta).filter(|&o| o < order.len()) else {
-            return;
-        };
-        order.swap(ix, other);
-        self.model.update(cx, |m, cx| {
-            m.queue_file_op(c, FileOp::Reorder { folder, order }, cx)
-        });
-    }
-
-    /// The `order` keys of `folder`'s children as shown.
-    fn sibling_keys(&self, c: CollectionId, folder: &RelPath, cx: &App) -> Option<Vec<String>> {
-        let ws = &self.model.read(cx).ws;
-        let col = &ws.collection(c)?.collection;
-        let folder = folder_at(&col.tree, folder)?;
-        Some(folder.children.iter().map(node_key).collect())
+        self.model
+            .update(cx, |m, cx| m.queue_move_step(c, path, delta, cx));
     }
 
     // Inline editing.
@@ -741,12 +729,12 @@ impl Sidebar {
                 dest: parent_of(target),
             },
             _ => {
-                let Some(mut order) = self.sibling_keys(c, &source, cx) else {
+                let Some(mut order) = sibling_keys(&self.model.read(cx).ws, c, &source) else {
                     return;
                 };
-                let moved = last_key(&path);
+                let moved = order_key(&path);
                 order.retain(|k| *k != moved);
-                let Some(mut at) = order.iter().position(|k| *k == last_key(target)) else {
+                let Some(mut at) = order.iter().position(|k| *k == order_key(target)) else {
                     return;
                 };
                 if place == DropPlace::After {
@@ -926,6 +914,10 @@ impl Focusable for Sidebar {
 
 impl Render for Sidebar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // A drag released outside any row ends without a drop.
+        if !cx.has_active_drag() {
+            self.drop_hint = None;
+        }
         let theme = cx.theme();
         let (bg, fg, border) = (
             theme.sidebar,
@@ -974,7 +966,23 @@ impl Render for Sidebar {
             .on_action(cx.listener(Self::close_collection))
             .on_action(cx.listener(Self::move_up))
             .on_action(cx.listener(Self::move_down))
-            .on_action(cx.listener(|this, _: &Escape, window, cx| this.end_edit(true, window, cx)))
+            .on_action(cx.listener(|this, _: &Escape, window, cx| {
+                if this.editing.is_some() {
+                    this.end_edit(true, window, cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
+            // A drag that leaves the list must not leave a drop indicator.
+            .on_drag_move(
+                cx.listener(|this, event: &DragMoveEvent<DraggedNode>, _, cx| {
+                    if !event.bounds.contains(&event.event.position)
+                        && this.drop_hint.take().is_some()
+                    {
+                        cx.notify();
+                    }
+                }),
+            )
             .child(body)
     }
 }
@@ -984,7 +992,7 @@ impl Render for Sidebar {
 pub fn delete_prompt(ws: &Workspace, c: CollectionId, path: &RelPath) -> String {
     let what = match ws.collection(c).and_then(|o| o.collection.request(path)) {
         Some(req) => format!("the request “{}”", req.name),
-        None => format!("the folder “{}” and everything in it", last_key(path)),
+        None => format!("the folder “{}” and everything in it", order_key(path)),
     };
     let mut text = format!("Delete {what}? This cannot be undone.");
     let dirty = ws.tabs_under(c, path).filter(|t| t.is_dirty()).count();
@@ -1031,33 +1039,4 @@ fn method_color(method: &str, cx: &App) -> Hsla {
         "DELETE" => theme.danger,
         _ => theme.muted_foreground,
     }
-}
-
-fn parent_of(path: &RelPath) -> RelPath {
-    match path.as_str().rsplit_once('/') {
-        Some((parent, _)) => RelPath::from(parent),
-        None => RelPath::root(),
-    }
-}
-
-/// A node's `order` key from its path: a folder's name, a request's file stem.
-fn last_key(path: &RelPath) -> String {
-    let name = path.components().last().unwrap_or_default();
-    name.strip_suffix(".toml").unwrap_or(name).to_string()
-}
-
-fn node_key(node: &Node) -> String {
-    match node {
-        Node::Folder(f) => last_key(&f.path),
-        Node::Request(r) => last_key(&r.path),
-    }
-}
-
-fn folder_at<'a>(root: &'a Folder, path: &RelPath) -> Option<&'a Folder> {
-    path.components().try_fold(root, |folder, name| {
-        folder.children.iter().find_map(|n| match n {
-            Node::Folder(f) if f.name == name => Some(f),
-            _ => None,
-        })
-    })
 }

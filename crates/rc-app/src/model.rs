@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use gpui_kit::{AppContext as _, Context, EventEmitter, Global, Task};
-use rc_core::collection::{Collection, RelPath};
+use rc_core::collection::{Collection, Folder, Node, RelPath};
 use rc_workspace::runs::Runner;
 use rc_workspace::settings::Settings;
 use rc_workspace::workspace::{CollectionId, FileOp, LoadedCollection, Workspace, WorkspaceError};
@@ -21,15 +21,33 @@ pub struct WorkspaceModel {
     saves: Arc<SaveOrder>,
     /// File operations wait here and run one at a time, so each starts from
     /// the collection the previous one left.
-    file_ops: VecDeque<(CollectionId, FileOp)>,
+    file_ops: VecDeque<(CollectionId, QueuedOp)>,
     file_op_running: bool,
 }
+
+enum QueuedOp {
+    Op(FileOp),
+    /// Move `path` one place up (-1) or down (+1) among its siblings,
+    /// resolved against the tree when the operation starts.
+    Step {
+        path: RelPath,
+        delta: isize,
+    },
+}
+
+/// How many times a reload raced by a write is tried again.
+const RELOAD_RETRIES: u32 = 2;
 
 pub enum ModelEvent {
     /// A queued file operation finished: the resulting path, or why it failed.
     FileOpFinished {
         collection: CollectionId,
         result: Result<Option<RelPath>, WorkspaceError>,
+    },
+    /// Reloading a collection from disk failed; what is shown may be behind.
+    ReloadFailed {
+        collection: CollectionId,
+        error: WorkspaceError,
     },
 }
 
@@ -96,9 +114,24 @@ impl WorkspaceModel {
     /// Queue a file operation on collection `c`. Each runs its disk work off
     /// the UI thread, then applies to the workspace and emits
     /// [`ModelEvent::FileOpFinished`]. One refused because the collection
-    /// changed meanwhile triggers a reload.
+    /// changed meanwhile triggers a reload. Operations on a collection closed
+    /// in the meantime are dropped silently.
     pub fn queue_file_op(&mut self, c: CollectionId, op: FileOp, cx: &mut Context<Self>) {
-        self.file_ops.push_back((c, op));
+        self.file_ops.push_back((c, QueuedOp::Op(op)));
+        self.next_file_op(cx);
+    }
+
+    /// Queue moving `path` one place up (`delta` -1) or down (+1) within its
+    /// folder. The new order is worked out when the operation starts, so
+    /// repeated moves each take effect. Nothing happens at either end.
+    pub fn queue_move_step(
+        &mut self,
+        c: CollectionId,
+        path: RelPath,
+        delta: isize,
+        cx: &mut Context<Self>,
+    ) {
+        self.file_ops.push_back((c, QueuedOp::Step { path, delta }));
         self.next_file_op(cx);
     }
 
@@ -106,18 +139,16 @@ impl WorkspaceModel {
         if self.file_op_running {
             return;
         }
-        let Some((c, op)) = self.file_ops.pop_front() else {
+        let Some((c, queued)) = self.file_ops.pop_front() else {
             return;
         };
-        let job = match self.ws.begin_file_op(c, op) {
-            Ok(job) => job,
-            Err(e) => {
-                cx.emit(ModelEvent::FileOpFinished {
-                    collection: c,
-                    result: Err(e),
-                });
-                return self.next_file_op(cx);
-            }
+        let op = match queued {
+            QueuedOp::Op(op) => Some(op),
+            QueuedOp::Step { path, delta } => step_op(&self.ws, c, &path, delta),
+        };
+        // Fails only when the collection was closed: nothing to report.
+        let Some(job) = op.and_then(|op| self.ws.begin_file_op(c, op).ok()) else {
+            return self.next_file_op(cx);
         };
         self.file_op_running = true;
         let run = cx.background_spawn(async move { job.run() });
@@ -125,15 +156,18 @@ impl WorkspaceModel {
             let done = run.await;
             this.update(cx, |m, cx| {
                 m.file_op_running = false;
-                let result = m.ws.finish_file_op(done);
-                if matches!(result, Err(WorkspaceError::StaleFileOp)) {
-                    m.reload_in_background(c, cx);
+                if m.ws.collection(c).is_some() {
+                    let opens = done.opens().cloned();
+                    let result = m.ws.finish_file_op(done);
+                    if matches!(result, Err(WorkspaceError::StaleFileOp)) {
+                        m.reload(c, opens, RELOAD_RETRIES, cx);
+                    }
+                    cx.emit(ModelEvent::FileOpFinished {
+                        collection: c,
+                        result,
+                    });
+                    cx.notify();
                 }
-                cx.emit(ModelEvent::FileOpFinished {
-                    collection: c,
-                    result,
-                });
-                cx.notify();
                 m.next_file_op(cx);
             })
             .ok();
@@ -141,24 +175,56 @@ impl WorkspaceModel {
         .detach();
     }
 
-    /// Load collection `c` again off the UI thread and apply it, retrying
-    /// when a write raced the load.
+    /// Load collection `c` again off the UI thread and apply it, trying again
+    /// when a write raced the load. A failure emits [`ModelEvent::ReloadFailed`].
     pub fn reload_in_background(&self, c: CollectionId, cx: &mut Context<Self>) {
-        let Some(open) = self.ws.collection(c) else {
+        self.reload(c, None, RELOAD_RETRIES, cx);
+    }
+
+    /// [`Self::reload_in_background`], then open `open` in a tab if the
+    /// reloaded collection has it (a request created by a stale file op).
+    fn reload(&self, c: CollectionId, open: Option<RelPath>, retries: u32, cx: &mut Context<Self>) {
+        let Some(collection) = self.ws.collection(c) else {
             return;
         };
-        let root = open.collection.root.clone();
+        let root = collection.collection.root.clone();
         let generation = self.ws.write_generation(c);
         let load = cx.background_spawn(async move { Collection::load(&root) });
         cx.spawn(async move |this, cx| {
-            let Ok(fresh) = load.await else {
-                // collection.toml is unreadable now; keep what is shown.
-                return;
-            };
+            let loaded = load.await;
             this.update(cx, |m, cx| {
+                let fresh = match loaded {
+                    Ok(fresh) => fresh,
+                    Err(e) => {
+                        if m.ws.collection(c).is_some() {
+                            cx.emit(ModelEvent::ReloadFailed {
+                                collection: c,
+                                error: e.into(),
+                            });
+                        }
+                        return;
+                    }
+                };
                 match m.ws.apply_reload_if_current(c, fresh, generation) {
-                    Ok(true) => cx.notify(),
-                    Ok(false) => m.reload_in_background(c, cx),
+                    Ok(true) => {
+                        if let Some(path) = open
+                            && m.ws
+                                .collection(c)
+                                .is_some_and(|o| o.collection.request(&path).is_some())
+                        {
+                            m.ws.open_request(c, &path);
+                        }
+                        cx.notify();
+                    }
+                    Ok(false) if retries > 0 => m.reload(c, open, retries - 1, cx),
+                    Ok(false) => cx.emit(ModelEvent::ReloadFailed {
+                        collection: c,
+                        error: io::Error::other(
+                            "the collection kept changing while it was reloaded",
+                        )
+                        .into(),
+                    }),
+                    // The collection was closed meanwhile.
                     Err(_) => {}
                 }
             })
@@ -214,4 +280,57 @@ impl WorkspaceModel {
             Ok(Some(id))
         })
     }
+}
+
+/// The reorder that moves `path` one place by `delta` among its siblings, or
+/// `None` at either end (or when the path is gone).
+fn step_op(ws: &Workspace, c: CollectionId, path: &RelPath, delta: isize) -> Option<FileOp> {
+    let folder = parent_of(path);
+    let mut order = sibling_keys(ws, c, &folder)?;
+    let ix = order.iter().position(|k| *k == order_key(path))?;
+    let other = ix.checked_add_signed(delta).filter(|&o| o < order.len())?;
+    order.swap(ix, other);
+    Some(FileOp::Reorder { folder, order })
+}
+
+/// The `order` keys of `folder`'s children as shown.
+pub(crate) fn sibling_keys(
+    ws: &Workspace,
+    c: CollectionId,
+    folder: &RelPath,
+) -> Option<Vec<String>> {
+    let col = &ws.collection(c)?.collection;
+    let folder = folder_at(&col.tree, folder)?;
+    Some(
+        folder
+            .children
+            .iter()
+            .map(|n| match n {
+                Node::Folder(f) => order_key(&f.path),
+                Node::Request(r) => order_key(&r.path),
+            })
+            .collect(),
+    )
+}
+
+pub(crate) fn parent_of(path: &RelPath) -> RelPath {
+    match path.as_str().rsplit_once('/') {
+        Some((parent, _)) => RelPath::from(parent),
+        None => RelPath::root(),
+    }
+}
+
+/// A node's `order` key from its path: a folder's name, a request's file stem.
+pub(crate) fn order_key(path: &RelPath) -> String {
+    let name = path.components().last().unwrap_or_default();
+    name.strip_suffix(".toml").unwrap_or(name).to_string()
+}
+
+fn folder_at<'a>(root: &'a Folder, path: &RelPath) -> Option<&'a Folder> {
+    path.components().try_fold(root, |folder, name| {
+        folder.children.iter().find_map(|n| match n {
+            Node::Folder(f) if f.name == name => Some(f),
+            _ => None,
+        })
+    })
 }

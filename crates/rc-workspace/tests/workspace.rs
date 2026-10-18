@@ -459,7 +459,7 @@ fn file_op_split_failure_applies_nothing_but_the_error() {
 }
 
 #[test]
-fn stale_file_op_is_refused_and_changes_nothing() {
+fn stale_file_op_keeps_collection_but_follows_tabs() {
     let (dir, mut ws) = setup();
     let c = ws.open_collection(dir.path()).unwrap();
     let t = ws.open_request(c, &p("users/list.toml")).unwrap();
@@ -484,8 +484,10 @@ fn stale_file_op_is_refused_and_changes_nothing() {
         Err(WorkspaceError::StaleFileOp)
     ));
     assert_eq!(ws.write_generation(c), generation);
-    assert_eq!(ws.tab(t).unwrap().location, Some(p("users/list.toml")));
-    assert_eq!(ws.tab(t).unwrap().draft.name, "List users");
+    // The rename did happen on disk, so the tab follows the file.
+    assert_eq!(ws.tab(t).unwrap().location, Some(p("users/all-users.toml")));
+    assert_eq!(ws.tab(t).unwrap().draft.name, "All Users");
+    // The collection is not installed: it predates the racing save.
     let col = &ws.collection(c).unwrap().collection;
     assert!(col.request(&p("users/list.toml")).is_some());
     assert!(col.request(&p("users/all-users.toml")).is_none());
@@ -501,6 +503,57 @@ fn stale_file_op_is_refused_and_changes_nothing() {
     ws.reload_collection(c).unwrap();
     let col = &ws.collection(c).unwrap().collection;
     assert!(col.request(&p("users/all-users.toml")).is_some());
+    let tab = ws.tab(t).unwrap();
+    assert!(tab.conflict.is_none());
+    assert!(!tab.is_dirty());
+    assert_eq!(tab.location, Some(p("users/all-users.toml")));
+}
+
+#[test]
+fn stale_delete_still_closes_its_tabs() {
+    let (dir, mut ws) = setup();
+    let c = ws.open_collection(dir.path()).unwrap();
+    let me = ws.open_request(c, &p("auth/me.toml")).unwrap();
+    ws.update_draft(me, |r| r.url = "{{baseUrl}}/edited".into());
+    let list = ws.open_request(c, &p("users/list.toml")).unwrap();
+    let job = ws
+        .begin_file_op(c, FileOp::Delete { path: p("auth") })
+        .unwrap();
+    ws.save_tab(list).unwrap();
+    let done = job.run();
+    assert!(matches!(
+        ws.finish_file_op(done),
+        Err(WorkspaceError::StaleFileOp)
+    ));
+    assert!(!p("auth").to_path(dir.path()).exists());
+    assert!(ws.tab(me).is_none());
+    assert!(ws.tab(list).is_some());
+}
+
+#[test]
+fn stale_new_request_leaves_opening_to_the_caller() {
+    let (dir, mut ws) = setup();
+    let c = ws.open_collection(dir.path()).unwrap();
+    let list = ws.open_request(c, &p("users/list.toml")).unwrap();
+    let job = ws
+        .begin_file_op(
+            c,
+            FileOp::NewRequest {
+                folder: p("auth"),
+                name: "Logout".into(),
+            },
+        )
+        .unwrap();
+    ws.save_tab(list).unwrap();
+    let done = job.run();
+    assert_eq!(done.opens(), Some(&p("auth/logout.toml")));
+    assert!(matches!(
+        ws.finish_file_op(done),
+        Err(WorkspaceError::StaleFileOp)
+    ));
+    // Not in the collection yet, so no tab: the app opens it after reloading.
+    assert_eq!(ws.tabs().len(), 1);
+    assert!(p("auth/logout.toml").to_path(dir.path()).exists());
 }
 
 #[test]
