@@ -5,3 +5,16 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+reqwest = { workspace = true }
+reqwest_cookie_store = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+bytes = { workspace = true }
+mime_guess = { workspace = true }
+thiserror = { workspace = true }
+rustls = { workspace = true }
+
+[dev-dependencies]
+rc-testserver = { workspace = true }
+serde_json = { workspace = true }
+tempfile = { workspace = true }
