@@ -11,9 +11,9 @@ use thiserror::Error;
 use crate::error::FormatError;
 use crate::format::meta::{
     CollectionMeta, Environment, FolderMeta, parse_collection, parse_environment, parse_folder,
-    parse_secrets,
+    parse_secrets, write_environment, write_secrets,
 };
-use crate::format::parse_request;
+use crate::format::{parse_request, write_request};
 use crate::model::Request;
 
 const COLLECTION_FILE: &str = "collection.toml";
@@ -173,6 +173,54 @@ impl Collection {
         })
     }
 
+    /// Write `req` to `path` (creating parent directories), keeping the existing
+    /// file's formatting, and update the in-memory tree.
+    pub fn save_request(&mut self, path: &RelPath, req: &Request) -> io::Result<()> {
+        let comps: Vec<&str> = path.components().collect();
+        if comps.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "request path is empty",
+            ));
+        }
+        let file = path.to_path(&self.root);
+        let existing = read_optional(&file)?;
+        write_atomic(&file, &write_request(req, existing.as_deref()))?;
+        insert_request(&mut self.tree, path, req.clone());
+        Ok(())
+    }
+
+    /// Write `environments/<name>.toml` and update the in-memory environment.
+    pub fn save_environment(&mut self, env: &Environment) -> io::Result<()> {
+        let file = RelPath::from(ENVIRONMENTS_DIR)
+            .join(&format!("{}.toml", env.name))
+            .to_path(&self.root);
+        let existing = read_optional(&file)?;
+        write_atomic(&file, &write_environment(env, existing.as_deref()))?;
+        match self.environments.iter_mut().find(|e| e.name == env.name) {
+            Some(slot) => *slot = env.clone(),
+            None => self.environments.push(env.clone()),
+        }
+        Ok(())
+    }
+
+    /// Write `.local/secrets/<env_name>.toml`, making sure `.local/` is git-ignored.
+    pub fn save_secrets(
+        &mut self,
+        env_name: &str,
+        vars: &IndexMap<String, String>,
+    ) -> io::Result<()> {
+        ensure_local_ignored(&self.root)?;
+        let file = RelPath::from(LOCAL_DIR)
+            .join("secrets")
+            .join(&format!("{env_name}.toml"))
+            .to_path(&self.root);
+        let existing = read_optional(&file)?;
+        write_atomic(&file, &write_secrets(vars, existing.as_deref()))?;
+        self.secrets.insert(env_name.to_string(), vars.clone());
+        Ok(())
+    }
+
     /// The folders enclosing `path`, root first, down to its parent folder.
     pub fn folder_chain(&self, path: &RelPath) -> Vec<&Folder> {
         let comps: Vec<&str> = path.components().collect();
@@ -188,6 +236,105 @@ impl Collection {
         }
         chain
     }
+}
+
+fn read_optional(path: &Path) -> io::Result<Option<String>> {
+    match fs::read_to_string(path) {
+        Ok(t) => Ok(Some(t)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Write `contents` to `path` via `<path>.tmp` in the same directory and a
+/// rename, creating parent directories. A reader never sees a half-written file.
+pub(crate) fn write_atomic(path: &Path, contents: &str) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    if let Err(e) = fs::write(&tmp, contents).and_then(|()| fs::rename(&tmp, path)) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
+}
+
+fn node_key(node: &Node) -> String {
+    match node {
+        Node::Folder(f) => f.name.clone(),
+        Node::Request(r) => {
+            let name = r.path.components().last().unwrap_or_default();
+            name.strip_suffix(".toml").unwrap_or(name).to_string()
+        }
+    }
+}
+
+/// Put `req` at `path` under `folder`, creating missing folders on the way.
+/// Children keep the order rule `load` uses: `order` entries, then alphabetical.
+fn insert_request(folder: &mut Folder, path: &RelPath, req: Request) {
+    let comps: Vec<&str> = path.components().collect();
+    let mut cur = folder;
+    let mut rel = RelPath::root();
+    for dir in &comps[..comps.len() - 1] {
+        rel = rel.join(dir);
+        let idx = match cur
+            .children
+            .iter()
+            .position(|n| matches!(n, Node::Folder(f) if f.name == *dir))
+        {
+            Some(i) => i,
+            None => {
+                cur.children.push(Node::Folder(Folder {
+                    path: rel.clone(),
+                    name: dir.to_string(),
+                    meta: FolderMeta::default(),
+                    children: Vec::new(),
+                }));
+                sort_children(cur);
+                cur.children
+                    .iter()
+                    .position(|n| matches!(n, Node::Folder(f) if f.name == *dir))
+                    .expect("folder was just inserted")
+            }
+        };
+        let Node::Folder(next) = &mut cur.children[idx] else {
+            unreachable!("index points at a folder");
+        };
+        cur = next;
+    }
+    match cur.children.iter_mut().find_map(|n| match n {
+        Node::Request(r) if r.path == *path => Some(r),
+        _ => None,
+    }) {
+        Some(entry) => entry.request = req,
+        None => {
+            cur.children.push(Node::Request(RequestEntry {
+                path: path.clone(),
+                request: req,
+            }));
+            sort_children(cur);
+        }
+    }
+}
+
+fn sort_children(folder: &mut Folder) {
+    let mut keyed: Vec<(String, Node)> = folder
+        .children
+        .drain(..)
+        .map(|n| (node_key(&n), n))
+        .collect();
+    keyed.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut ordered = Vec::with_capacity(keyed.len());
+    for want in &folder.meta.order {
+        if let Some(i) = keyed.iter().position(|(n, _)| n == want) {
+            ordered.push(keyed.remove(i));
+        }
+    }
+    ordered.extend(keyed);
+    folder.children = ordered.into_iter().map(|(_, n)| n).collect();
 }
 
 fn child_folder<'a>(folder: &'a Folder, name: &str) -> Option<&'a Folder> {
