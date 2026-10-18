@@ -65,6 +65,37 @@ impl RelPath {
         self.0.split('/').filter(|c| !c.is_empty())
     }
 
+    /// Check that this path names a request file inside the collection:
+    /// non-empty; no empty, `.`, `..` or hidden (`.`-prefixed) component; not
+    /// under the root `environments` folder; ending in `.toml`; and not a
+    /// `collection.toml` or `_folder.toml`. Fails with `InvalidInput`.
+    pub fn validate_request_path(&self) -> io::Result<()> {
+        let bad = |why: &str| {
+            Err(invalid_input(format!(
+                "invalid request path `{}`: {why}",
+                self.0
+            )))
+        };
+        if self.is_root() {
+            return bad("empty");
+        }
+        let comps: Vec<&str> = self.0.split('/').collect();
+        if comps.iter().any(|c| c.is_empty() || c.starts_with('.')) {
+            return bad("empty, relative or hidden component");
+        }
+        if comps[0] == ENVIRONMENTS_DIR {
+            return bad("inside the environments folder");
+        }
+        let file = comps[comps.len() - 1];
+        if !file.ends_with(".toml") {
+            return bad("not a .toml file");
+        }
+        if file == COLLECTION_FILE || file == FOLDER_FILE {
+            return bad("reserved file name");
+        }
+        Ok(())
+    }
+
     /// The location on disk under `root`, one `Path::join` per component.
     pub fn to_path(&self, root: &Path) -> PathBuf {
         self.components().fold(root.to_path_buf(), |p, c| p.join(c))
@@ -174,17 +205,13 @@ impl Collection {
     }
 
     /// Write `req` to `path` (creating parent directories), keeping the existing
-    /// file's formatting, and update the in-memory tree.
+    /// file's formatting, and update the in-memory tree. Fails with
+    /// `InvalidInput` for a path [`RelPath::validate_request_path`] rejects and
+    /// with `InvalidData` (touching nothing) when the existing file is not valid TOML.
     pub fn save_request(&mut self, path: &RelPath, req: &Request) -> io::Result<()> {
-        let comps: Vec<&str> = path.components().collect();
-        if comps.is_empty() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "request path is empty",
-            ));
-        }
+        path.validate_request_path()?;
         let file = path.to_path(&self.root);
-        let existing = read_optional(&file)?;
+        let existing = read_existing(&file)?;
         write_atomic(&file, &write_request(req, existing.as_deref()))?;
         insert_request(&mut self.tree, path, req.clone());
         Ok(())
@@ -192,10 +219,11 @@ impl Collection {
 
     /// Write `environments/<name>.toml` and update the in-memory environment.
     pub fn save_environment(&mut self, env: &Environment) -> io::Result<()> {
+        validate_env_name(&env.name)?;
         let file = RelPath::from(ENVIRONMENTS_DIR)
             .join(&format!("{}.toml", env.name))
             .to_path(&self.root);
-        let existing = read_optional(&file)?;
+        let existing = read_existing(&file)?;
         write_atomic(&file, &write_environment(env, existing.as_deref()))?;
         match self.environments.iter_mut().find(|e| e.name == env.name) {
             Some(slot) => *slot = env.clone(),
@@ -210,12 +238,13 @@ impl Collection {
         env_name: &str,
         vars: &IndexMap<String, String>,
     ) -> io::Result<()> {
-        ensure_local_ignored(&self.root)?;
+        validate_env_name(env_name)?;
         let file = RelPath::from(LOCAL_DIR)
             .join("secrets")
             .join(&format!("{env_name}.toml"))
             .to_path(&self.root);
-        let existing = read_optional(&file)?;
+        let existing = read_existing(&file)?;
+        ensure_local_ignored(&self.root)?;
         write_atomic(&file, &write_secrets(vars, existing.as_deref()))?;
         self.secrets.insert(env_name.to_string(), vars.clone());
         Ok(())
@@ -244,6 +273,35 @@ fn read_optional(path: &Path) -> io::Result<Option<String>> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
     }
+}
+
+/// Read the file a save is about to replace. A file that is not valid TOML
+/// (e.g. one with git conflict markers) is an `InvalidData` error: a save never
+/// silently overwrites what it cannot reconcile.
+pub(crate) fn read_existing(path: &Path) -> io::Result<Option<String>> {
+    let existing = read_optional(path)?;
+    if let Some(text) = &existing
+        && let Err(e) = text.parse::<toml_edit::DocumentMut>()
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{} is malformed, not overwriting: {e}", path.display()),
+        ));
+    }
+    Ok(existing)
+}
+
+fn invalid_input(message: String) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, message)
+}
+
+/// An environment name is one plain file-name component: non-empty, without
+/// `/` or `\`, not `.` or `..`, and not hidden.
+fn validate_env_name(name: &str) -> io::Result<()> {
+    if name.is_empty() || name.contains(['/', '\\']) || name.starts_with('.') {
+        return Err(invalid_input(format!("invalid environment name `{name}`")));
+    }
+    Ok(())
 }
 
 /// Write `contents` to `path` via `<path>.tmp` in the same directory and a

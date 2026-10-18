@@ -130,3 +130,15 @@ fn save_refuses_to_overwrite_malformed_state() {
     assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
     assert_eq!(fs::read_to_string(state_path(&dir)).unwrap(), bad);
 }
+
+#[test]
+fn failed_save_does_not_create_gitignore() {
+    let dir = TempDir::new().unwrap();
+    fs::create_dir_all(dir.path().join(".local")).unwrap();
+    let bad = "[runtime\n";
+    fs::write(state_path(&dir), bad).unwrap();
+    let err = RuntimeVars::default().save(dir.path()).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+    assert!(!dir.path().join(".gitignore").exists());
+    assert_eq!(fs::read_to_string(state_path(&dir)).unwrap(), bad);
+}

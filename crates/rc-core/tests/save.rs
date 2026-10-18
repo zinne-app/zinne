@@ -141,3 +141,156 @@ fn marking_secret_moves_value() {
     }
     assert_eq!(reloaded.secrets["local"]["api_key"], "abc");
 }
+
+const CONFLICTED: &str = "name = \"Login\"\n<<<<<<< HEAD\nurl = \"a\" # mine\n=======\nurl = \"b\"\n>>>>>>> other\nunknown = 1\n";
+
+fn assert_refused(err: std::io::Error, file: &Path, before: &str) {
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData, "{err}");
+    assert!(err.to_string().contains("malformed"), "{err}");
+    assert_eq!(fs::read_to_string(file).unwrap(), before);
+}
+
+#[test]
+fn save_request_refuses_malformed_existing_file() {
+    let dir = sample_copy();
+    let mut c = Collection::load(dir.path()).unwrap();
+    let file = dir.path().join("auth").join("login.toml");
+    fs::write(&file, CONFLICTED).unwrap();
+    let req = Request {
+        name: "Login".into(),
+        ..Request::default()
+    };
+    let err = c
+        .save_request(&RelPath::from("auth/login.toml"), &req)
+        .unwrap_err();
+    assert_refused(err, &file, CONFLICTED);
+}
+
+#[test]
+fn save_environment_refuses_malformed_existing_file() {
+    let dir = sample_copy();
+    let mut c = Collection::load(dir.path()).unwrap();
+    let env = c.environments[0].clone();
+    let file = dir
+        .path()
+        .join("environments")
+        .join(format!("{}.toml", env.name));
+    let bad = "[vars]\nbaseUrl = \"x\"\nbroken = \n";
+    fs::write(&file, bad).unwrap();
+    let err = c.save_environment(&env).unwrap_err();
+    assert_refused(err, &file, bad);
+}
+
+#[test]
+fn save_secrets_refuses_malformed_existing_file_without_side_effects() {
+    let dir = sample_copy();
+    let mut c = Collection::load(dir.path()).unwrap();
+    let file = dir.path().join(".local").join("secrets").join("local.toml");
+    let bad = "[vars]\ntoken='abc'\nbroken = \n";
+    fs::write(&file, bad).unwrap();
+    let err = c.save_secrets("local", &IndexMap::new()).unwrap_err();
+    assert_refused(err, &file, bad);
+    assert!(!dir.path().join(".gitignore").exists());
+}
+
+fn kind(r: std::io::Result<()>) -> std::io::ErrorKind {
+    r.unwrap_err().kind()
+}
+
+#[test]
+fn save_request_rejects_paths_outside_the_collection() {
+    let dir = sample_copy();
+    let root = dir.path().join("root");
+    copy_dir(
+        &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sample-api"),
+        &root,
+    );
+    let mut c = Collection::load(&root).unwrap();
+    let req = Request::default();
+    let mut before = Vec::new();
+    snapshot(dir.path(), &mut before);
+    for bad in [
+        "",
+        "../escaped.toml",
+        "a/../../escaped.toml",
+        "/abs.toml",
+        "a//b.toml",
+        "./a.toml",
+        "a/./b.toml",
+        ".hidden.toml",
+        "a/.hidden/b.toml",
+        ".local/x.toml",
+        "environments/x.toml",
+        "notes.txt",
+        "a/b",
+        "collection.toml",
+        "a/_folder.toml",
+        "a/",
+    ] {
+        assert_eq!(
+            kind(c.save_request(&RelPath::from(bad), &req)),
+            std::io::ErrorKind::InvalidInput,
+            "{bad:?}"
+        );
+    }
+    let mut after = Vec::new();
+    snapshot(dir.path(), &mut after);
+    assert_eq!(before, after);
+    assert!(!dir.path().join("escaped.toml").exists());
+
+    // Valid nested paths still work, including a folder named like a reserved
+    // root entry when it is not at the root.
+    c.save_request(&RelPath::from("a/b/c.toml"), &req).unwrap();
+    c.save_request(&RelPath::from("x/environments/y.toml"), &req)
+        .unwrap();
+    assert!(root.join("a").join("b").join("c.toml").is_file());
+    assert!(root.join("x").join("environments").join("y.toml").is_file());
+}
+
+#[test]
+fn env_names_must_be_one_plain_component() {
+    let dir = sample_copy();
+    let root = dir.path().join("root");
+    copy_dir(
+        &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sample-api"),
+        &root,
+    );
+    let mut c = Collection::load(&root).unwrap();
+    let mut before = Vec::new();
+    snapshot(dir.path(), &mut before);
+    for bad in ["", ".", "..", "../x", "a/b", "a\\b", ".hidden"] {
+        let env = rc_core::format::meta::Environment {
+            name: bad.into(),
+            vars: IndexMap::new(),
+            secret_names: Vec::new(),
+        };
+        assert_eq!(
+            kind(c.save_environment(&env)),
+            std::io::ErrorKind::InvalidInput,
+            "env {bad:?}"
+        );
+        assert_eq!(
+            kind(c.save_secrets(bad, &IndexMap::new())),
+            std::io::ErrorKind::InvalidInput,
+            "secrets {bad:?}"
+        );
+    }
+    let mut after = Vec::new();
+    snapshot(dir.path(), &mut after);
+    assert_eq!(before, after);
+
+    let env = rc_core::format::meta::Environment {
+        name: "prod".into(),
+        vars: IndexMap::new(),
+        secret_names: Vec::new(),
+    };
+    c.save_environment(&env).unwrap();
+    c.save_secrets("prod", &IndexMap::new()).unwrap();
+    assert!(root.join("environments").join("prod.toml").is_file());
+    assert!(
+        root.join(".local")
+            .join("secrets")
+            .join("prod.toml")
+            .is_file()
+    );
+}

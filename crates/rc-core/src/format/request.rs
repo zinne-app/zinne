@@ -337,8 +337,11 @@ impl FileAssert {
 }
 
 /// Write a request file. With `existing`, only what changed semantically is
-/// rewritten (see [`reconcile`]); without it (or if it is not valid TOML), the
-/// canonical layout is produced.
+/// rewritten (see [`reconcile`]); without it, the canonical layout is produced.
+///
+/// Callers must pass `existing` text that parses as TOML: unparseable text is
+/// replaced by the canonical layout, losing its content. `Collection::save_request`
+/// checks this and refuses to save over a malformed file.
 pub fn write_request(req: &Request, existing: Option<&str>) -> String {
     let fresh = to_document(&FileRequest::from_model(req));
     match existing.and_then(|text| text.parse::<DocumentMut>().ok()) {

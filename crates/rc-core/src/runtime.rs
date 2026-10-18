@@ -66,12 +66,17 @@ impl RuntimeVars {
     }
 
     /// Write `.local/state.toml` atomically, keeping tables other than
-    /// `runtime` (e.g. UI state) and the file's formatting.
+    /// `runtime` (e.g. UI state) and the file's formatting. A malformed
+    /// existing file is an `InvalidData` error and nothing is written.
     pub fn save(&self, root: &Path) -> io::Result<()> {
-        ensure_local_ignored(root)?;
         let file = state_file(root);
         let existing = match fs::read_to_string(&file) {
-            Ok(t) => Some(t),
+            Ok(t) => Some(t.parse::<DocumentMut>().map_err(|e| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("{STATE_FILE} is malformed, not overwriting: {e}"),
+                )
+            })?),
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
             Err(e) => return Err(e),
         };
@@ -82,18 +87,13 @@ impl RuntimeVars {
             },
         });
         let text = match existing {
-            Some(t) => {
-                let mut doc = t.parse::<DocumentMut>().map_err(|e| {
-                    io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        format!("{STATE_FILE} is malformed, not overwriting: {e}"),
-                    )
-                })?;
+            Some(mut doc) => {
                 reconcile(&mut doc, &fresh, &StateSchema);
                 doc.to_string()
             }
             None => fresh.to_string(),
         };
+        ensure_local_ignored(root)?;
         write_atomic(&file, &text)
     }
 
