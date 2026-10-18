@@ -7,3 +7,11 @@ license.workspace = true
 [dependencies]
 rc-core = { workspace = true }
 rc-http = { workspace = true }
+url = { workspace = true }
+base64 = { workspace = true }
+mime_guess = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+indexmap = { workspace = true }
+tempfile = { workspace = true }

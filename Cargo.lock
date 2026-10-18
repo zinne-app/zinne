@@ -1275,8 +1275,14 @@ dependencies = [
 name = "rc-runner"
 version = "0.1.0"
 dependencies = [
+ "base64",
+ "indexmap",
+ "mime_guess",
  "rc-core",
  "rc-http",
+ "tempfile",
+ "thiserror",
+ "url",
 ]
 
 [[package]]

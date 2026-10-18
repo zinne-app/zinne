@@ -356,7 +356,7 @@ impl FileRequest {
         let (headers, headers_disabled) = to_tables(&r.headers);
         FileRequest {
             name: r.name.clone(),
-            method: Some(method_to_str(&r.method).to_string()),
+            method: Some(r.method.as_str().to_string()),
             url: r.url.clone(),
             params,
             params_disabled,
@@ -388,19 +388,6 @@ impl FileRequest {
                 operation: s.operation.clone(),
             }),
         }
-    }
-}
-
-fn method_to_str(m: &Method) -> &str {
-    match m {
-        Method::Get => "GET",
-        Method::Post => "POST",
-        Method::Put => "PUT",
-        Method::Patch => "PATCH",
-        Method::Delete => "DELETE",
-        Method::Head => "HEAD",
-        Method::Options => "OPTIONS",
-        Method::Custom(s) => s,
     }
 }
 

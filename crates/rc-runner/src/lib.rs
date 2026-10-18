@@ -1,5 +1,3 @@
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn it_builds() {}
-}
+mod prepare;
+
+pub use prepare::{PrepareError, Prepared, prepare};

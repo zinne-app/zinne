@@ -1,0 +1,317 @@
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use indexmap::IndexMap;
+use rc_core::collection::{Collection, Folder};
+use rc_core::format::meta::{CollectionMeta, FolderMeta};
+use rc_core::inherit::EffectiveRequest;
+use rc_core::model::*;
+use rc_core::runtime::RuntimeVars;
+use rc_core::vars::VarContext;
+use rc_http::{HttpSettings, PreparedBody, PreparedPartKind};
+use rc_runner::{PrepareError, Prepared, prepare};
+
+fn collection(vars: &[(&str, &str)]) -> Collection {
+    let meta = CollectionMeta {
+        version: 1,
+        name: "t".into(),
+        vars: vars
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect::<IndexMap<_, _>>(),
+        headers: vec![],
+        auth: Auth::None,
+        scripts: Scripts::default(),
+    };
+    Collection {
+        root: PathBuf::new(),
+        meta,
+        tree: Folder {
+            path: "".into(),
+            name: "".into(),
+            meta: FolderMeta::default(),
+            children: vec![],
+        },
+        environments: vec![],
+        secrets: HashMap::new(),
+        problems: vec![],
+    }
+}
+
+fn kv(n: &str, v: &str, enabled: bool) -> KeyValue {
+    KeyValue {
+        name: n.into(),
+        value: v.into(),
+        enabled,
+    }
+}
+
+fn req(url: &str) -> Request {
+    Request {
+        name: "r".into(),
+        method: Method::Get,
+        url: url.into(),
+        params: vec![],
+        headers: vec![],
+        auth: Auth::None,
+        body: Body::None,
+        asserts: vec![],
+        captures: vec![],
+        scripts: Scripts::default(),
+        settings: RequestSettings::default(),
+        source: None,
+    }
+}
+
+fn run_in(
+    r: Request,
+    vars: &[(&str, &str)],
+    root: &std::path::Path,
+) -> Result<Prepared, PrepareError> {
+    let c = collection(vars);
+    let rt = RuntimeVars::default();
+    let ctx = VarContext::new(&c, None, &rt);
+    let eff = EffectiveRequest {
+        request: r,
+        pre_scripts: vec![],
+        post_scripts: vec![],
+    };
+    prepare(&eff, &ctx, root, &HttpSettings::default())
+}
+
+fn run(r: Request, vars: &[(&str, &str)]) -> Result<Prepared, PrepareError> {
+    run_in(r, vars, std::path::Path::new("."))
+}
+
+fn header<'a>(p: &'a Prepared, name: &str) -> Vec<&'a str> {
+    p.request
+        .headers
+        .iter()
+        .filter(|(n, _)| n.eq_ignore_ascii_case(name))
+        .map(|(_, v)| v.as_str())
+        .collect()
+}
+
+#[test]
+fn params_appended_and_encoded() {
+    let mut r = req("http://h/p?x=1");
+    r.params = vec![kv("q", "a b&c", true)];
+    let p = run(r, &[]).unwrap();
+    assert_eq!(p.request.url, "http://h/p?x=1&q=a+b%26c");
+}
+
+#[test]
+fn bearer_from_var() {
+    let mut r = req("http://h/");
+    r.auth = Auth::Bearer {
+        token: "{{token}}".into(),
+    };
+    let p = run(r, &[("token", "T")]).unwrap();
+    assert_eq!(header(&p, "Authorization"), ["Bearer T"]);
+}
+
+#[test]
+fn basic_auth_encoded() {
+    let mut r = req("http://h/");
+    r.auth = Auth::Basic {
+        username: "u".into(),
+        password: "p".into(),
+    };
+    let p = run(r, &[]).unwrap();
+    assert_eq!(header(&p, "Authorization"), ["Basic dTpw"]);
+}
+
+#[test]
+fn apikey_header_and_query() {
+    let mut r = req("http://h/");
+    r.auth = Auth::ApiKey {
+        key: "k".into(),
+        value: "v w".into(),
+        location: ApiKeyLocation::Query,
+    };
+    r.params = vec![kv("a", "1", true)];
+    assert_eq!(
+        run(r.clone(), &[]).unwrap().request.url,
+        "http://h/?a=1&k=v+w"
+    );
+    r.params = vec![kv("k", "mine", true)];
+    assert_eq!(run(r.clone(), &[]).unwrap().request.url, "http://h/?k=mine");
+    r.params = vec![];
+    r.auth = Auth::ApiKey {
+        key: "X-Key".into(),
+        value: "v".into(),
+        location: ApiKeyLocation::Header,
+    };
+    assert_eq!(header(&run(r.clone(), &[]).unwrap(), "x-key"), ["v"]);
+    r.headers = vec![kv("x-key", "mine", true)];
+    assert_eq!(header(&run(r, &[]).unwrap(), "X-Key"), ["mine"]);
+}
+
+#[test]
+fn explicit_authorization_header_wins() {
+    let mut r = req("http://h/");
+    r.auth = Auth::Bearer { token: "T".into() };
+    r.headers = vec![kv("authorization", "Custom z", true)];
+    let p = run(r, &[]).unwrap();
+    assert_eq!(header(&p, "Authorization"), ["Custom z"]);
+}
+
+#[test]
+fn json_default_content_type_not_overriding() {
+    let mut r = req("http://h/");
+    r.body = Body::Json("{}".into());
+    let p = run(r.clone(), &[]).unwrap();
+    assert_eq!(header(&p, "content-type"), ["application/json"]);
+    assert_eq!(p.request.body, PreparedBody::Bytes(b"{}".to_vec()));
+    r.headers = vec![kv("Content-Type", "application/vnd.x+json", true)];
+    let p = run(r, &[]).unwrap();
+    assert_eq!(header(&p, "content-type"), ["application/vnd.x+json"]);
+}
+
+#[test]
+fn form_urlencoded_body_encoded() {
+    let mut r = req("http://h/");
+    r.body = Body::FormUrlEncoded(vec![
+        kv("a", "1", true),
+        kv("b", "x y", true),
+        kv("off", "z", false),
+    ]);
+    let p = run(r, &[]).unwrap();
+    assert_eq!(p.request.body, PreparedBody::Bytes(b"a=1&b=x+y".to_vec()));
+    assert_eq!(
+        header(&p, "content-type"),
+        ["application/x-www-form-urlencoded"]
+    );
+}
+
+#[test]
+fn missing_file_errors() {
+    let mut r = req("http://h/");
+    r.body = Body::File("nope.bin".into());
+    let root = tempfile::tempdir().unwrap();
+    let e = run_in(r, &[], root.path()).err().unwrap();
+    assert_eq!(e, PrepareError::FileNotFound(root.path().join("nope.bin")));
+}
+
+#[test]
+fn file_body_read_with_guessed_type() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("d.json"), b"[1]").unwrap();
+    let mut r = req("http://h/");
+    r.body = Body::File("d.json".into());
+    let p = run_in(r, &[], root.path()).unwrap();
+    assert_eq!(p.request.body, PreparedBody::Bytes(b"[1]".to_vec()));
+    assert_eq!(header(&p, "content-type"), ["application/json"]);
+}
+
+#[test]
+fn multipart_parts() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("f.txt"), b"x").unwrap();
+    let mut r = req("http://h/");
+    r.body = Body::Multipart(vec![
+        Part {
+            name: "t".into(),
+            value: PartValue::Text("{{v}}".into()),
+            enabled: true,
+        },
+        Part {
+            name: "f".into(),
+            value: PartValue::File("f.txt".into()),
+            enabled: true,
+        },
+        Part {
+            name: "off".into(),
+            value: PartValue::Text("no".into()),
+            enabled: false,
+        },
+    ]);
+    let p = run_in(r.clone(), &[("v", "V")], root.path()).unwrap();
+    let PreparedBody::Multipart(parts) = &p.request.body else {
+        panic!("not multipart")
+    };
+    assert_eq!(parts.len(), 2);
+    assert_eq!(parts[0].kind, PreparedPartKind::Text("V".into()));
+    assert_eq!(
+        parts[1].kind,
+        PreparedPartKind::File {
+            path: root.path().join("f.txt")
+        }
+    );
+    assert!(header(&p, "content-type").is_empty());
+    std::fs::remove_file(root.path().join("f.txt")).unwrap();
+    assert!(matches!(
+        run_in(r, &[("v", "V")], root.path()),
+        Err(PrepareError::FileNotFound(_))
+    ));
+}
+
+#[test]
+fn disabled_entries_skipped() {
+    let mut r = req("http://h/");
+    r.params = vec![kv("p", "1", false)];
+    r.headers = vec![kv("X-H", "1", false)];
+    r.body = Body::FormUrlEncoded(vec![kv("f", "1", false)]);
+    let p = run(r, &[]).unwrap();
+    assert_eq!(p.request.url, "http://h/");
+    assert!(header(&p, "x-h").is_empty());
+    assert_eq!(p.request.body, PreparedBody::Bytes(vec![]));
+}
+
+#[test]
+fn no_scheme_gets_http() {
+    let p = run(req("h:8080/x"), &[]).unwrap();
+    assert_eq!(p.request.url, "http://h:8080/x");
+    let p = run(req("example.com/x"), &[]).unwrap();
+    assert_eq!(p.request.url, "http://example.com/x");
+}
+
+#[test]
+fn invalid_url_errors() {
+    let e = run(req("http://"), &[]).err().unwrap();
+    assert_eq!(e, PrepareError::InvalidUrl("http://".into()));
+}
+
+#[test]
+fn literal_unresolved_in_query_still_sends() {
+    let p = run(
+        req("{{baseUrl}}/echo?x={{nope}}"),
+        &[("baseUrl", "http://h")],
+    )
+    .unwrap();
+    assert_eq!(p.request.url, "http://h/echo?x={{nope}}");
+    assert_eq!(p.unresolved, ["nope"]);
+}
+
+#[test]
+fn unresolved_collected_across_fields() {
+    let mut r = req("{{a}}");
+    r.headers = vec![kv("X", "{{b}}", true), kv("Y", "{{a}}", true)];
+    let p = run_url_unresolved(r);
+    assert_eq!(p, ["a", "b"]);
+}
+
+fn run_url_unresolved(r: Request) -> Vec<String> {
+    // `{{a}}` alone is not a valid URL once prefixed, so give it a host.
+    let mut r = r;
+    r.url = "http://h/{{a}}".into();
+    run(r, &[]).unwrap().unresolved
+}
+
+#[test]
+fn settings_map_to_request() {
+    let mut r = req("http://h/");
+    r.method = Method::Custom("PURGE".into());
+    r.settings = RequestSettings {
+        timeout_ms: Some(1500),
+        follow_redirects: Some(false),
+        skip_tls_verify: Some(true),
+    };
+    let p = run(r, &[]).unwrap().request;
+    assert_eq!(p.method, "PURGE");
+    assert_eq!(p.timeout, Some(std::time::Duration::from_millis(1500)));
+    assert!(!p.follow_redirects && p.skip_tls_verify);
+    let d = run(req("http://h/"), &[]).unwrap().request;
+    assert_eq!(d.timeout, None);
+    assert!(d.follow_redirects && !d.skip_tls_verify);
+}
