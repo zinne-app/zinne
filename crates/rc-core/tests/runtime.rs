@@ -142,3 +142,18 @@ fn failed_save_does_not_create_gitignore() {
     assert!(!dir.path().join(".gitignore").exists());
     assert_eq!(fs::read_to_string(state_path(&dir)).unwrap(), bad);
 }
+
+#[test]
+fn save_refuses_to_overwrite_schema_invalid_state() {
+    let dir = TempDir::new().unwrap();
+    fs::create_dir_all(dir.path().join(".local")).unwrap();
+    let bad = "[runtime.collection]\ntoken = 5\n";
+    fs::write(state_path(&dir), bad).unwrap();
+    assert!(RuntimeVars::load(dir.path()).is_err());
+    let mut vars = RuntimeVars::default();
+    vars.set_collection("other", "A".into());
+    let err = vars.save(dir.path()).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+    assert!(err.to_string().contains("malformed, not overwriting"));
+    assert_eq!(fs::read_to_string(state_path(&dir)).unwrap(), bad);
+}

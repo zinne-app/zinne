@@ -349,7 +349,7 @@ impl Workspace {
         }
         let path = t.location.clone().ok_or(WorkspaceError::NeedsLocation)?;
         let (c, draft) = (t.collection, t.draft.clone());
-        let open = self.collection_mut(c).ok_or_else(|| no_tab(tab))?;
+        let open = self.collection_mut(c).ok_or_else(|| no_collection(c))?;
         Arc::make_mut(&mut open.collection).save_request_if_unchanged(&path, &draft)?;
         self.tab_mut(tab).expect("checked above").saved = Some(draft);
         Ok(())
@@ -367,7 +367,7 @@ impl Workspace {
         }
         path.validate_request_path()?;
         let (c, draft) = (t.collection, t.draft.clone());
-        let open = self.collection_mut(c).ok_or_else(|| no_tab(tab))?;
+        let open = self.collection_mut(c).ok_or_else(|| no_collection(c))?;
         if path
             .to_path(&open.collection.root)
             .symlink_metadata()
@@ -430,9 +430,7 @@ impl Workspace {
         c: CollectionId,
         op: FileOp,
     ) -> Result<Option<RelPath>, WorkspaceError> {
-        let open = self.collection_mut(c).ok_or_else(|| {
-            io::Error::new(io::ErrorKind::NotFound, format!("no open collection {c:?}"))
-        })?;
+        let open = self.collection_mut(c).ok_or_else(|| no_collection(c))?;
         let col = Arc::make_mut(&mut open.collection);
         match op {
             FileOp::CreateFolder { parent, name } => Ok(Some(col.create_folder(&parent, &name)?)),
@@ -500,6 +498,14 @@ impl Workspace {
             FileOp::NewRequest { folder, name } => {
                 let path = folder.join(&format!("{}.toml", slugify(&name)));
                 path.validate_request_path()?;
+                // The folder must already be in the tree: its chain covers every component.
+                if col.folder_chain(&path).len() != folder.components().count() + 1 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::NotFound,
+                        format!("no folder `{}` in the collection", folder.as_str()),
+                    )
+                    .into());
+                }
                 if path.to_path(&col.root).symlink_metadata().is_ok() {
                     return Err(already_exists(&path).into());
                 }
@@ -528,4 +534,8 @@ impl Workspace {
 
 fn no_tab(tab: TabId) -> WorkspaceError {
     io::Error::new(io::ErrorKind::NotFound, format!("no tab {tab:?}")).into()
+}
+
+fn no_collection(c: CollectionId) -> WorkspaceError {
+    io::Error::new(io::ErrorKind::NotFound, format!("no open collection {c:?}")).into()
 }

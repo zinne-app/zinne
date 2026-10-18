@@ -66,17 +66,25 @@ impl RuntimeVars {
     }
 
     /// Write `.local/state.toml` atomically, keeping tables other than
-    /// `runtime` (e.g. UI state) and the file's formatting. A malformed
-    /// existing file is an `InvalidData` error and nothing is written.
+    /// `runtime` (e.g. UI state) and the file's formatting. An existing file
+    /// that is not valid TOML or does not fit the state schema is an
+    /// `InvalidData` error and nothing is written.
     pub fn save(&self, root: &Path) -> io::Result<()> {
         let file = state_file(root);
+        let malformed = |e: &dyn std::fmt::Display| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("{STATE_FILE} is malformed, not overwriting: {e}"),
+            )
+        };
         let existing = match fs::read_to_string(&file) {
-            Ok(t) => Some(t.parse::<DocumentMut>().map_err(|e| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!("{STATE_FILE} is malformed, not overwriting: {e}"),
-                )
-            })?),
+            Ok(t) => {
+                let doc = t.parse::<DocumentMut>().map_err(|e| malformed(&e))?;
+                // Valid TOML that does not fit the schema would lose its
+                // runtime values in the reconcile below.
+                from_toml::<FileState>(&t).map_err(|e| malformed(&e))?;
+                Some(doc)
+            }
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
             Err(e) => return Err(e),
         };

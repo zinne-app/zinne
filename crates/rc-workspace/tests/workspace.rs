@@ -309,3 +309,42 @@ fn rename_refused_when_file_changed_on_disk() {
     assert_eq!(fs::read_to_string(&file).unwrap(), edited);
     assert!(!p("users/all-users.toml").to_path(dir.path()).exists());
 }
+
+#[test]
+fn schema_invalid_state_opens_and_is_never_overwritten() {
+    let (dir, mut ws) = setup();
+    let state = dir.path().join(".local").join("state.toml");
+    let bad = "[runtime.collection]\ntoken = 5\n";
+    fs::write(&state, bad).unwrap();
+    let c = ws.open_collection(dir.path()).unwrap();
+    let open = ws.collection(c).unwrap();
+    assert!(
+        open.collection
+            .problems
+            .iter()
+            .any(|pr| pr.path == p(".local/state.toml"))
+    );
+    assert!(open.runtime.collection.is_empty());
+
+    let mut runtime = open.runtime.clone();
+    runtime.set_collection("token", "fresh".into());
+    let err = runtime.save(dir.path()).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+    assert_eq!(fs::read_to_string(&state).unwrap(), bad);
+}
+
+#[test]
+fn new_request_in_unknown_folder_is_refused() {
+    let (dir, mut ws) = setup();
+    let c = ws.open_collection(dir.path()).unwrap();
+    let res = ws.file_op(
+        c,
+        FileOp::NewRequest {
+            folder: p("nowhere"),
+            name: "Ping".into(),
+        },
+    );
+    assert!(matches!(res, Err(WorkspaceError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound));
+    assert!(!p("nowhere").to_path(dir.path()).exists());
+    assert!(ws.tabs().is_empty());
+}
