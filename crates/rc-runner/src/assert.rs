@@ -43,7 +43,10 @@ pub fn check(a: &Assert, view: &ResponseView, vars: &VarContext) -> AssertResult
     match outcome {
         Ok(true) => {
             result.passed = true;
-            result.message = format!("{} {} ok", a.expr, op_name(&a.op));
+            result.message = match expected.as_ref() {
+                Some(v) => format!("{} {} {}", a.expr, op_name(&a.op), v),
+                None => format!("{} {}", a.expr, op_name(&a.op)),
+            };
         }
         Ok(false) => {
             result.message = format!(

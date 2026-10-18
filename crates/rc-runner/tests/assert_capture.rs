@@ -284,3 +284,15 @@ fn capture_cookie() {
     );
     assert!(capture(&cap("res.cookies.SID"), &v).error.is_some());
 }
+
+#[test]
+fn pass_message_shows_expected_value() {
+    let r = resp(b"{}", &[]);
+    let res = run_assert(&r, "res.status", AssertOp::Eq, Some(json!(200)));
+    assert!(res.passed);
+    assert_eq!(res.message, "res.status eq 200");
+    let res = run_assert(&r, "res.body", AssertOp::Exists, None);
+    assert_eq!(res.message, "res.body exists");
+    let res = run_assert(&r, "res.status", AssertOp::Eq, Some(json!("{{x}}")));
+    assert!(!res.passed);
+}
