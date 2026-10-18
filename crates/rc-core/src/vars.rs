@@ -1,0 +1,202 @@
+//! Variable precedence and `{{name}}` interpolation.
+
+use std::collections::HashMap;
+
+use chrono::{SecondsFormat, Utc};
+use indexmap::IndexMap;
+use uuid::Uuid;
+
+use crate::collection::Collection;
+use crate::runtime::RuntimeVars;
+
+/// Expanding variable values nests at most this deep.
+const MAX_DEPTH: usize = 10;
+
+/// Cap on one expansion's length. A cycle with fan-out would otherwise grow
+/// exponentially in output size even though the depth is bounded.
+const MAX_LEN: usize = 1 << 20;
+
+/// Which layer a variable came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VarSource {
+    RuntimeEnv,
+    RuntimeCollection,
+    Secret,
+    Environment,
+    Collection,
+    Dynamic,
+}
+
+/// Result of interpolation: the text and the names that could not be resolved
+/// (unique, in order of first appearance).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Interpolated {
+    pub text: String,
+    pub unresolved: Vec<String>,
+}
+
+type Layer<'a> = (&'a IndexMap<String, String>, VarSource);
+
+/// The variable layers for one active environment, highest priority first.
+pub struct VarContext<'a> {
+    layers: Vec<Layer<'a>>,
+}
+
+/// An expanded piece of text plus what was found while expanding it.
+struct Expansion {
+    text: String,
+    unresolved: Vec<String>,
+    /// Contains dynamic values, so it must not be reused from the cache.
+    volatile: bool,
+}
+
+type Cache = HashMap<(String, usize), Expansion>;
+
+impl<'a> VarContext<'a> {
+    pub fn new(collection: &'a Collection, env: Option<&str>, runtime: &'a RuntimeVars) -> Self {
+        let mut layers: Vec<Layer<'a>> = Vec::with_capacity(5);
+        let env_name = env;
+        if let Some(vars) = env_name.and_then(|e| runtime.env_vars(e)) {
+            layers.push((vars, VarSource::RuntimeEnv));
+        }
+        layers.push((&runtime.collection, VarSource::RuntimeCollection));
+        if let Some(e) = env_name {
+            if let Some(vars) = collection.secrets.get(e) {
+                layers.push((vars, VarSource::Secret));
+            }
+            if let Some(environment) = collection.environments.iter().find(|x| x.name == e) {
+                layers.push((&environment.vars, VarSource::Environment));
+            }
+        }
+        layers.push((&collection.meta.vars, VarSource::Collection));
+        VarContext { layers }
+    }
+
+    /// Raw (unexpanded) value of `name` and the layer it came from.
+    pub fn lookup(&self, name: &str) -> Option<(String, VarSource)> {
+        if let Some(value) = dynamic(name) {
+            return Some((value, VarSource::Dynamic));
+        }
+        self.layers
+            .iter()
+            .find_map(|(vars, source)| vars.get(name).map(|v| (v.clone(), *source)))
+    }
+
+    /// Replace every `{{name}}` with its value, expanding values recursively.
+    /// Unknown names stay literal and are reported.
+    pub fn interpolate(&self, input: &str) -> Interpolated {
+        let mut cache = Cache::new();
+        let e = self.expand(input, 0, &mut cache);
+        Interpolated {
+            text: e.text,
+            unresolved: e.unresolved,
+        }
+    }
+
+    fn expand(&self, input: &str, depth: usize, cache: &mut Cache) -> Expansion {
+        let mut out = Expansion {
+            text: String::with_capacity(input.len()),
+            unresolved: Vec::new(),
+            volatile: false,
+        };
+        let mut rest = input;
+        while let Some(start) = rest.find("{{") {
+            out.text.push_str(&rest[..start]);
+            let after = &rest[start + 2..];
+            let Some(end) = after.find("}}") else {
+                // Unclosed: the remainder is literal.
+                out.text.push_str(&rest[start..]);
+                return out;
+            };
+            if after[..end].contains('{') {
+                // Not a name (e.g. `{{{a}}}`): emit one brace and rescan.
+                out.text.push('{');
+                rest = &rest[start + 1..];
+                continue;
+            }
+            let name = after[..end].trim();
+            let literal = &rest[start..start + 2 + end + 2];
+            if name.is_empty() {
+                out.text.push_str(literal);
+            } else {
+                let expanded = if out.text.len() >= MAX_LEN {
+                    None
+                } else {
+                    self.expand_name(name, depth, cache)
+                };
+                match expanded {
+                    Some(e) => {
+                        out.text.push_str(&e.text);
+                        out.volatile |= e.volatile;
+                        merge(&mut out.unresolved, &e.unresolved);
+                    }
+                    None => {
+                        out.text.push_str(literal);
+                        merge(&mut out.unresolved, &[name.to_string()]);
+                    }
+                }
+            }
+            rest = &after[end + 2..];
+        }
+        out.text.push_str(rest);
+        out
+    }
+
+    /// `None` when the name is unknown or the depth limit is reached.
+    /// Returns a copy so the cache can keep its entry.
+    fn expand_name(&self, name: &str, depth: usize, cache: &mut Cache) -> Option<Expansion> {
+        if depth >= MAX_DEPTH {
+            return None;
+        }
+        if let Some(value) = dynamic(name) {
+            return Some(Expansion {
+                text: value,
+                unresolved: Vec::new(),
+                volatile: true,
+            });
+        }
+        let key = (name.to_string(), depth);
+        if let Some(hit) = cache.get(&key) {
+            return Some(Expansion {
+                text: hit.text.clone(),
+                unresolved: hit.unresolved.clone(),
+                volatile: false,
+            });
+        }
+        let raw = self
+            .layers
+            .iter()
+            .find_map(|(vars, _)| vars.get(name))?
+            .as_str();
+        let e = self.expand(raw, depth + 1, cache);
+        if !e.volatile {
+            cache.insert(
+                key,
+                Expansion {
+                    text: e.text.clone(),
+                    unresolved: e.unresolved.clone(),
+                    volatile: false,
+                },
+            );
+        }
+        Some(e)
+    }
+}
+
+fn merge(into: &mut Vec<String>, names: &[String]) {
+    for n in names {
+        if !into.contains(n) {
+            into.push(n.clone());
+        }
+    }
+}
+
+fn dynamic(name: &str) -> Option<String> {
+    match name {
+        "$guid" => Some(Uuid::new_v4().to_string()),
+        "$timestamp" => Some(Utc::now().timestamp().to_string()),
+        "$isoTimestamp" => Some(Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true)),
+        "$randomInt" => Some((Uuid::new_v4().as_u128() % 1001).to_string()),
+        _ => None,
+    }
+}

@@ -11,6 +11,8 @@ toml = { workspace = true, features = ["preserve_order"] }
 toml_edit.workspace = true
 indexmap.workspace = true
 thiserror.workspace = true
+uuid.workspace = true
+chrono.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -1,0 +1,232 @@
+use std::path::Path;
+
+use indexmap::IndexMap;
+use rc_core::collection::Collection;
+use rc_core::format::meta::Environment;
+use rc_core::runtime::RuntimeVars;
+use rc_core::vars::{VarContext, VarSource};
+
+fn map(pairs: &[(&str, &str)]) -> IndexMap<String, String> {
+    pairs
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect()
+}
+
+/// Sample collection with every var layer replaced by the given values.
+fn base(col: &[(&str, &str)], envs: &[(&str, &[(&str, &str)])]) -> Collection {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sample-api");
+    let mut c = Collection::load(&root).unwrap();
+    c.meta.vars = map(col);
+    c.environments = envs
+        .iter()
+        .map(|(n, v)| Environment {
+            name: n.to_string(),
+            vars: map(v),
+            secret_names: vec![],
+        })
+        .collect();
+    c.secrets.clear();
+    c
+}
+
+fn x_ctx(layers: [bool; 5]) -> (Collection, RuntimeVars) {
+    let mut c = base(
+        if layers[4] { &[("x", "col")] } else { &[] },
+        &[("dev", if layers[3] { &[("x", "env")] } else { &[] })],
+    );
+    if layers[2] {
+        c.secrets.insert("dev".into(), map(&[("x", "secret")]));
+    }
+    let mut rt = RuntimeVars::default();
+    if layers[1] {
+        rt.set_collection("x", "rt-col".into());
+    }
+    if layers[0] {
+        rt.set_env("dev", "x", "rt-env".into());
+    }
+    (c, rt)
+}
+
+#[test]
+fn precedence_order() {
+    let expected = [
+        ("rt-env", VarSource::RuntimeEnv),
+        ("rt-col", VarSource::RuntimeCollection),
+        ("secret", VarSource::Secret),
+        ("env", VarSource::Environment),
+        ("col", VarSource::Collection),
+    ];
+    for (start, (want, want_src)) in expected.iter().enumerate() {
+        let mut layers = [false; 5];
+        for l in layers.iter_mut().skip(start) {
+            *l = true;
+        }
+        let (c, rt) = x_ctx(layers);
+        let ctx = VarContext::new(&c, Some("dev"), &rt);
+        let (v, s) = ctx.lookup("x").unwrap();
+        assert_eq!((v.as_str(), s), (*want, *want_src));
+    }
+    let (c, rt) = x_ctx([false; 5]);
+    assert!(VarContext::new(&c, Some("dev"), &rt).lookup("x").is_none());
+}
+
+#[test]
+fn env_switch_changes_value() {
+    let c = base(
+        &[],
+        &[
+            ("local", &[("baseUrl", "http://localhost")]),
+            ("staging", &[("baseUrl", "https://stg")]),
+        ],
+    );
+    let rt = RuntimeVars::default();
+    let l = VarContext::new(&c, Some("local"), &rt).interpolate("{{baseUrl}}");
+    let s = VarContext::new(&c, Some("staging"), &rt).interpolate("{{baseUrl}}");
+    assert_eq!(l.text, "http://localhost");
+    assert_eq!(s.text, "https://stg");
+}
+
+#[test]
+fn nested_expansion() {
+    let c = base(
+        &[
+            ("url", "{{baseUrl}}/v1"),
+            ("baseUrl", "http://{{host}}"),
+            ("host", "h"),
+        ],
+        &[],
+    );
+    let rt = RuntimeVars::default();
+    let r = VarContext::new(&c, None, &rt).interpolate("{{url}}");
+    assert_eq!(r.text, "http://h/v1");
+    assert!(r.unresolved.is_empty());
+}
+
+#[test]
+fn unresolved_left_literal_and_reported() {
+    let c = base(&[], &[]);
+    let rt = RuntimeVars::default();
+    let input = "a {{missing}} b {{ missing }}";
+    let r = VarContext::new(&c, None, &rt).interpolate(input);
+    assert_eq!(r.text, input);
+    assert_eq!(r.unresolved, ["missing"]);
+}
+
+#[test]
+fn nested_unresolved_reported_in_order() {
+    let c = base(&[("a", "{{n1}}{{n2}}")], &[]);
+    let rt = RuntimeVars::default();
+    let r = VarContext::new(&c, None, &rt).interpolate("{{a}} {{n2}} {{n0}}");
+    assert_eq!(r.text, "{{n1}}{{n2}} {{n2}} {{n0}}");
+    assert_eq!(r.unresolved, ["n1", "n2", "n0"]);
+}
+
+#[test]
+fn cyclic_vars_terminate() {
+    let c = base(&[("a", "{{b}}"), ("b", "{{a}}")], &[]);
+    let rt = RuntimeVars::default();
+    let r = VarContext::new(&c, None, &rt).interpolate("{{a}}");
+    assert!(r.unresolved.iter().any(|n| n == "a" || n == "b"));
+}
+
+#[test]
+fn fan_out_cycle_is_bounded() {
+    // Each var references the next one twenty times, and the last loops back.
+    let names: Vec<String> = (0..8).map(|i| format!("v{i}")).collect();
+    let owned: Vec<(String, String)> = (0..8)
+        .map(|i| {
+            let next = &names[(i + 1) % 8];
+            (names[i].clone(), format!("{{{{{next}}}}}").repeat(20))
+        })
+        .collect();
+    let pairs: Vec<(&str, &str)> = owned
+        .iter()
+        .map(|(a, b)| (a.as_str(), b.as_str()))
+        .collect();
+    let c = base(&pairs, &[]);
+    let rt = RuntimeVars::default();
+    let start = std::time::Instant::now();
+    let r = VarContext::new(&c, None, &rt).interpolate("{{v0}}");
+    assert!(start.elapsed().as_secs() < 5);
+    assert!(!r.unresolved.is_empty());
+}
+
+#[test]
+fn depth_limit_is_ten() {
+    // chain n0 -> n1 -> ... -> n12 -> "end"
+    let owned: Vec<(String, String)> = (0..13)
+        .map(|i| {
+            let v = if i == 12 {
+                "end".into()
+            } else {
+                format!("{{{{n{}}}}}", i + 1)
+            };
+            (format!("n{i}"), v)
+        })
+        .collect();
+    let pairs: Vec<(&str, &str)> = owned
+        .iter()
+        .map(|(a, b)| (a.as_str(), b.as_str()))
+        .collect();
+    let c = base(&pairs, &[]);
+    let rt = RuntimeVars::default();
+    let ctx = VarContext::new(&c, None, &rt);
+    assert_eq!(ctx.interpolate("{{n3}}").text, "end");
+    assert_eq!(ctx.interpolate("{{n2}}").text, "{{n12}}");
+    let r = ctx.interpolate("{{n0}}");
+    assert_eq!(r.text, "{{n10}}");
+    assert_eq!(r.unresolved, ["n10"]);
+}
+
+#[test]
+fn scanner_edge_cases() {
+    let c = base(&[("a", "A")], &[]);
+    let rt = RuntimeVars::default();
+    let ctx = VarContext::new(&c, None, &rt);
+    for s in ["{{}}", "{{ }}", "open {{a", "x {{", "}} {{a}}x}}"] {
+        let r = ctx.interpolate(s);
+        assert!(r.unresolved.is_empty(), "{s}");
+    }
+    assert_eq!(ctx.interpolate("{{}}").text, "{{}}");
+    assert_eq!(ctx.interpolate("open {{a").text, "open {{a");
+    assert_eq!(ctx.interpolate("{{ a }}-{{a}}").text, "A-A");
+    assert_eq!(ctx.interpolate("{{{a}}}").text, "{A}");
+    assert_eq!(ctx.interpolate("héllo {{a}} wörld").text, "héllo A wörld");
+}
+
+#[test]
+fn dynamic_vars() {
+    let c = base(&[], &[]);
+    let rt = RuntimeVars::default();
+    let ctx = VarContext::new(&c, None, &rt);
+    let g = ctx.interpolate("{{$guid}}");
+    assert!(uuid::Uuid::parse_str(&g.text).is_ok());
+    assert_ne!(g.text, ctx.interpolate("{{$guid}}").text);
+    let t: i64 = ctx.interpolate("{{$timestamp}}").text.parse().unwrap();
+    let now = chrono::Utc::now().timestamp();
+    assert!((now - t).abs() <= 5);
+    let iso = ctx.interpolate("{{$isoTimestamp}}").text;
+    assert!(chrono::DateTime::parse_from_rfc3339(&iso).is_ok());
+    for _ in 0..50 {
+        let n: u32 = ctx.interpolate("{{$randomInt}}").text.parse().unwrap();
+        assert!(n <= 1000);
+    }
+    let r = ctx.interpolate("{{$nope}}");
+    assert_eq!(r.text, "{{$nope}}");
+    assert_eq!(r.unresolved, ["$nope"]);
+    assert_eq!(ctx.lookup("$timestamp").unwrap().1, VarSource::Dynamic);
+}
+
+#[test]
+fn no_env_selected() {
+    let mut c = base(&[("a", "col"), ("b", "col-b")], &[("dev", &[("a", "env")])]);
+    c.secrets.insert("dev".into(), map(&[("s", "secret")]));
+    let mut rt = RuntimeVars::default();
+    rt.set_collection("a", "rt-col".into());
+    rt.set_env("dev", "b", "rt-env".into());
+    let ctx = VarContext::new(&c, None, &rt);
+    assert_eq!(ctx.lookup("a").unwrap().0, "rt-col");
+    assert_eq!(ctx.lookup("b").unwrap().0, "col-b");
+    assert!(ctx.lookup("s").is_none());
+}
