@@ -12,7 +12,7 @@ use thiserror::Error;
 use crate::error::FormatError;
 use crate::format::meta::{
     CollectionMeta, Environment, FolderMeta, parse_collection, parse_environment, parse_folder,
-    parse_secrets, write_environment, write_secrets,
+    parse_secrets, write_collection, write_environment, write_folder, write_secrets,
 };
 use crate::format::{parse_request, write_request};
 use crate::model::Request;
@@ -281,6 +281,66 @@ impl Collection {
         Ok(self.save_request(path, req)?)
     }
 
+    /// Write `collection.toml` (keeping the existing file's formatting) and update
+    /// the in-memory meta and the root folder's inherited headers, auth and
+    /// scripts. Fails with `InvalidData` (touching nothing) when the existing
+    /// file is not valid TOML.
+    pub fn save_collection_meta(&mut self, meta: &CollectionMeta) -> io::Result<()> {
+        let file = self.root.join(COLLECTION_FILE);
+        let existing = read_existing(&file)?;
+        write_atomic(&file, &write_collection(meta, existing.as_deref()))?;
+        self.meta = CollectionMeta {
+            version: 1,
+            ..meta.clone()
+        };
+        self.tree.name = meta.name.clone();
+        self.tree.meta.headers = meta.headers.clone();
+        self.tree.meta.auth = meta.auth.clone();
+        self.tree.meta.scripts = meta.scripts.clone();
+        Ok(())
+    }
+
+    /// Write the `_folder.toml` of `folder` (the root for the empty path) and
+    /// update the tree, re-sorting the folder's children by the new `order`. An
+    /// empty `meta` for a folder without a `_folder.toml` writes nothing. Fails
+    /// with `NotFound` for an unknown folder and with `InvalidData` (touching
+    /// nothing) when the existing file is not valid TOML.
+    ///
+    /// The root takes only `order` from its `_folder.toml`; its headers, auth and
+    /// scripts come from `collection.toml` ([`Collection::save_collection_meta`]),
+    /// so those fields of `meta` are ignored and the file's own are kept.
+    pub fn save_folder_meta(&mut self, folder: &RelPath, meta: &FolderMeta) -> io::Result<()> {
+        if find_folder_mut(&mut self.tree, folder).is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("no folder `{}` in the collection", folder.as_str()),
+            ));
+        }
+        let file = folder.join(FOLDER_FILE).to_path(&self.root);
+        let existing = read_existing(&file)?;
+        let on_disk = if folder.is_root() {
+            let mut kept = existing
+                .as_deref()
+                .and_then(|t| parse_folder(t).ok())
+                .unwrap_or_default();
+            kept.order = meta.order.clone();
+            kept
+        } else {
+            meta.clone()
+        };
+        if existing.is_some() || on_disk != FolderMeta::default() {
+            write_atomic(&file, &write_folder(&on_disk, existing.as_deref()))?;
+        }
+        let target = find_folder_mut(&mut self.tree, folder).expect("checked above");
+        if folder.is_root() {
+            target.meta.order = meta.order.clone();
+        } else {
+            target.meta = meta.clone();
+        }
+        sort_children(target);
+        Ok(())
+    }
+
     /// Write `environments/<name>.toml` and update the in-memory environment.
     pub fn save_environment(&mut self, env: &Environment) -> io::Result<()> {
         validate_env_name(&env.name)?;
@@ -457,6 +517,15 @@ fn sort_children(folder: &mut Folder) {
     }
     ordered.extend(keyed);
     folder.children = ordered.into_iter().map(|(_, n)| n).collect();
+}
+
+fn find_folder_mut<'a>(root: &'a mut Folder, path: &RelPath) -> Option<&'a mut Folder> {
+    path.components().try_fold(root, |folder, name| {
+        folder.children.iter_mut().find_map(|n| match n {
+            Node::Folder(f) if f.name == name => Some(f),
+            _ => None,
+        })
+    })
 }
 
 fn child_folder<'a>(folder: &'a Folder, name: &str) -> Option<&'a Folder> {

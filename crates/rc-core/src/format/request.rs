@@ -146,7 +146,7 @@ impl FileScripts {
         }
     }
 
-    fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.pre.is_empty() && self.post.is_empty()
     }
 }
@@ -395,7 +395,7 @@ impl FileRequest {
 }
 
 impl FileAuth {
-    fn from_model(a: &Auth) -> Option<Self> {
+    pub(crate) fn from_model(a: &Auth) -> Option<Self> {
         let kind = |k: &str| FileAuth {
             kind: k.to_string(),
             ..Default::default()
@@ -521,7 +521,7 @@ fn toml_safe_json(v: serde_json::Value) -> Option<serde_json::Value> {
 }
 
 /// Which request-file keys the model owns, and which values mean "absent".
-struct RequestSchema;
+pub(crate) struct RequestSchema;
 
 const OWNED_ROOT: &[&str] = &[
     "name",

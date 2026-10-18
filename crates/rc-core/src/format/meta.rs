@@ -2,10 +2,10 @@
 
 use indexmap::IndexMap;
 use serde::{Deserialize, Deserializer, Serialize};
-use toml_edit::{DocumentMut, Item, Value};
+use toml_edit::{DocumentMut, Item, TableLike, Value};
 
-use super::kv::{KvTable, from_tables};
-use super::request::{FileAuth, FileScripts, from_toml};
+use super::kv::{KvTable, from_tables, to_tables};
+use super::request::{FileAuth, FileScripts, RequestSchema, from_toml};
 use super::write::{Schema, reconcile, to_document};
 use crate::error::FormatError;
 use crate::model::{Auth, KeyValue, Scripts};
@@ -54,16 +54,25 @@ fn one() -> u32 {
     1
 }
 
-#[derive(Deserialize)]
+/// Fields are in canonical file order: plain values before tables.
+#[derive(Serialize, Deserialize)]
 #[serde(default)]
 struct FileCollection {
     version: u32,
+    #[serde(skip_serializing_if = "String::is_empty")]
     name: String,
-    #[serde(deserialize_with = "scalar_vars")]
+    #[serde(
+        skip_serializing_if = "IndexMap::is_empty",
+        deserialize_with = "scalar_vars"
+    )]
     vars: IndexMap<String, String>,
+    #[serde(skip_serializing_if = "KvTable::is_empty")]
     headers: KvTable,
+    #[serde(skip_serializing_if = "KvTable::is_empty")]
     headers_disabled: KvTable,
+    #[serde(skip_serializing_if = "Option::is_none")]
     auth: Option<FileAuth>,
+    #[serde(skip_serializing_if = "FileScripts::is_empty")]
     script: FileScripts,
 }
 
@@ -81,13 +90,18 @@ impl Default for FileCollection {
     }
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 struct FileFolder {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     order: Vec<String>,
+    #[serde(skip_serializing_if = "KvTable::is_empty")]
     headers: KvTable,
+    #[serde(skip_serializing_if = "KvTable::is_empty")]
     headers_disabled: KvTable,
+    #[serde(skip_serializing_if = "Option::is_none")]
     auth: Option<FileAuth>,
+    #[serde(skip_serializing_if = "FileScripts::is_empty")]
     script: FileScripts,
 }
 
@@ -188,6 +202,75 @@ pub fn parse_secrets(text: &str) -> Result<IndexMap<String, String>, FormatError
     Ok(from_toml::<FileSecrets>(text)?.vars)
 }
 
+/// Write `collection.toml`; with `existing`, only what changed is rewritten.
+/// `version` is always written as `1`. Callers must pass `existing` text that
+/// parses as TOML: unparseable text is replaced by the canonical layout.
+/// `Collection::save_collection_meta` refuses such files.
+pub fn write_collection(meta: &CollectionMeta, existing: Option<&str>) -> String {
+    let (headers, headers_disabled) = to_tables(&meta.headers);
+    let fresh = to_document(&FileCollection {
+        version: 1,
+        name: meta.name.clone(),
+        vars: meta.vars.clone(),
+        headers,
+        headers_disabled,
+        // The collection ends the inherit chain: no `[auth]` means `Auth::None`.
+        auth: match &meta.auth {
+            Auth::None => None,
+            Auth::Inherit => Some(FileAuth {
+                kind: "inherit".to_string(),
+                ..Default::default()
+            }),
+            a => FileAuth::from_model(a),
+        },
+        script: file_scripts(&meta.scripts),
+    });
+    reconciled(
+        fresh,
+        existing,
+        &MetaSchema {
+            root_keys: &[
+                "name",
+                "vars",
+                "headers",
+                "headers_disabled",
+                "auth",
+                "script",
+            ],
+            default_auth: "none",
+        },
+    )
+}
+
+/// Write `_folder.toml`; with `existing`, only what changed is rewritten.
+/// Callers must pass `existing` text that parses as TOML: unparseable text is
+/// replaced by the canonical layout. `Collection::save_folder_meta` refuses such files.
+pub fn write_folder(meta: &FolderMeta, existing: Option<&str>) -> String {
+    let (headers, headers_disabled) = to_tables(&meta.headers);
+    let fresh = to_document(&FileFolder {
+        order: meta.order.clone(),
+        headers,
+        headers_disabled,
+        auth: FileAuth::from_model(&meta.auth),
+        script: file_scripts(&meta.scripts),
+    });
+    reconciled(
+        fresh,
+        existing,
+        &MetaSchema {
+            root_keys: &["order", "headers", "headers_disabled", "auth", "script"],
+            default_auth: "inherit",
+        },
+    )
+}
+
+fn file_scripts(s: &Scripts) -> FileScripts {
+    FileScripts {
+        pre: s.pre.clone(),
+        post: s.post.clone(),
+    }
+}
+
 /// Write an environment file; with `existing`, only what changed is rewritten.
 /// Callers must pass `existing` text that parses as TOML: unparseable text is
 /// replaced by the canonical layout. `Collection::save_*` refuses such files.
@@ -282,5 +365,49 @@ impl Schema for SecretsSchema {
 
     fn is_default(&self, path: &[&str], _key: &str, item: &Item) -> bool {
         path.is_empty() && is_empty_container(item)
+    }
+}
+
+/// Layout of `collection.toml` and `_folder.toml`: a few root keys, then the
+/// `[vars]`, header, `[auth]` and `[script]` tables, whose rules are the request
+/// file's.
+struct MetaSchema {
+    /// The root keys the model owns; others (and `version`) are never removed.
+    root_keys: &'static [&'static str],
+    /// The `[auth] type` equal to the model default: `none` for a collection
+    /// (the end of the inherit chain), `inherit` for a folder.
+    default_auth: &'static str,
+}
+
+impl Schema for MetaSchema {
+    fn canonical(&self, path: &[&str], _key: &str, value: toml::Value) -> toml::Value {
+        canonical_var(path, value)
+    }
+
+    fn owns(&self, path: &[&str], key: &str) -> bool {
+        match path {
+            [] => self.root_keys.contains(&key),
+            _ => RequestSchema.owns(path, key),
+        }
+    }
+
+    fn ordered(&self, path: &[&str]) -> bool {
+        path == ["vars"] || RequestSchema.ordered(path)
+    }
+
+    fn ignored(&self, path: &[&str], key: &str, table: &dyn TableLike) -> bool {
+        RequestSchema.ignored(path, key, table)
+    }
+
+    fn is_default(&self, path: &[&str], key: &str, item: &Item) -> bool {
+        match (path, key) {
+            ([], "name") => item.as_str() == Some(""),
+            ([], _) => is_empty_container(item),
+            (["vars"], _) => false,
+            (["auth"], "type") => item.as_str().is_some_and(|s| {
+                s == self.default_auth || (s.is_empty() && self.default_auth == "inherit")
+            }),
+            _ => RequestSchema.is_default(path, key, item),
+        }
     }
 }
