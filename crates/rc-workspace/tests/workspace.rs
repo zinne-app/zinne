@@ -5,7 +5,7 @@ use std::path::Path;
 
 use rc_core::collection::RelPath;
 use rc_workspace::settings::Settings;
-use rc_workspace::workspace::{CloseOutcome, FileOp, Workspace, WorkspaceError};
+use rc_workspace::workspace::{CloseOutcome, FileOp, LoadedCollection, Workspace, WorkspaceError};
 use tempfile::TempDir;
 
 fn p(s: &str) -> RelPath {
@@ -347,4 +347,38 @@ fn new_request_in_unknown_folder_is_refused() {
     assert!(matches!(res, Err(WorkspaceError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound));
     assert!(!p("nowhere").to_path(dir.path()).exists());
     assert!(ws.tabs().is_empty());
+}
+
+#[test]
+fn open_loaded_matches_open_collection() {
+    let (dir, mut ws) = setup();
+    let root = dir.path().to_path_buf();
+    let http = ws.settings().http_settings();
+    // The load runs off the calling thread, as the app does it.
+    let loaded = std::thread::spawn(move || LoadedCollection::load(&root, http))
+        .join()
+        .unwrap()
+        .unwrap();
+    let id = ws.open_loaded(loaded);
+    let open = ws.collection(id).unwrap();
+    assert!(
+        open.collection
+            .problems
+            .iter()
+            .any(|pr| pr.path == p("broken/bad.toml"))
+    );
+    assert_eq!(
+        open.active_env.as_deref(),
+        open.collection
+            .environments
+            .first()
+            .map(|e| e.name.as_str())
+    );
+    assert_eq!(ws.settings().recent_collections[0], dir.path());
+
+    // A second load of an already-open root keeps the first.
+    let again = LoadedCollection::load(dir.path(), ws.settings().http_settings()).unwrap();
+    assert_eq!(ws.open_loaded(again), id);
+    assert_eq!(ws.open_collection(dir.path()).unwrap(), id);
+    assert_eq!(ws.collections().len(), 1);
 }

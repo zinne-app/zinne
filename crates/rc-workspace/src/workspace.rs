@@ -10,7 +10,7 @@ use rc_core::collection::{Collection, LoadError, LoadProblem, RelPath, SaveError
 use rc_core::fsops::slugify;
 use rc_core::model::Request;
 use rc_core::runtime::RuntimeVars;
-use rc_http::{HttpEngine, HttpError};
+use rc_http::{HttpEngine, HttpError, HttpSettings};
 use rc_runner::RunResult;
 use tokio_util::sync::CancellationToken;
 
@@ -134,6 +134,34 @@ impl Tab {
     }
 }
 
+/// A collection read from disk with its runtime values and HTTP engine, so
+/// the whole load can run off the UI thread before [`Workspace::open_loaded`].
+pub struct LoadedCollection {
+    pub collection: Collection,
+    pub runtime: RuntimeVars,
+    pub engine: HttpEngine,
+}
+
+impl LoadedCollection {
+    pub fn load(root: &Path, http: HttpSettings) -> Result<LoadedCollection, WorkspaceError> {
+        let mut collection = Collection::load(root)?;
+        // A malformed state file is a load problem, not a reason to refuse opening.
+        let runtime = RuntimeVars::load(root).unwrap_or_else(|error| {
+            collection.problems.push(LoadProblem {
+                path: RelPath::from(".local/state.toml"),
+                error,
+            });
+            RuntimeVars::default()
+        });
+        let engine = HttpEngine::new(http)?;
+        Ok(LoadedCollection {
+            collection,
+            runtime,
+            engine,
+        })
+    }
+}
+
 pub struct Workspace {
     settings: Settings,
     collections: Vec<OpenCollection>,
@@ -210,39 +238,51 @@ impl Workspace {
     }
 
     /// Open the collection at `root`, or return the id it is already open under.
+    /// Reads the disk on the calling thread; the app loads a
+    /// [`LoadedCollection`] off-thread and calls [`Workspace::open_loaded`].
     pub fn open_collection(&mut self, root: &Path) -> Result<CollectionId, WorkspaceError> {
-        if let Some(open) = self
-            .collections
-            .iter()
-            .find(|c| same_root(&c.collection.root, root))
-        {
-            let id = open.id;
+        if let Some(id) = self.find_open(root) {
             self.settings.push_recent(root.to_path_buf());
             return Ok(id);
         }
-        let mut collection = Collection::load(root)?;
-        // A malformed state file is a load problem, not a reason to refuse opening.
-        let runtime = RuntimeVars::load(root).unwrap_or_else(|error| {
-            collection.problems.push(LoadProblem {
-                path: RelPath::from(".local/state.toml"),
-                error,
-            });
-            RuntimeVars::default()
-        });
-        let engine = HttpEngine::new(self.settings.http_settings())?;
-        let id = CollectionId(self.next_collection);
-        self.next_collection += 1;
-        let active_env = collection.environments.first().map(|e| e.name.clone());
-        self.collections.push(OpenCollection {
-            id,
-            collection: Arc::new(collection),
-            runtime,
-            active_env,
-            engine: Arc::new(engine),
-            write_generation: 0,
-        });
-        self.settings.push_recent(root.to_path_buf());
-        Ok(id)
+        let loaded = LoadedCollection::load(root, self.settings.http_settings())?;
+        Ok(self.open_loaded(loaded))
+    }
+
+    /// Add a collection loaded off-thread, or return the id its root is
+    /// already open under (the load is then dropped).
+    pub fn open_loaded(&mut self, loaded: LoadedCollection) -> CollectionId {
+        let root = loaded.collection.root.clone();
+        let id = match self.find_open(&root) {
+            Some(id) => id,
+            None => {
+                let id = CollectionId(self.next_collection);
+                self.next_collection += 1;
+                let active_env = loaded
+                    .collection
+                    .environments
+                    .first()
+                    .map(|e| e.name.clone());
+                self.collections.push(OpenCollection {
+                    id,
+                    collection: Arc::new(loaded.collection),
+                    runtime: loaded.runtime,
+                    active_env,
+                    engine: Arc::new(loaded.engine),
+                    write_generation: 0,
+                });
+                id
+            }
+        };
+        self.settings.push_recent(root);
+        id
+    }
+
+    fn find_open(&self, root: &Path) -> Option<CollectionId> {
+        self.collections
+            .iter()
+            .find(|c| same_root(&c.collection.root, root))
+            .map(|c| c.id)
     }
 
     pub fn close_collection(&mut self, id: CollectionId) -> CloseOutcome {

@@ -1,0 +1,14 @@
+[package]
+name = "rc-app"
+version.workspace = true
+edition.workspace = true
+license = "GPL-3.0-or-later"
+
+[dependencies]
+rc-core = { workspace = true }
+rc-workspace = { workspace = true }
+gpui-kit = { version = "=0.7.3", features = ["tree-sitter", "tree-sitter-javascript", "tree-sitter-toml"] }
+
+[dev-dependencies]
+gpui-kit = { version = "=0.7.3", features = ["test-support"] }
+tempfile = { workspace = true }

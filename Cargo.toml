@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/rc-core", "crates/rc-http", "crates/rc-runner", "crates/rc-workspace", "crates/rc-testserver"]
+members = ["crates/rc-core", "crates/rc-http", "crates/rc-runner", "crates/rc-workspace", "crates/rc-testserver", "crates/rc-app"]
 
 [workspace.package]
 edition = "2024"

@@ -1,0 +1,335 @@
+use std::fs;
+use std::path::PathBuf;
+
+use gpui_kit::base::Root;
+use gpui_kit::component::{ActiveTheme as _, Theme, ThemeRegistry};
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{
+    AppContext as _, Entity, Hsla, KeyBindingContextPredicate, TestAppContext, VisualTestContext,
+    WindowAppearance,
+};
+use rc_app::actions::{self, action_for, keymap};
+use rc_app::model::WorkspaceModel;
+use rc_app::shell::Shell;
+use rc_app::theme::{apply_theme_for, load_themes, theme_for};
+use rc_workspace::commands::{COMMANDS, CommandId};
+use rc_workspace::settings::{DockSide, Settings, ThemeChoice};
+use rc_workspace::workspace::Workspace;
+use tempfile::TempDir;
+
+const FLAVOURS: [(&str, bool, &str); 4] = [
+    ("Catppuccin Latte", false, "#eff1f5"),
+    ("Catppuccin Frappé", true, "#303446"),
+    ("Catppuccin Macchiato", true, "#24273a"),
+    ("Catppuccin Mocha", true, "#1e1e2e"),
+];
+
+fn hex(color: Hsla) -> String {
+    let c = color.to_rgb();
+    let byte = |v: f32| (v * 255.0).round() as u8;
+    format!("#{:02x}{:02x}{:02x}", byte(c.r), byte(c.g), byte(c.b))
+}
+
+fn init(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        load_themes(cx);
+        cx.bind_keys(keymap());
+    });
+}
+
+/// A window showing the shell over an empty workspace.
+fn open_shell(
+    cx: &mut TestAppContext,
+    settings_path: Option<PathBuf>,
+) -> (Entity<WorkspaceModel>, &mut VisualTestContext) {
+    init(cx);
+    let model = cx.new(|_| WorkspaceModel::new(Workspace::new(Settings::default()), settings_path));
+    let shell_model = model.clone();
+    let (_root, vcx) = cx.add_window_view(move |window, cx| {
+        let shell = cx.new(|cx| Shell::new(shell_model, window, cx));
+        Root::new(shell, window, cx)
+    });
+    vcx.run_until_parked();
+    (model, vcx)
+}
+
+fn theme_name(vcx: &mut VisualTestContext) -> String {
+    vcx.update(|_, cx| Theme::global(cx).theme_name().to_string())
+}
+
+fn theme_background(vcx: &mut VisualTestContext) -> String {
+    vcx.update(|_, cx| hex(cx.theme().background))
+}
+
+#[gpui_kit::test]
+fn themes_load_four_catppuccin(cx: &mut TestAppContext) {
+    init(cx);
+    cx.update(|cx| {
+        for (name, dark, background) in FLAVOURS {
+            let config = ThemeRegistry::global(cx)
+                .themes()
+                .get(name)
+                .unwrap_or_else(|| panic!("{name} not registered"))
+                .clone();
+            assert_eq!(config.mode.is_dark(), dark, "{name}");
+            assert_eq!(config.colors.background.as_deref(), Some(background));
+            Theme::update(cx, |t| t.apply_config(&config));
+            assert_eq!(Theme::global(cx).theme_name().as_ref(), name);
+            assert_eq!(hex(cx.theme().background), background, "{name}");
+        }
+    });
+}
+
+#[gpui_kit::test]
+fn system_theme_follows_appearance(cx: &mut TestAppContext) {
+    assert_eq!(
+        theme_for(ThemeChoice::System, WindowAppearance::Dark),
+        "Catppuccin Mocha"
+    );
+    assert_eq!(
+        theme_for(ThemeChoice::System, WindowAppearance::VibrantDark),
+        "Catppuccin Mocha"
+    );
+    assert_eq!(
+        theme_for(ThemeChoice::System, WindowAppearance::Light),
+        "Catppuccin Latte"
+    );
+
+    let (_model, vcx) = open_shell(cx, None);
+    // The headless test window is light, so the shell opens on Latte.
+    assert_eq!(theme_name(vcx), "Catppuccin Latte");
+
+    // The harness can't flip a window's appearance from outside gpui, so drive
+    // the same path the shell's appearance observer takes.
+    vcx.update(|_, cx| apply_theme_for(ThemeChoice::System, WindowAppearance::Dark, cx));
+    assert_eq!(theme_name(vcx), "Catppuccin Mocha");
+    assert_eq!(theme_background(vcx), "#1e1e2e");
+    vcx.update(|_, cx| apply_theme_for(ThemeChoice::System, WindowAppearance::Light, cx));
+    assert_eq!(theme_name(vcx), "Catppuccin Latte");
+    assert_eq!(theme_background(vcx), "#eff1f5");
+}
+
+#[gpui_kit::test]
+fn picked_flavour_overrides_system(cx: &mut TestAppContext) {
+    for appearance in [WindowAppearance::Light, WindowAppearance::Dark] {
+        assert_eq!(
+            theme_for(ThemeChoice::Frappe, appearance),
+            "Catppuccin Frappé"
+        );
+        assert_eq!(
+            theme_for(ThemeChoice::Latte, appearance),
+            "Catppuccin Latte"
+        );
+        assert_eq!(
+            theme_for(ThemeChoice::Macchiato, appearance),
+            "Catppuccin Macchiato"
+        );
+        assert_eq!(
+            theme_for(ThemeChoice::Mocha, appearance),
+            "Catppuccin Mocha"
+        );
+    }
+
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("settings.toml");
+    let (model, vcx) = open_shell(cx, Some(path.clone()));
+    vcx.dispatch_action(actions::ThemeFrappe);
+    vcx.run_until_parked();
+    assert_eq!(
+        model.read_with(vcx, |m, _| m.ws.settings().theme),
+        ThemeChoice::Frappe
+    );
+    assert_eq!(theme_name(vcx), "Catppuccin Frappé");
+    assert_eq!(theme_background(vcx), "#303446");
+    assert!(
+        fs::read_to_string(&path)
+            .unwrap()
+            .contains("theme = \"frappe\"")
+    );
+
+    // A system appearance change keeps the picked flavour.
+    vcx.update(|_, cx| apply_theme_for(ThemeChoice::Frappe, WindowAppearance::Light, cx));
+    assert_eq!(theme_name(vcx), "Catppuccin Frappé");
+
+    vcx.dispatch_action(actions::ThemeSystem);
+    vcx.run_until_parked();
+    assert_eq!(theme_name(vcx), "Catppuccin Latte");
+    assert!(
+        fs::read_to_string(&path)
+            .unwrap()
+            .contains("theme = \"system\"")
+    );
+}
+
+#[gpui_kit::test]
+fn keymap_matches_commands_table(_cx: &mut TestAppContext) {
+    let bindings = keymap();
+    let mut keyed = 0;
+    for c in COMMANDS {
+        let key = if cfg!(target_os = "macos") {
+            c.key_mac
+        } else {
+            c.key_linux
+        };
+        let Some(key) = key else { continue };
+        keyed += 1;
+        let action = action_for(c.id);
+        let context = c
+            .context
+            .map(|s| KeyBindingContextPredicate::parse(s).unwrap());
+        let found = bindings.iter().any(|b| {
+            let keys: Vec<String> = b.keystrokes().iter().map(|k| k.unparse()).collect();
+            keys.join(" ") == key
+                && b.action().partial_eq(action.as_ref())
+                && b.predicate().map(|p| (*p).clone()) == context
+        });
+        assert!(found, "no binding {key} for {:?}", c.id);
+    }
+    assert_eq!(bindings.len(), keyed);
+
+    for id in CommandId::ALL {
+        assert_eq!(action_for(id).name(), format!("rc::{id:?}"));
+    }
+}
+
+#[gpui_kit::test]
+fn toggle_dock_side_flips_and_persists(cx: &mut TestAppContext) {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("settings.toml");
+    let (model, vcx) = open_shell(cx, Some(path.clone()));
+    assert_eq!(
+        model.read_with(vcx, |m, _| m.ws.settings().dock),
+        DockSide::Right
+    );
+
+    vcx.dispatch_action(actions::ToggleDockSide);
+    vcx.run_until_parked();
+    assert_eq!(
+        model.read_with(vcx, |m, _| m.ws.settings().dock),
+        DockSide::Bottom
+    );
+    assert!(
+        fs::read_to_string(&path)
+            .unwrap()
+            .contains("dock = \"bottom\"")
+    );
+    assert_eq!(Settings::load(&path).unwrap().dock, DockSide::Bottom);
+
+    vcx.dispatch_action(actions::ToggleDockSide);
+    vcx.run_until_parked();
+    assert_eq!(Settings::load(&path).unwrap().dock, DockSide::Right);
+}
+
+#[gpui_kit::test]
+fn toggle_sidebar(cx: &mut TestAppContext) {
+    let (model, vcx) = open_shell(cx, None);
+    let sidebar_shown = |vcx: &mut VisualTestContext| {
+        vcx.update(|window, cx| {
+            window.render_frame(cx);
+            window.try_find("sidebar").is_some_and(|s| s.visible())
+        })
+    };
+    assert!(sidebar_shown(vcx));
+
+    // Through the default key binding, as the user would.
+    let key = if cfg!(target_os = "macos") {
+        "cmd-b"
+    } else {
+        "ctrl-b"
+    };
+    vcx.simulate_keystrokes(key);
+    vcx.run_until_parked();
+    assert!(!model.read_with(vcx, |m, _| m.ws.settings().sidebar_visible));
+    assert!(!sidebar_shown(vcx));
+
+    vcx.dispatch_action(actions::ToggleSidebar);
+    vcx.run_until_parked();
+    assert!(model.read_with(vcx, |m, _| m.ws.settings().sidebar_visible));
+    assert!(sidebar_shown(vcx));
+}
+
+#[gpui_kit::test]
+fn empty_states_render(cx: &mut TestAppContext) {
+    let (_model, vcx) = open_shell(cx, None);
+    let (open, new) = if cfg!(target_os = "macos") {
+        ("⌘O", "⌘N")
+    } else {
+        ("Ctrl+O", "Ctrl+N")
+    };
+    vcx.update(|window, cx| {
+        window.render_frame(cx);
+        let collection = window.find("empty-collection");
+        assert!(collection.visible());
+        assert_eq!(
+            collection.label(),
+            Some(format!("Open a collection ({open})").as_str())
+        );
+        let request = window.find("empty-request");
+        assert!(request.visible());
+        assert_eq!(
+            request.label(),
+            Some(format!("No request open ({new})").as_str())
+        );
+        // Layout C: the top bar holds the tab strip and the environment slot.
+        assert!(window.find("tab-bar").visible());
+        assert!(window.find("env-switcher").visible());
+    });
+}
+
+#[gpui_kit::test]
+fn invalid_settings_file_runs_on_defaults_without_saving(_cx: &mut TestAppContext) {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("settings.toml");
+    fs::write(&path, "theme = [unclosed\n").unwrap();
+    let start = rc_app::model::load_settings(Some(path.clone()));
+    assert_eq!(start.settings, Settings::default());
+    assert_eq!(start.path, None);
+    let message = start.error.expect("an error message");
+    assert!(
+        message.starts_with("Settings file is invalid: "),
+        "{message}"
+    );
+    assert!(message.ends_with("; changes won't be saved"), "{message}");
+    assert_eq!(fs::read_to_string(&path).unwrap(), "theme = [unclosed\n");
+
+    let ok = rc_app::model::load_settings(Some(dir.path().join("missing.toml")));
+    assert_eq!(ok.settings, Settings::default());
+    assert_eq!(ok.path, Some(dir.path().join("missing.toml")));
+    assert!(ok.error.is_none());
+}
+
+#[gpui_kit::test]
+async fn reopen_recent_collection_off_thread(cx: &mut TestAppContext) {
+    let dir = TempDir::new().unwrap();
+    let fixture =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../rc-core/tests/fixtures/sample-api");
+    copy_dir(&fixture, dir.path());
+    let model = cx.new(|_| WorkspaceModel::new(Workspace::new(Settings::default()), None));
+
+    let missing = dir.path().join("gone");
+    let task = model.update(cx, |m, cx| m.open_in_background(missing, cx));
+    assert!(task.await.unwrap().is_none());
+    assert!(model.read_with(cx, |m, _| m.ws.collections().is_empty()));
+
+    let root = dir.path().to_path_buf();
+    let task = model.update(cx, |m, cx| m.open_in_background(root, cx));
+    let id = task.await.unwrap().expect("opened");
+    model.read_with(cx, |m, _| {
+        assert!(m.ws.collection(id).is_some());
+        assert_eq!(m.ws.settings().recent_collections[0], dir.path());
+    });
+}
+
+fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let dest = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &dest);
+        } else {
+            fs::copy(entry.path(), dest).unwrap();
+        }
+    }
+}
