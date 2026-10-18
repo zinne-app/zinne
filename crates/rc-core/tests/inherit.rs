@@ -4,7 +4,9 @@ use std::path::PathBuf;
 use indexmap::IndexMap;
 use rc_core::collection::{Collection, Folder, Node, RelPath};
 use rc_core::format::meta::{CollectionMeta, FolderMeta};
-use rc_core::inherit::resolve_effective;
+use rc_core::inherit::{
+    InheritLevel, InheritedHeader, inherited_auth, inherited_headers, resolve_effective,
+};
 use rc_core::model::{Auth, KeyValue, Request, Scripts};
 
 fn kv(name: &str, value: &str, enabled: bool) -> KeyValue {
@@ -247,5 +249,91 @@ fn repeated_headers_in_one_parsed_level() {
     assert_eq!(
         e.request.headers,
         vec![kv("Accept", "a", true), kv("Accept", "b", true)]
+    );
+}
+
+#[test]
+fn inherited_headers_name_their_level() {
+    let c = build(
+        FolderMeta {
+            headers: vec![
+                kv("Accept", "c", true),
+                kv("X-Team", "c", true),
+                kv("Off", "1", false),
+            ],
+            ..fm()
+        },
+        FolderMeta {
+            headers: vec![kv("x-team", "f", true)],
+            ..fm()
+        },
+    );
+    let folder = InheritLevel::Folder {
+        path: "f".into(),
+        name: "f".into(),
+    };
+    let from = |name: &str, value: &str, level: &InheritLevel| InheritedHeader {
+        header: kv(name, value, true),
+        level: level.clone(),
+    };
+    assert_eq!(
+        inherited_headers(&c, &loc()),
+        vec![
+            from("Accept", "c", &InheritLevel::Collection),
+            from("x-team", "f", &folder),
+        ]
+    );
+    // At the root only the collection level applies.
+    assert_eq!(
+        inherited_headers(&c, &"r.toml".into()),
+        vec![
+            from("Accept", "c", &InheritLevel::Collection),
+            from("X-Team", "c", &InheritLevel::Collection),
+        ]
+    );
+    assert_eq!(InheritLevel::Collection.label(), "collection");
+    assert_eq!(folder.label(), "f");
+}
+
+#[test]
+fn inherited_auth_names_the_nearest_level_that_sets_it() {
+    let bearer = Auth::Bearer { token: "t".into() };
+    let c = build(
+        FolderMeta {
+            auth: bearer.clone(),
+            ..fm()
+        },
+        fm(),
+    );
+    // The folder inherits, so the collection's auth applies.
+    assert_eq!(
+        inherited_auth(&c, &loc()),
+        (bearer.clone(), InheritLevel::Collection)
+    );
+    let c = build(
+        FolderMeta {
+            auth: bearer,
+            ..fm()
+        },
+        FolderMeta {
+            auth: Auth::None,
+            ..fm()
+        },
+    );
+    assert_eq!(
+        inherited_auth(&c, &loc()),
+        (
+            Auth::None,
+            InheritLevel::Folder {
+                path: "f".into(),
+                name: "f".into()
+            }
+        )
+    );
+    // Nothing sets it: none, from the collection.
+    let c = build(fm(), fm());
+    assert_eq!(
+        inherited_auth(&c, &loc()),
+        (Auth::None, InheritLevel::Collection)
     );
 }

@@ -1,0 +1,491 @@
+use std::cell::RefCell;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use gpui_kit::base::Root;
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
+use rc_app::actions::keymap;
+use rc_app::model::{ModelEvent, WorkspaceModel};
+use rc_app::request::asserts::parse_assert_value;
+use rc_app::request::{RequestEditor, SubTab};
+use rc_app::shell::Shell;
+use rc_app::theme::load_themes;
+use rc_core::collection::RelPath;
+use rc_core::model::{Assert, AssertOp, Auth, Body, KeyValue, Part, PartValue, Request, Scripts};
+use rc_workspace::settings::Settings;
+use rc_workspace::workspace::{CollectionId, TabId, Workspace};
+use serde_json::json;
+use tempfile::TempDir;
+
+fn p(s: &str) -> RelPath {
+    RelPath::from(s)
+}
+
+fn kv(name: &str, value: &str, enabled: bool) -> KeyValue {
+    KeyValue {
+        name: name.into(),
+        value: value.into(),
+        enabled,
+    }
+}
+
+struct Setup<'a> {
+    dir: TempDir,
+    c: CollectionId,
+    model: Entity<WorkspaceModel>,
+    editor: Entity<RequestEditor>,
+    vcx: &'a mut VisualTestContext,
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let dest = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &dest);
+        } else {
+            fs::copy(entry.path(), dest).unwrap();
+        }
+    }
+}
+
+fn rewrite(root: &Path, rel: &str, from: &str, to: &str) {
+    let file = p(rel).to_path(root);
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(text.contains(from), "{rel} has no `{from}`");
+    fs::write(&file, text.replace(from, to)).unwrap();
+}
+
+/// A window showing the shell over a copy of the `sample-api` fixture, after
+/// `prepare` has edited the copy.
+fn open(cx: &mut TestAppContext, prepare: impl FnOnce(&Path)) -> Setup<'_> {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        load_themes(cx);
+        cx.bind_keys(keymap());
+    });
+    let dir = TempDir::new().unwrap();
+    let fixture =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../rc-core/tests/fixtures/sample-api");
+    copy_dir(&fixture, dir.path());
+    prepare(dir.path());
+    let mut ws = Workspace::new(Settings::default());
+    let c = ws.open_collection(dir.path()).unwrap();
+    let model = cx.new(|_| WorkspaceModel::new(ws, None));
+    let shell_model = model.clone();
+    let (root, vcx) = cx.add_window_view(move |window, cx| {
+        let shell = cx.new(|cx| Shell::new(shell_model, window, cx));
+        Root::new(shell, window, cx)
+    });
+    let shell = vcx.update(|_, cx| root.read(cx).view().clone().downcast::<Shell>().unwrap());
+    let editor = vcx.update(|_, cx| shell.read(cx).request_editor().clone());
+    vcx.run_until_parked();
+    Setup {
+        dir,
+        c,
+        model,
+        editor,
+        vcx,
+    }
+}
+
+fn open_tab(s: &mut Setup, path: &str) -> TabId {
+    let c = s.c;
+    let t = s.model.update(s.vcx, |m, cx| {
+        let t = m.ws.open_request(c, &p(path)).unwrap();
+        cx.notify();
+        t
+    });
+    s.vcx.run_until_parked();
+    t
+}
+
+fn draft(s: &mut Setup, t: TabId) -> Request {
+    s.model
+        .read_with(s.vcx, |m, _| m.ws.tab(t).unwrap().draft.clone())
+}
+
+fn select(s: &mut Setup, tab: SubTab) {
+    s.editor.update(s.vcx, |e, cx| e.select(tab, cx));
+    s.vcx.run_until_parked();
+}
+
+fn subtabs(s: &mut Setup) -> Vec<String> {
+    s.vcx.update(|_, cx| s.editor.read(cx).subtab_labels(cx))
+}
+
+fn input(s: &mut Setup, text: &str) {
+    s.vcx.simulate_input(text);
+    s.vcx.run_until_parked();
+}
+
+fn click(s: &mut Setup, scope: &'static str, id: (&'static str, usize)) {
+    s.vcx
+        .update(|window, cx| window.within(scope).click(id, cx));
+    s.vcx.run_until_parked();
+}
+
+fn label(s: &mut Setup, id: impl Into<gpui_kit::ElementId>) -> Option<String> {
+    let id = id.into();
+    s.vcx.update(|window, cx| {
+        window.render_frame(cx);
+        window
+            .try_find(id)
+            .and_then(|e| e.label().map(str::to_string))
+    })
+}
+
+/// Save the tab through the model's queue and return the file's text.
+fn save(s: &mut Setup, t: TabId, rel: &str) -> String {
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let sink = events.clone();
+    let _sub = s.vcx.update(|_, cx| {
+        cx.subscribe(&s.model, move |_, event: &ModelEvent, _| {
+            if let ModelEvent::SaveFinished { result, .. } = event {
+                sink.borrow_mut()
+                    .push(result.as_ref().map_err(|e| e.to_string()).cloned());
+            }
+        })
+    });
+    s.model.update(s.vcx, |m, cx| m.queue_save(t, cx));
+    s.vcx.run_until_parked();
+    assert_eq!(*events.borrow(), [Ok(())]);
+    fs::read_to_string(p(rel).to_path(s.dir.path())).unwrap()
+}
+
+#[gpui_kit::test]
+fn kv_table_blank_row_appends(cx: &mut TestAppContext) {
+    let mut s = open(cx, |_| {});
+    let t = open_tab(&mut s, "users/list.toml");
+    let params = s.vcx.update(|_, cx| s.editor.read(cx).params().clone());
+    // `page`, then the blank row.
+    assert_eq!(params.read_with(s.vcx, |p, _| p.row_count()), 2);
+    assert_eq!(subtabs(&mut s)[0], "Params (1)");
+
+    s.vcx
+        .update(|window, cx| params.update(cx, |e, cx| e.focus_name(1, window, cx)));
+    input(&mut s, "limit");
+    assert_eq!(params.read_with(s.vcx, |p, _| p.row_count()), 3);
+    assert_eq!(
+        draft(&mut s, t).params,
+        [kv("page", "1", true), kv("limit", "", true)]
+    );
+
+    // Typing on in the same row keeps the one blank row at the end.
+    s.vcx
+        .update(|window, cx| params.update(cx, |e, cx| e.focus_value(1, window, cx)));
+    input(&mut s, "10");
+    assert_eq!(params.read_with(s.vcx, |p, _| p.row_count()), 3);
+    assert_eq!(
+        draft(&mut s, t).params,
+        [kv("page", "1", true), kv("limit", "10", true)]
+    );
+    assert_eq!(subtabs(&mut s)[0], "Params (2)");
+
+    // The delete button removes its row.
+    click(&mut s, "params-table", ("kv-delete", 0));
+    assert_eq!(draft(&mut s, t).params, [kv("limit", "10", true)]);
+    assert_eq!(params.read_with(s.vcx, |p, _| p.row_count()), 2);
+
+    // Another tab shows its own params; coming back shows this draft's.
+    open_tab(&mut s, "users/get-by-id.toml");
+    assert_eq!(params.read_with(s.vcx, |p, _| p.row_count()), 1);
+    assert_eq!(subtabs(&mut s)[0], "Params");
+    s.model.update(s.vcx, |m, cx| {
+        m.ws.activate_tab(t);
+        cx.notify();
+    });
+    s.vcx.run_until_parked();
+    assert_eq!(
+        params.read_with(s.vcx, |p, _| p.entries().to_vec()),
+        [kv("limit", "10", true)]
+    );
+    assert_eq!(params.read_with(s.vcx, |p, _| p.row_count()), 2);
+}
+
+#[gpui_kit::test]
+fn toggling_enabled_moves_to_disabled_table_on_save(cx: &mut TestAppContext) {
+    let mut s = open(cx, |_| {});
+    let t = open_tab(&mut s, "users/list.toml");
+    select(&mut s, SubTab::Headers);
+    let headers = s.vcx.update(|_, cx| s.editor.read(cx).headers().clone());
+    s.vcx
+        .update(|window, cx| headers.update(cx, |e, cx| e.focus_name(0, window, cx)));
+    input(&mut s, "X-Debug");
+    s.vcx
+        .update(|window, cx| headers.update(cx, |e, cx| e.focus_value(0, window, cx)));
+    input(&mut s, "1");
+    assert_eq!(draft(&mut s, t).headers, [kv("X-Debug", "1", true)]);
+    assert_eq!(subtabs(&mut s)[1], "Headers (1)");
+
+    click(&mut s, "headers-table", ("kv-enabled", 0));
+    assert_eq!(draft(&mut s, t).headers, [kv("X-Debug", "1", false)]);
+    assert_eq!(subtabs(&mut s)[1], "Headers");
+
+    let file = save(&mut s, t, "users/list.toml");
+    assert!(
+        file.contains("[headers_disabled]\nX-Debug = \"1\""),
+        "{file}"
+    );
+    assert!(!file.contains("[headers]"), "{file}");
+}
+
+#[gpui_kit::test]
+fn body_type_switch_to_form_then_save(cx: &mut TestAppContext) {
+    let mut s = open(cx, |_| {});
+    let t = open_tab(&mut s, "auth/login.toml");
+    select(&mut s, SubTab::Body);
+    let body = s.vcx.update(|_, cx| s.editor.read(cx).body().clone());
+    assert_eq!(
+        body.read_with(s.vcx, |b, cx| b.kind_name(cx)).as_deref(),
+        Some("json")
+    );
+    assert!(
+        body.read_with(s.vcx, |b, cx| b.text(cx))
+            .contains("{{email}}")
+    );
+
+    // Switching keeps nothing of the JSON.
+    body.update_in(s.vcx, |b, window, cx| b.choose_kind("text", window, cx));
+    s.vcx.run_until_parked();
+    assert_eq!(draft(&mut s, t).body, Body::Text(String::new()));
+    assert_eq!(body.read_with(s.vcx, |b, cx| b.text(cx)), "");
+
+    body.update_in(s.vcx, |b, window, cx| {
+        b.choose_kind("form-urlencoded", window, cx)
+    });
+    s.vcx.run_until_parked();
+    assert_eq!(draft(&mut s, t).body, Body::FormUrlEncoded(Vec::new()));
+    let form = body.read_with(s.vcx, |b, _| b.form().clone());
+    s.vcx
+        .update(|window, cx| form.update(cx, |e, cx| e.focus_name(0, window, cx)));
+    input(&mut s, "a");
+    s.vcx
+        .update(|window, cx| form.update(cx, |e, cx| e.focus_value(0, window, cx)));
+    input(&mut s, "1");
+    assert_eq!(
+        draft(&mut s, t).body,
+        Body::FormUrlEncoded(vec![kv("a", "1", true)])
+    );
+
+    let file = save(&mut s, t, "auth/login.toml");
+    assert!(file.contains("type = \"form-urlencoded\""), "{file}");
+    assert!(file.contains("a = \"1\""), "{file}");
+    assert!(!file.contains("content"), "{file}");
+}
+
+#[gpui_kit::test]
+fn assert_value_json_or_string(cx: &mut TestAppContext) {
+    assert_eq!(parse_assert_value("200"), Some(json!(200)));
+    assert_eq!(parse_assert_value("abc"), Some(json!("abc")));
+    assert_eq!(parse_assert_value("\"200\""), Some(json!("200")));
+    assert_eq!(parse_assert_value(""), None);
+
+    let mut s = open(cx, |_| {});
+    let t = open_tab(&mut s, "users/list.toml");
+    select(&mut s, SubTab::Asserts);
+    let asserts = s.vcx.update(|_, cx| s.editor.read(cx).asserts().clone());
+    for (row, expr, value) in [(0, "res.status", "200"), (1, "res.body.name", "abc")] {
+        s.vcx
+            .update(|window, cx| asserts.update(cx, |e, cx| e.focus_expr(row, window, cx)));
+        input(&mut s, expr);
+        s.vcx
+            .update(|window, cx| asserts.update(cx, |e, cx| e.focus_value(row, window, cx)));
+        input(&mut s, value);
+    }
+    let assert = |expr: &str, op: AssertOp, value| Assert {
+        expr: expr.into(),
+        op,
+        value,
+        enabled: true,
+    };
+    assert_eq!(
+        draft(&mut s, t).asserts,
+        [
+            assert("res.status", AssertOp::Eq, Some(json!(200))),
+            assert("res.body.name", AssertOp::Eq, Some(json!("abc"))),
+        ]
+    );
+    assert_eq!(asserts.read_with(s.vcx, |a, _| a.row_count()), 3);
+    assert_eq!(subtabs(&mut s)[5], "Asserts & Captures (2)");
+
+    // `exists` takes no value, and hides the field.
+    assert!(label(&mut s, ("assert-value", 1usize)).is_some());
+    asserts.update_in(s.vcx, |a, window, cx| {
+        a.choose_op(1, AssertOp::Exists, window, cx)
+    });
+    s.vcx.run_until_parked();
+    assert_eq!(
+        draft(&mut s, t).asserts[1],
+        assert("res.body.name", AssertOp::Exists, None)
+    );
+    assert!(label(&mut s, ("assert-value", 1usize)).is_none());
+    assert!(label(&mut s, ("assert-value", 0usize)).is_some());
+}
+
+#[gpui_kit::test]
+fn inherited_headers_listed_read_only(cx: &mut TestAppContext) {
+    let mut s = open(cx, |root| {
+        let folder = p("auth/_folder.toml").to_path(root);
+        let text = fs::read_to_string(&folder).unwrap();
+        fs::write(&folder, format!("{text}\n[headers]\nX-Team = \"core\"\n")).unwrap();
+    });
+    let t = open_tab(&mut s, "auth/refresh.toml");
+    select(&mut s, SubTab::Headers);
+    let rows = s.vcx.update(|_, cx| s.editor.read(cx).inherited_rows());
+    assert_eq!(
+        rows,
+        [
+            (
+                "Accept".to_string(),
+                "application/json".to_string(),
+                "inherited from collection".to_string()
+            ),
+            (
+                "X-Team".to_string(),
+                "core".to_string(),
+                "inherited from auth".to_string()
+            ),
+        ]
+    );
+    assert_eq!(
+        label(&mut s, ("inherited-header", 1usize)).as_deref(),
+        Some("X-Team: core (inherited from auth)")
+    );
+    // They are not part of the request's own headers.
+    let headers = s.vcx.update(|_, cx| s.editor.read(cx).headers().clone());
+    assert_eq!(headers.read_with(s.vcx, |h, _| h.row_count()), 1);
+    assert!(draft(&mut s, t).headers.is_empty());
+    assert_eq!(subtabs(&mut s)[1], "Headers");
+
+    // A request at the root only inherits the collection's.
+    open_tab(&mut s, "users/list.toml");
+    let rows = s.vcx.update(|_, cx| s.editor.read(cx).inherited_rows());
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].2, "inherited from collection");
+}
+
+#[gpui_kit::test]
+fn auth_inherit_shows_resolved_source(cx: &mut TestAppContext) {
+    let mut s = open(cx, |root| {
+        rewrite(
+            root,
+            "collection.toml",
+            "type = \"none\"",
+            "type = \"bearer\"\ntoken = \"{{token}}\"",
+        );
+    });
+    open_tab(&mut s, "users/list.toml");
+    select(&mut s, SubTab::Auth);
+    let auth = s.vcx.update(|_, cx| s.editor.read(cx).auth().clone());
+    assert_eq!(
+        auth.read_with(s.vcx, |a, cx| a.kind_name(cx)).as_deref(),
+        Some("inherit")
+    );
+    assert_eq!(
+        label(&mut s, "auth-inherit").as_deref(),
+        Some("Using bearer from collection")
+    );
+
+    // The `auth` folder sets none.
+    open_tab(&mut s, "auth/refresh.toml");
+    assert_eq!(
+        label(&mut s, "auth-inherit").as_deref(),
+        Some("Using none from auth")
+    );
+
+    // A request with its own auth shows its fields.
+    let me = open_tab(&mut s, "auth/me.toml");
+    assert!(label(&mut s, "auth-inherit").is_none());
+    assert_eq!(
+        auth.read_with(s.vcx, |a, cx| a.visible_fields(cx)),
+        [("Token", "{{token}}".to_string())]
+    );
+    auth.update_in(s.vcx, |a, window, cx| a.choose_kind("basic", window, cx));
+    s.vcx.run_until_parked();
+    assert_eq!(
+        draft(&mut s, me).auth,
+        Auth::Basic {
+            username: String::new(),
+            password: String::new()
+        }
+    );
+    assert_eq!(
+        auth.read_with(s.vcx, |a, cx| a.visible_fields(cx)),
+        [("Username", String::new()), ("Password", String::new())]
+    );
+}
+
+#[gpui_kit::test]
+fn scripts_round_trip(cx: &mut TestAppContext) {
+    let mut s = open(cx, |_| {});
+    let t = open_tab(&mut s, "users/list.toml");
+    select(&mut s, SubTab::Script);
+    assert!(label(&mut s, "script-note").is_some_and(|l| l == "Scripts run in a later version"));
+    let scripts = s.vcx.update(|_, cx| s.editor.read(cx).scripts().clone());
+    s.vcx
+        .update(|window, cx| scripts.update(cx, |e, cx| e.focus_pre(window, cx)));
+    input(&mut s, "let a = 1;");
+    s.vcx
+        .update(|window, cx| scripts.update(cx, |e, cx| e.focus_post(window, cx)));
+    input(&mut s, "let b = 2;");
+    assert_eq!(
+        draft(&mut s, t).scripts,
+        Scripts {
+            pre: "let a = 1;".into(),
+            post: "let b = 2;".into()
+        }
+    );
+    let file = save(&mut s, t, "users/list.toml");
+    let saved = rc_core::format::parse_request(&file).unwrap();
+    assert_eq!(saved.scripts, draft(&mut s, t).scripts);
+}
+
+#[gpui_kit::test]
+fn multipart_rows_switch_between_text_and_file(cx: &mut TestAppContext) {
+    let mut s = open(cx, |_| {});
+    let t = open_tab(&mut s, "auth/refresh.toml");
+    select(&mut s, SubTab::Body);
+    let body = s.vcx.update(|_, cx| s.editor.read(cx).body().clone());
+    body.update_in(s.vcx, |b, window, cx| {
+        b.choose_kind("multipart", window, cx)
+    });
+    s.vcx.run_until_parked();
+    assert_eq!(draft(&mut s, t).body, Body::Multipart(Vec::new()));
+
+    // Row 0: a text part.
+    click(&mut s, "parts-table", ("part-name", 0));
+    input(&mut s, "note");
+    click(&mut s, "parts-table", ("part-value", 0));
+    input(&mut s, "hi");
+    // Row 1: switched to a file part, then given a path.
+    click(&mut s, "parts-table", ("part-name", 1));
+    input(&mut s, "upload");
+    click(&mut s, "parts-table", ("part-kind", 1));
+    click(&mut s, "parts-table", ("part-value", 1));
+    input(&mut s, "data/a.bin");
+    assert_eq!(
+        draft(&mut s, t).body,
+        Body::Multipart(vec![
+            Part {
+                name: "note".into(),
+                value: PartValue::Text("hi".into()),
+                enabled: true,
+            },
+            Part {
+                name: "upload".into(),
+                value: PartValue::File("data/a.bin".into()),
+                enabled: true,
+            },
+        ])
+    );
+    assert_eq!(
+        label(&mut s, ("part-kind", 1usize)).as_deref(),
+        Some("File")
+    );
+    assert!(label(&mut s, ("part-pick", 1usize)).is_some());
+    assert!(label(&mut s, ("part-pick", 0usize)).is_none());
+}

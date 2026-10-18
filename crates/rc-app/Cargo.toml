@@ -7,6 +7,7 @@ license = "GPL-3.0-or-later"
 [dependencies]
 rc-core = { workspace = true }
 rc-workspace = { workspace = true }
+serde_json = { workspace = true }
 gpui-kit = { version = "=0.7.3", features = ["tree-sitter", "tree-sitter-javascript", "tree-sitter-toml"] }
 
 [dev-dependencies]

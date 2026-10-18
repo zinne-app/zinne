@@ -22,7 +22,7 @@ use crate::actions::{
 };
 use crate::model::WorkspaceModel;
 use crate::request::url_bar::UrlBar;
-use crate::request::{TabBar, cycle_tab};
+use crate::request::{RequestEditor, TabBar, cycle_tab};
 use crate::sidebar::Sidebar;
 use crate::theme::apply_theme;
 
@@ -34,6 +34,7 @@ pub struct Shell {
     sidebar: Entity<Sidebar>,
     tab_bar: Entity<TabBar>,
     url_bar: Entity<UrlBar>,
+    request_editor: Entity<RequestEditor>,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -48,6 +49,7 @@ impl Shell {
         let sidebar = cx.new(|cx| Sidebar::new(model.clone(), window, cx));
         let tab_bar = cx.new(|cx| TabBar::new(model.clone(), window, cx));
         let url_bar = cx.new(|cx| UrlBar::new(model.clone(), window, cx));
+        let request_editor = cx.new(|cx| RequestEditor::new(model.clone(), window, cx));
         let subscriptions = vec![
             cx.observe(&model, |_, _, cx| cx.notify()),
             cx.observe_window_appearance(window, |this, window, cx| {
@@ -60,6 +62,7 @@ impl Shell {
             sidebar,
             tab_bar,
             url_bar,
+            request_editor,
             focus,
             _subscriptions: subscriptions,
         }
@@ -71,6 +74,10 @@ impl Shell {
 
     pub fn url_bar(&self) -> &Entity<UrlBar> {
         &self.url_bar
+    }
+
+    pub fn request_editor(&self) -> &Entity<RequestEditor> {
+        &self.request_editor
     }
 
     fn active_tab(&self, cx: &App) -> Option<TabId> {
@@ -207,7 +214,8 @@ impl Shell {
             .key_context("RequestTab")
             .test_support()
             .size_full()
-            .child(self.url_bar.clone());
+            .child(self.url_bar.clone())
+            .child(div().flex_1().min_h_0().child(self.request_editor.clone()));
         let dock = div().id("response-dock").test_support().size_full();
         match ws.settings().dock {
             DockSide::Right => h_resizable("editor-dock")

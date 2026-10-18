@@ -5912,6 +5912,7 @@ dependencies = [
  "rc-runner",
  "rc-testserver",
  "rc-workspace",
+ "serde_json",
  "tempfile",
 ]
 
