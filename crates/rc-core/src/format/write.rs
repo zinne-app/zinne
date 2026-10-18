@@ -30,6 +30,14 @@ pub trait Schema {
     fn ignored(&self, _path: &[&str], _key: &str, _table: &dyn TableLike) -> bool {
         false
     }
+
+    /// The meaning of `value` at `path`/`key`, used when comparing the target
+    /// with `fresh`. Values that the parser reads alike (e.g. `8080` and `"8080"`
+    /// in a table of string variables) should map to the same result, so an
+    /// existing hand-typed value is kept while it still means the model value.
+    fn canonical(&self, _path: &[&str], _key: &str, value: toml::Value) -> toml::Value {
+        value
+    }
 }
 
 /// Serialize `value` into a canonical document. Strings containing a newline
@@ -67,7 +75,7 @@ fn reconcile_table(
     schema: &dyn Schema,
 ) {
     let changed = fresh.iter().any(|(key, f)| match target.get(key) {
-        Some(t) => plain(t) != plain(f),
+        Some(t) => plain(schema, path, key, t) != plain(schema, path, key, f),
         None => !item_is_default(schema, path, key, f),
     });
     for (key, f) in fresh.iter() {
@@ -106,7 +114,7 @@ fn remove_extra(
 }
 
 fn reconcile_item(t: &mut Item, f: &Item, path: &mut Vec<String>, key: &str, schema: &dyn Schema) {
-    let equal = plain(t) == plain(f);
+    let equal = plain(schema, path, key, t) == plain(schema, path, key, f);
     if let (Some(tt), Some(ft)) = (t.as_table_like_mut(), f.as_table_like()) {
         path.push(key.to_string());
         let ordered = schema.ordered(&as_strs(path));
@@ -261,35 +269,56 @@ fn as_strs(path: &[String]) -> Vec<&str> {
     path.iter().map(String::as_str).collect()
 }
 
-/// The item's meaning, without formatting.
-fn plain(item: &Item) -> Option<toml::Value> {
-    match item {
-        Item::None => None,
-        Item::Value(v) => Some(plain_value(v)),
-        Item::Table(t) => Some(plain_table(t)),
-        Item::ArrayOfTables(a) => Some(toml::Value::Array(
-            a.iter().map(|t| plain_table(t)).collect(),
-        )),
-    }
+/// The item's meaning, without formatting, as [`Schema::canonical`] sees it.
+/// `path` leads to the table holding `key`.
+fn plain(
+    schema: &dyn Schema,
+    path: &mut Vec<String>,
+    key: &str,
+    item: &Item,
+) -> Option<toml::Value> {
+    let value = match item {
+        Item::None => return None,
+        Item::Value(v) => plain_value(schema, path, key, v),
+        Item::Table(t) => plain_table(schema, path, key, t),
+        Item::ArrayOfTables(a) => toml::Value::Array(
+            a.iter()
+                .map(|t| plain_table(schema, path, key, t))
+                .collect(),
+        ),
+    };
+    Some(schema.canonical(&as_strs(path), key, value))
 }
 
-fn plain_table(t: &dyn TableLike) -> toml::Value {
-    toml::Value::Table(
-        t.iter()
-            .filter_map(|(k, v)| Some((k.to_string(), plain(v)?)))
-            .collect(),
-    )
+/// The table `t`, found at `path`/`key`; its children live at `path` + `key`.
+fn plain_table(
+    schema: &dyn Schema,
+    path: &mut Vec<String>,
+    key: &str,
+    t: &dyn TableLike,
+) -> toml::Value {
+    path.push(key.to_string());
+    let table = t
+        .iter()
+        .filter_map(|(k, v)| Some((k.to_string(), plain(schema, path, k, v)?)))
+        .collect();
+    path.pop();
+    toml::Value::Table(table)
 }
 
-fn plain_value(v: &Value) -> toml::Value {
+fn plain_value(schema: &dyn Schema, path: &mut Vec<String>, key: &str, v: &Value) -> toml::Value {
     match v {
         Value::String(s) => toml::Value::String(s.value().clone()),
         Value::Integer(i) => toml::Value::Integer(*i.value()),
         Value::Float(f) => toml::Value::Float(*f.value()),
         Value::Boolean(b) => toml::Value::Boolean(*b.value()),
         Value::Datetime(d) => toml::Value::Datetime(*d.value()),
-        Value::Array(a) => toml::Value::Array(a.iter().map(plain_value).collect()),
-        Value::InlineTable(t) => plain_table(t),
+        Value::Array(a) => toml::Value::Array(
+            a.iter()
+                .map(|e| plain_value(schema, path, key, e))
+                .collect(),
+        ),
+        Value::InlineTable(t) => plain_table(schema, path, key, t),
     }
 }
 

@@ -156,3 +156,27 @@ fn ensure_local_ignored_creates_file() {
         ".local/\n"
     );
 }
+
+#[test]
+fn scalar_vars_in_collection_and_environment_load() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("collection.toml"),
+        "version = 1\nname = \"T\"\n\n[vars]\nport = 8080\nflag = false\n",
+    )
+    .unwrap();
+    fs::create_dir_all(root.join("environments")).unwrap();
+    fs::write(
+        root.join("environments").join("local.toml"),
+        "[vars]\nport = 9090\nratio = 0.25\n",
+    )
+    .unwrap();
+    let c = Collection::load(root).unwrap();
+    assert!(c.problems.is_empty(), "{:?}", c.problems);
+    assert_eq!(c.meta.vars["port"], "8080");
+    assert_eq!(c.meta.vars["flag"], "false");
+    let env = &c.environments[0];
+    assert_eq!(env.vars["port"], "9090");
+    assert_eq!(env.vars["ratio"], "0.25");
+}

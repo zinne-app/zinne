@@ -1,7 +1,7 @@
 //! Collection, folder, environment and secrets files <-> their models.
 
 use indexmap::IndexMap;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use toml_edit::{DocumentMut, Item, Value};
 
 use super::kv::{KvTable, from_tables};
@@ -59,6 +59,7 @@ fn one() -> u32 {
 struct FileCollection {
     version: u32,
     name: String,
+    #[serde(deserialize_with = "scalar_vars")]
     vars: IndexMap<String, String>,
     headers: KvTable,
     headers_disabled: KvTable,
@@ -96,15 +97,48 @@ struct FileFolder {
 struct FileEnvironment {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     secrets: Vec<String>,
-    #[serde(skip_serializing_if = "IndexMap::is_empty")]
+    #[serde(
+        skip_serializing_if = "IndexMap::is_empty",
+        deserialize_with = "scalar_vars"
+    )]
     vars: IndexMap<String, String>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 struct FileSecrets {
-    #[serde(skip_serializing_if = "IndexMap::is_empty")]
+    #[serde(
+        skip_serializing_if = "IndexMap::is_empty",
+        deserialize_with = "scalar_vars"
+    )]
     vars: IndexMap<String, String>,
+}
+
+/// The string a scalar `[vars]` value stands for: strings as they are; integers,
+/// floats and booleans in their TOML form (`8080`, `1.5`, `true`). Arrays,
+/// tables and datetimes have none.
+fn var_string(value: &toml::Value) -> Option<String> {
+    match value {
+        toml::Value::String(s) => Some(s.clone()),
+        toml::Value::Integer(_) | toml::Value::Float(_) | toml::Value::Boolean(_) => {
+            Some(value.to_string())
+        }
+        toml::Value::Datetime(_) | toml::Value::Array(_) | toml::Value::Table(_) => None,
+    }
+}
+
+/// Read a `[vars]` table, accepting any scalar value as its string form.
+fn scalar_vars<'de, D: Deserializer<'de>>(d: D) -> Result<IndexMap<String, String>, D::Error> {
+    IndexMap::<String, toml::Value>::deserialize(d)?
+        .into_iter()
+        .map(|(key, value)| match var_string(&value) {
+            Some(s) => Ok((key, s)),
+            None => Err(serde::de::Error::custom(format!(
+                "var `{key}` must be a string, number or boolean, not {}",
+                value.type_str()
+            ))),
+        })
+        .collect()
 }
 
 /// Parse `collection.toml`. The version is returned as written; the caller
@@ -155,6 +189,8 @@ pub fn parse_secrets(text: &str) -> Result<IndexMap<String, String>, FormatError
 }
 
 /// Write an environment file; with `existing`, only what changed is rewritten.
+/// Callers must pass `existing` text that parses as TOML: unparseable text is
+/// replaced by the canonical layout. `Collection::save_*` refuses such files.
 pub fn write_environment(env: &Environment, existing: Option<&str>) -> String {
     let fresh = to_document(&FileEnvironment {
         secrets: env.secret_names.clone(),
@@ -164,11 +200,16 @@ pub fn write_environment(env: &Environment, existing: Option<&str>) -> String {
 }
 
 /// Write a secrets file; with `existing`, only what changed is rewritten.
+/// Callers must pass `existing` text that parses as TOML: unparseable text is
+/// replaced by the canonical layout. `Collection::save_*` refuses such files.
 pub fn write_secrets(vars: &IndexMap<String, String>, existing: Option<&str>) -> String {
     let fresh = to_document(&FileSecrets { vars: vars.clone() });
     reconciled(fresh, existing, &SecretsSchema)
 }
 
+/// Reconcile `fresh` onto `existing`. Callers must pass parseable `existing`
+/// text: unparseable text yields `fresh` alone, losing the old content. The
+/// `Collection::save_*` methods refuse to save over a malformed file.
 fn reconciled(fresh: DocumentMut, existing: Option<&str>, schema: &dyn Schema) -> String {
     match existing.and_then(|text| text.parse::<DocumentMut>().ok()) {
         Some(mut doc) => {
@@ -176,6 +217,15 @@ fn reconciled(fresh: DocumentMut, existing: Option<&str>, schema: &dyn Schema) -
             doc.to_string()
         }
         None => fresh.to_string(),
+    }
+}
+
+/// A scalar in `[vars]` means its string form, so a hand-typed `port = 8080`
+/// equals the model's `"8080"` and is kept as written.
+fn canonical_var(path: &[&str], value: toml::Value) -> toml::Value {
+    match path {
+        ["vars"] => var_string(&value).map_or(value, toml::Value::String),
+        _ => value,
     }
 }
 
@@ -192,6 +242,10 @@ fn is_empty_container(item: &Item) -> bool {
 struct EnvironmentSchema;
 
 impl Schema for EnvironmentSchema {
+    fn canonical(&self, path: &[&str], _key: &str, value: toml::Value) -> toml::Value {
+        canonical_var(path, value)
+    }
+
     fn owns(&self, path: &[&str], key: &str) -> bool {
         match path {
             [] => matches!(key, "vars" | "secrets"),
@@ -211,6 +265,10 @@ impl Schema for EnvironmentSchema {
 struct SecretsSchema;
 
 impl Schema for SecretsSchema {
+    fn canonical(&self, path: &[&str], _key: &str, value: toml::Value) -> toml::Value {
+        canonical_var(path, value)
+    }
+
     fn owns(&self, path: &[&str], key: &str) -> bool {
         match path {
             [] => key == "vars",
