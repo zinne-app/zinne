@@ -287,15 +287,8 @@ fn literal_unresolved_in_query_still_sends() {
 fn unresolved_collected_across_fields() {
     let mut r = req("{{a}}");
     r.headers = vec![kv("X", "{{b}}", true), kv("Y", "{{a}}", true)];
-    let p = run_url_unresolved(r);
-    assert_eq!(p, ["a", "b"]);
-}
-
-fn run_url_unresolved(r: Request) -> Vec<String> {
-    // `{{a}}` alone is not a valid URL once prefixed, so give it a host.
-    let mut r = r;
-    r.url = "http://h/{{a}}".into();
-    run(r, &[]).unwrap().unresolved
+    let p = run(r, &[]).expect("unresolved vars must still prepare");
+    assert_eq!(p.unresolved, ["a", "b"]);
 }
 
 #[test]
