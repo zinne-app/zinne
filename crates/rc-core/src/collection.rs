@@ -1,0 +1,374 @@
+//! Loading a collection folder into a tree of folders and requests.
+
+use std::collections::HashMap;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use indexmap::IndexMap;
+use thiserror::Error;
+
+use crate::error::FormatError;
+use crate::format::meta::{
+    CollectionMeta, Environment, FolderMeta, parse_collection, parse_environment, parse_folder,
+    parse_secrets,
+};
+use crate::format::parse_request;
+use crate::model::Request;
+
+const COLLECTION_FILE: &str = "collection.toml";
+const FOLDER_FILE: &str = "_folder.toml";
+const ENVIRONMENTS_DIR: &str = "environments";
+const LOCAL_DIR: &str = ".local";
+
+#[derive(Debug, Error)]
+pub enum LoadError {
+    #[error("collection file not found: {}", .0.display())]
+    Missing(PathBuf),
+    #[error("i/o error: {0}")]
+    Io(#[from] io::Error),
+    #[error("invalid collection file: {0}")]
+    Format(#[from] FormatError),
+    #[error("unsupported collection format version {0}")]
+    UnsupportedVersion(u32),
+}
+
+/// A '/'-separated path relative to the collection root, e.g. `auth/login.toml`.
+/// The root itself is the empty path. It is a logical key: build disk paths with
+/// [`RelPath::to_path`], never by joining strings with `/`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct RelPath(String);
+
+impl RelPath {
+    pub fn root() -> Self {
+        RelPath(String::new())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub fn is_root(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// This path with one more component.
+    pub fn join(&self, name: &str) -> RelPath {
+        if self.is_root() {
+            RelPath(name.to_string())
+        } else {
+            RelPath(format!("{}/{name}", self.0))
+        }
+    }
+
+    pub fn components(&self) -> impl Iterator<Item = &str> {
+        self.0.split('/').filter(|c| !c.is_empty())
+    }
+
+    /// The location on disk under `root`, one `Path::join` per component.
+    pub fn to_path(&self, root: &Path) -> PathBuf {
+        self.components().fold(root.to_path_buf(), |p, c| p.join(c))
+    }
+}
+
+impl From<&str> for RelPath {
+    fn from(s: &str) -> Self {
+        RelPath(s.to_string())
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Folder {
+    pub path: RelPath,
+    pub name: String,
+    pub meta: FolderMeta,
+    pub children: Vec<Node>,
+}
+
+#[derive(Clone, Debug)]
+pub enum Node {
+    Folder(Folder),
+    Request(RequestEntry),
+}
+
+#[derive(Clone, Debug)]
+pub struct RequestEntry {
+    pub path: RelPath,
+    pub request: Request,
+}
+
+/// A file that could not be read or parsed; the rest of the collection loaded.
+#[derive(Clone, Debug)]
+pub struct LoadProblem {
+    pub path: RelPath,
+    pub error: FormatError,
+}
+
+#[derive(Debug)]
+pub struct Collection {
+    pub root: PathBuf,
+    pub meta: CollectionMeta,
+    pub tree: Folder,
+    pub environments: Vec<Environment>,
+    pub secrets: HashMap<String, IndexMap<String, String>>,
+    pub problems: Vec<LoadProblem>,
+}
+
+impl Collection {
+    /// Load the collection at `root`. Fails only when `collection.toml` is
+    /// missing or invalid; any other bad file is reported in `problems`.
+    pub fn load(root: &Path) -> Result<Collection, LoadError> {
+        let file = root.join(COLLECTION_FILE);
+        let text = match fs::read_to_string(&file) {
+            Ok(t) => t,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(LoadError::Missing(file)),
+            Err(e) => return Err(e.into()),
+        };
+        let meta = parse_collection(&text)?;
+        if meta.version != 1 {
+            return Err(LoadError::UnsupportedVersion(meta.version));
+        }
+
+        let mut problems = Vec::new();
+        let mut root_meta = FolderMeta {
+            headers: meta.headers.clone(),
+            auth: meta.auth.clone(),
+            scripts: meta.scripts.clone(),
+            order: Vec::new(),
+        };
+        // A root `_folder.toml` may still supply the child order.
+        if let Some(m) = read_folder_meta(root, &RelPath::root(), &mut problems) {
+            root_meta.order = m.order;
+        }
+        let children = load_children(root, &RelPath::root(), &root_meta.order, &mut problems);
+        let tree = Folder {
+            path: RelPath::root(),
+            name: meta.name.clone(),
+            meta: root_meta,
+            children,
+        };
+
+        let environments = load_environments(root, &mut problems);
+        let secrets = load_secrets(root, &mut problems);
+        Ok(Collection {
+            root: root.to_path_buf(),
+            meta,
+            tree,
+            environments,
+            secrets,
+            problems,
+        })
+    }
+
+    pub fn request(&self, path: &RelPath) -> Option<&Request> {
+        let mut folder = &self.tree;
+        let comps: Vec<&str> = path.components().collect();
+        let (_, dirs) = comps.split_last()?;
+        for dir in dirs {
+            folder = child_folder(folder, dir)?;
+        }
+        folder.children.iter().find_map(|n| match n {
+            Node::Request(r) if r.path == *path => Some(&r.request),
+            _ => None,
+        })
+    }
+
+    /// The folders enclosing `path`, root first, down to its parent folder.
+    pub fn folder_chain(&self, path: &RelPath) -> Vec<&Folder> {
+        let comps: Vec<&str> = path.components().collect();
+        let Some((_, dirs)) = comps.split_last() else {
+            return Vec::new();
+        };
+        let mut chain = vec![&self.tree];
+        for dir in dirs {
+            match child_folder(chain[chain.len() - 1], dir) {
+                Some(f) => chain.push(f),
+                None => break,
+            }
+        }
+        chain
+    }
+}
+
+fn child_folder<'a>(folder: &'a Folder, name: &str) -> Option<&'a Folder> {
+    folder.children.iter().find_map(|n| match n {
+        Node::Folder(f) if f.name == name => Some(f),
+        _ => None,
+    })
+}
+
+fn problem(path: RelPath, message: impl ToString) -> LoadProblem {
+    LoadProblem {
+        path,
+        error: FormatError::new(message.to_string()),
+    }
+}
+
+/// Read `_folder.toml` in the directory `rel`, if there is one.
+fn read_folder_meta(
+    root: &Path,
+    rel: &RelPath,
+    problems: &mut Vec<LoadProblem>,
+) -> Option<FolderMeta> {
+    let path = rel.join(FOLDER_FILE);
+    let text = match fs::read_to_string(path.to_path(root)) {
+        Ok(t) => t,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return None,
+        Err(e) => {
+            problems.push(problem(path, e));
+            return None;
+        }
+    };
+    match parse_folder(&text) {
+        Ok(m) => Some(m),
+        Err(error) => {
+            problems.push(LoadProblem { path, error });
+            None
+        }
+    }
+}
+
+fn load_children(
+    root: &Path,
+    dir: &RelPath,
+    order: &[String],
+    problems: &mut Vec<LoadProblem>,
+) -> Vec<Node> {
+    let mut found: Vec<(String, Node)> = Vec::new();
+    let entries = match fs::read_dir(dir.to_path(root)) {
+        Ok(e) => e,
+        Err(e) => {
+            problems.push(problem(dir.clone(), e));
+            return Vec::new();
+        }
+    };
+    for entry in entries.flatten() {
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        let rel = dir.join(&name);
+        if kind.is_dir() {
+            if name.starts_with('.') || (dir.is_root() && name == ENVIRONMENTS_DIR) {
+                continue;
+            }
+            let meta = read_folder_meta(root, &rel, problems).unwrap_or_default();
+            let children = load_children(root, &rel, &meta.order, problems);
+            found.push((
+                name.clone(),
+                Node::Folder(Folder {
+                    path: rel,
+                    name,
+                    meta,
+                    children,
+                }),
+            ));
+        } else if kind.is_file() {
+            let Some(stem) = name.strip_suffix(".toml") else {
+                continue;
+            };
+            if name == COLLECTION_FILE || name == FOLDER_FILE {
+                continue;
+            }
+            let parsed = fs::read_to_string(entry.path())
+                .map_err(|e| FormatError::new(e.to_string()))
+                .and_then(|t| parse_request(&t));
+            match parsed {
+                Ok(request) => found.push((
+                    stem.to_string(),
+                    Node::Request(RequestEntry { path: rel, request }),
+                )),
+                Err(error) => problems.push(LoadProblem { path: rel, error }),
+            }
+        }
+    }
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+
+    // `order` entries first, in the listed order; the rest stay alphabetical.
+    let mut ordered = Vec::with_capacity(found.len());
+    for want in order {
+        if let Some(i) = found.iter().position(|(n, _)| n == want) {
+            ordered.push(found.remove(i));
+        }
+    }
+    ordered.extend(found);
+    ordered.into_iter().map(|(_, n)| n).collect()
+}
+
+fn toml_stems(dir: &Path) -> Vec<(String, PathBuf)> {
+    let mut out: Vec<(String, PathBuf)> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .filter_map(|e| {
+            let name = e.file_name().into_string().ok()?;
+            let stem = name.strip_suffix(".toml")?.to_string();
+            Some((stem, e.path()))
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+fn load_environments(root: &Path, problems: &mut Vec<LoadProblem>) -> Vec<Environment> {
+    let rel = RelPath::from(ENVIRONMENTS_DIR);
+    let mut out = Vec::new();
+    for (stem, path) in toml_stems(&rel.to_path(root)) {
+        let parsed = fs::read_to_string(&path)
+            .map_err(|e| FormatError::new(e.to_string()))
+            .and_then(|t| parse_environment(&stem, &t));
+        match parsed {
+            Ok(env) => out.push(env),
+            Err(error) => problems.push(LoadProblem {
+                path: rel.join(&format!("{stem}.toml")),
+                error,
+            }),
+        }
+    }
+    out
+}
+
+fn load_secrets(
+    root: &Path,
+    problems: &mut Vec<LoadProblem>,
+) -> HashMap<String, IndexMap<String, String>> {
+    let rel = RelPath::from(LOCAL_DIR).join("secrets");
+    let mut out = HashMap::new();
+    for (stem, path) in toml_stems(&rel.to_path(root)) {
+        let parsed = fs::read_to_string(&path)
+            .map_err(|e| FormatError::new(e.to_string()))
+            .and_then(|t| parse_secrets(&t));
+        match parsed {
+            Ok(vars) => {
+                out.insert(stem, vars);
+            }
+            Err(error) => problems.push(LoadProblem {
+                path: rel.join(&format!("{stem}.toml")),
+                error,
+            }),
+        }
+    }
+    out
+}
+
+/// Make sure the collection's `.gitignore` has a `.local/` line (secrets and
+/// runtime state live there). Creates the file if needed; safe to repeat.
+pub fn ensure_local_ignored(root: &Path) -> io::Result<()> {
+    let path = root.join(".gitignore");
+    let mut text = match fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e),
+    };
+    if text.lines().any(|l| l.trim() == ".local/") {
+        return Ok(());
+    }
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text.push_str(".local/\n");
+    fs::write(path, text)
+}

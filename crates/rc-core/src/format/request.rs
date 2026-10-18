@@ -139,6 +139,13 @@ pub(crate) struct FileScripts {
 }
 
 impl FileScripts {
+    pub(crate) fn into_model(self) -> Scripts {
+        Scripts {
+            pre: self.pre,
+            post: self.post,
+        }
+    }
+
     fn is_empty(&self) -> bool {
         self.pre.is_empty() && self.post.is_empty()
     }
@@ -172,13 +179,18 @@ pub(crate) struct FileSource {
 
 /// Parse a request file. Missing sections take defaults; unknown keys are ignored.
 pub fn parse_request(text: &str) -> Result<Request, FormatError> {
-    let file: FileRequest = toml::from_str(text).map_err(|e| FormatError {
+    let file: FileRequest = from_toml(text)?;
+    file.into_model()
+}
+
+/// Deserialize TOML text, reporting the 1-based line of a syntax or type error.
+pub(crate) fn from_toml<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, FormatError> {
+    toml::from_str(text).map_err(|e| FormatError {
         line: e
             .span()
             .map(|s| text[..s.start.min(text.len())].matches('\n').count() + 1),
         message: e.message().to_string(),
-    })?;
-    file.into_model()
+    })
 }
 
 impl FileRequest {
@@ -244,7 +256,7 @@ fn method_from_str(s: String) -> Method {
 }
 
 impl FileAuth {
-    fn into_model(self) -> Result<Auth, FormatError> {
+    pub(crate) fn into_model(self) -> Result<Auth, FormatError> {
         let s = |v: Option<String>| v.unwrap_or_default();
         Ok(match self.kind.as_str() {
             "" | "inherit" => Auth::Inherit,

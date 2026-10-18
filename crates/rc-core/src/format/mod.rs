@@ -1,4 +1,5 @@
 mod kv;
+pub mod meta;
 mod request;
 pub mod write;
 

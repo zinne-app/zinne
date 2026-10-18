@@ -1,0 +1,5 @@
+secrets = ["password"]
+
+[vars]
+baseUrl = "http://localhost:8080"
+email = "dev@example.com"

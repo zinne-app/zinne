@@ -1,0 +1,4 @@
+order = ["login", "refresh"]
+
+[auth]
+type = "none"

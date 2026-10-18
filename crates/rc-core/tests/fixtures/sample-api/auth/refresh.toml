@@ -1,0 +1,3 @@
+name = "Refresh"
+method = "POST"
+url = "{{baseUrl}}/auth/refresh"

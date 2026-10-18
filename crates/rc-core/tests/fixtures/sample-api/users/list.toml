@@ -1,0 +1,5 @@
+name = "List users"
+url = "{{baseUrl}}/users"
+
+[params]
+page = "1"

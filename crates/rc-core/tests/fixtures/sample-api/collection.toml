@@ -1,0 +1,11 @@
+version = 1
+name = "Sample API"
+
+[vars]
+baseUrl = "https://api.example.com"
+
+[headers]
+Accept = "application/json"
+
+[auth]
+type = "none"

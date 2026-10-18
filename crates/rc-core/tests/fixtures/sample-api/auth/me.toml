@@ -1,0 +1,6 @@
+name = "Me"
+url = "{{baseUrl}}/auth/me"
+
+[auth]
+type = "bearer"
+token = "{{token}}"
