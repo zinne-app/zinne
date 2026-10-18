@@ -177,6 +177,17 @@ impl BodyView {
         self.rows_built
     }
 
+    /// The current match lies past the clipped part of its line, so it
+    /// can't be seen.
+    pub fn current_match_hidden(&self) -> bool {
+        let (Some(doc), Some(ix)) = (self.lines(), self.current) else {
+            return false;
+        };
+        self.matches.get(ix).is_some_and(|(line, range)| {
+            *line < doc.line_count() && range.end > doc.line_prefix(*line, MAX_LINE_BYTES).len()
+        })
+    }
+
     /// `3 / 17` while searching, `0 / 0` without matches.
     pub fn match_label(&self) -> Option<String> {
         if self.query.is_empty() {
@@ -349,6 +360,16 @@ impl BodyView {
                             .text_sm()
                             .text_color(cx.theme().muted_foreground)
                             .child(count),
+                    )
+                })
+                .when(self.current_match_hidden(), |el| {
+                    el.child(
+                        div()
+                            .id("match-hidden")
+                            .test_support()
+                            .text_sm()
+                            .text_color(cx.theme().warning)
+                            .child("Match beyond the displayed part of the line"),
                     )
                 })
                 .child(div().flex_1())

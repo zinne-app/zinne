@@ -34,6 +34,7 @@ pub fn router() -> Router {
         .route("/status/{code}", any(status))
         .route("/slow/{ms}", any(slow))
         .route("/bytes/{n}", get(bytes))
+        .route("/lines/{n}", get(lines))
         .route("/redirect/{n}", any(redirect_chain))
         .route("/redirect-to", any(redirect_to))
         .route("/set-cookie/{name}/{value}", any(set_cookie))
@@ -230,6 +231,17 @@ async fn bytes(Path(n): Path<usize>) -> Response {
         Body::from(buf),
     )
         .into_response()
+}
+
+/// `/lines/{n}`: `n` lines of plain text, `line 0` to `line {n-1}`.
+async fn lines(Path(n): Path<usize>) -> Response {
+    let mut text = String::with_capacity(n * 12);
+    for i in 0..n {
+        text.push_str("line ");
+        text.push_str(&i.to_string());
+        text.push('\n');
+    }
+    ([("content-type", "text/plain")], text).into_response()
 }
 
 /// `/redirect/{n}`: 302 to `/redirect/{n-1}`, and from `/redirect/1` to `/echo`.

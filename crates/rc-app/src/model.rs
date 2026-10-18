@@ -421,6 +421,7 @@ impl WorkspaceModel {
             run_id,
             env_at_send,
             join,
+            ..
         }) = self.ws.start_run(tab, &rt)
         else {
             return;

@@ -1,0 +1,99 @@
+mod common;
+
+use std::fs;
+
+use rc_core::collection::{Collection, RelPath};
+use rc_core::model::{ApiKeyLocation, Auth, KeyValue, Request};
+use rc_core::runtime::RuntimeVars;
+use rc_workspace::sent_mask::{MASK, SentMask};
+use tempfile::TempDir;
+
+fn kv(name: &str, value: &str) -> KeyValue {
+    KeyValue {
+        name: name.to_string(),
+        value: value.to_string(),
+        enabled: true,
+    }
+}
+
+/// The sample collection with more secrets: a short `pin`, an `apikey` that
+/// needs URL-encoding, and a plain `wrapped` variable holding `{{password}}`.
+fn collection() -> (TempDir, Collection) {
+    let dir = TempDir::new().unwrap();
+    common::copy_fixture(dir.path());
+    fs::write(
+        dir.path().join(".local/secrets/local.toml"),
+        "[vars]\npassword = \"hunter2\"\npin = \"ab\"\napikey = \"s3 cr+t\"\n",
+    )
+    .unwrap();
+    let env = dir.path().join("environments/local.toml");
+    let text = fs::read_to_string(&env)
+        .unwrap()
+        .replace(
+            r#"secrets = ["password"]"#,
+            r#"secrets = ["password", "pin", "apikey"]"#,
+        )
+        .replace("[vars]\n", "[vars]\nwrapped = \"{{password}}\"\n");
+    fs::write(&env, text).unwrap();
+    let c = Collection::load(dir.path()).unwrap();
+    (dir, c)
+}
+
+#[test]
+fn mask_covers_secret_values_and_secret_headers() {
+    let (_dir, c) = collection();
+    let request = Request {
+        url: "{{baseUrl}}/p/{{password}}".to_string(),
+        headers: vec![
+            kv("X-Pass", "{{wrapped}}"),
+            kv("X-Pin", "{{pin}}"),
+            kv("X-Mail", "{{email}}"),
+        ],
+        auth: Auth::ApiKey {
+            key: "key".to_string(),
+            value: "{{apikey}}".to_string(),
+            location: ApiKeyLocation::Query,
+        },
+        ..Request::default()
+    };
+    let runtime = RuntimeVars::default();
+    let at = RelPath::from("users/x.toml");
+    let mask = SentMask::compute(&c, &at, &request, Some("local"), &runtime);
+
+    // Values, in the URL as sent (path and form-encoded query).
+    assert_eq!(
+        mask.text("http://h/p/hunter2?key=s3+cr%2Bt"),
+        format!("http://h/p/{MASK}?key={MASK}")
+    );
+    assert_eq!(mask.text("/a/s3%20cr%2Bt"), format!("/a/{MASK}"));
+    // A short secret is not masked by value, but its header still is.
+    assert_eq!(mask.text("ab cab"), "ab cab");
+    assert_eq!(mask.header_value("x-pin", "ab"), MASK);
+    // Through a plain variable holding a secret.
+    assert_eq!(mask.header_value("X-PASS", "hunter2"), MASK);
+    assert_eq!(
+        mask.header_value("X-Mail", "dev@example.com"),
+        "dev@example.com"
+    );
+    // A query API key is masked by value, not by header name.
+    assert_eq!(mask.header_value("key", "x"), "x");
+
+    // Bearer/Basic auth from a secret mask Authorization by name.
+    let basic = Request {
+        url: "{{baseUrl}}/".to_string(),
+        auth: Auth::Basic {
+            username: "{{email}}".to_string(),
+            password: "{{password}}".to_string(),
+        },
+        ..Request::default()
+    };
+    let mask = SentMask::compute(&c, &at, &basic, Some("local"), &runtime);
+    assert_eq!(
+        mask.header_value("Authorization", "Basic ZGV2Omh1bnRlcjI="),
+        MASK
+    );
+
+    // Without the secret environment, nothing is secret.
+    let mask = SentMask::compute(&c, &at, &request, Some("staging"), &runtime);
+    assert!(mask.is_empty());
+}

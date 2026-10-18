@@ -12,6 +12,7 @@ use tokio::runtime::{Handle, Runtime};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
+use crate::sent_mask::SentMask;
 use crate::workspace::{RunState, TabId, Workspace};
 
 /// Owns the multi-thread tokio runtime that HTTP runs on.
@@ -39,6 +40,8 @@ pub struct RunTicket {
     pub run_id: u64,
     /// The environment active when the request was sent; captures go there.
     pub env_at_send: Option<String>,
+    /// What to mask in the request as sent; also kept on the tab.
+    pub mask: Arc<SentMask>,
     pub join: JoinHandle<RunResult>,
 }
 
@@ -79,6 +82,14 @@ impl Workspace {
         let engine = Arc::clone(&open.engine);
         let env_at_send = open.active_env.clone();
         let defaults = self.settings().http_settings();
+        // From the same snapshot the run uses, so later edits don't change it.
+        let mask = Arc::new(SentMask::compute(
+            &collection,
+            &location,
+            &request,
+            env_at_send.as_deref(),
+            &runtime,
+        ));
 
         self.cancel_run(tab);
         let run_id = self.next_run_id();
@@ -94,11 +105,14 @@ impl Workspace {
             };
             run(input, &runtime, &engine, &defaults, token).await
         });
-        self.tab_mut(tab).expect("checked above").run = RunState::Running { run_id, cancel };
+        let t = self.tab_mut(tab).expect("checked above");
+        t.run = RunState::Running { run_id, cancel };
+        t.sent_mask = Arc::clone(&mask);
         Some(RunTicket {
             tab,
             run_id,
             env_at_send,
+            mask,
             join,
         })
     }

@@ -270,8 +270,9 @@ impl ResponseDock {
             }
             DockTab::Tests => scrolled(tests_tab::render(result, cx)),
             DockTab::Timeline => {
-                let secret = timeline::secret_headers(&self.model.read(cx).ws, tab);
-                scrolled(timeline::render(result, &secret, cx))
+                let ws = &self.model.read(cx).ws;
+                let mask = ws.tab(tab).map(|t| Arc::clone(&t.sent_mask));
+                scrolled(timeline::render(result, &mask.unwrap_or_default(), cx))
             }
         }
     }

@@ -18,7 +18,7 @@ use rc_app::response::{DockTab, ResponseDock, status_color};
 use rc_app::shell::Shell;
 use rc_app::theme::load_themes;
 use rc_core::collection::RelPath;
-use rc_core::model::{Assert, AssertOp, Auth, KeyValue, Request};
+use rc_core::model::{ApiKeyLocation, Assert, AssertOp, Auth, KeyValue, Request};
 use rc_runner::RunResult;
 use rc_testserver::TestServer;
 use rc_workspace::body::{Tok, status_line};
@@ -365,12 +365,35 @@ fn search_counts_matches(cx: &mut TestAppContext) {
     vcx.run_until_parked();
     assert_eq!(match_label(vcx).as_deref(), Some("0 / 0"));
 
+    assert!(!exists(vcx, "match-hidden"));
+
     // Copy puts the whole formatted text on the clipboard.
     let text = view.read_with(vcx, |v, _| v.text().unwrap());
     vcx.update(|window, cx| window.click("body-copy", cx));
     let copied = vcx.read_from_clipboard().and_then(|c| c.text());
     assert_eq!(copied, Some(text.clone()));
     assert!(text.contains("\n  {\n    \"id\": 0,"), "{text}");
+
+    // A match past the clipped part of its line gets a hint.
+    let body = format!("short needle\n{}needle\n", "x".repeat(3000));
+    view.update(vcx, |v, cx| {
+        v.set_body(Bytes::from(body), Some("text/plain".into()), cx)
+    });
+    vcx.run_until_parked();
+    vcx.update(|window, cx| view.read(cx).focus_handle(cx).focus(window, cx));
+    vcx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-f cmd-a"
+    } else {
+        "ctrl-f ctrl-a"
+    });
+    vcx.simulate_input("needle");
+    vcx.run_until_parked();
+    assert_eq!(match_label(vcx).as_deref(), Some("1 / 2"));
+    assert!(!exists(vcx, "match-hidden"));
+    vcx.simulate_keystrokes("enter");
+    vcx.run_until_parked();
+    assert_eq!(match_label(vcx).as_deref(), Some("2 / 2"));
+    assert!(exists(vcx, "match-hidden"));
 }
 
 #[gpui_kit::test]
@@ -518,4 +541,96 @@ fn row_highlights_layer_matches_over_tokens() {
             (9..10, None, Some(bg)),
         ]
     );
+}
+
+/// Every label the Timeline shows.
+fn timeline_labels(s: &mut Setup) -> Vec<String> {
+    let mut all = labels(s.vcx, "hop");
+    all.extend(label(s.vcx, "final-status"));
+    all.extend(label(s.vcx, "sent-request"));
+    all.extend(labels(s.vcx, "sent-header"));
+    all
+}
+
+#[gpui_kit::test]
+fn timeline_mask_is_fixed_at_send_time(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    let t = open_tab(&mut s, "users/list.toml");
+    edit(&mut s, t, |r| {
+        r.url = "{{baseUrl}}/redirect-to?url=/echo&t={{password}}".to_string();
+        r.params.clear();
+        r.headers = vec![kv("X-Pass", "{{password}}")];
+    });
+    send(&mut s, t);
+    wait_done(&mut s, t);
+    select(&mut s, DockTab::Timeline);
+    let base = s.base_url.clone();
+    let expected_hop = format!("302 → {base}/redirect-to?url=/echo&t=••••••");
+    let check = |all: &[String]| {
+        assert!(all.contains(&expected_hop), "{all:?}");
+        assert!(all.contains(&"X-Pass: ••••••".to_string()), "{all:?}");
+        assert!(!all.iter().any(|l| l.contains("hunter2")), "{all:?}");
+    };
+    check(&timeline_labels(&mut s));
+
+    // Dropping the reference and switching environment after the send
+    // changes nothing: the mask is the one from the send.
+    let c = s.c;
+    s.model.update(s.vcx, |m, cx| {
+        m.ws.update_draft(t, |r| {
+            r.url = "{{baseUrl}}/echo".to_string();
+            r.headers.clear();
+        });
+        m.ws.set_active_env(c, Some("staging".to_string()));
+        cx.notify();
+    });
+    s.vcx.run_until_parked();
+    check(&timeline_labels(&mut s));
+}
+
+#[gpui_kit::test]
+fn api_key_query_secret_masked_in_sent_url(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    let t = open_tab(&mut s, "users/list.toml");
+    edit(&mut s, t, |r| {
+        r.url = "{{baseUrl}}/echo".to_string();
+        r.params.clear();
+        r.auth = Auth::ApiKey {
+            key: "key".to_string(),
+            value: "{{password}}".to_string(),
+            location: ApiKeyLocation::Query,
+        };
+    });
+    send(&mut s, t);
+    let result = wait_done(&mut s, t);
+    assert!(result.sent.as_ref().unwrap().url.contains("hunter2"));
+    select(&mut s, DockTab::Timeline);
+    let base = s.base_url.clone();
+    assert_eq!(
+        label(s.vcx, "sent-request"),
+        Some(format!("GET {base}/echo?key=••••••"))
+    );
+    assert_eq!(
+        label(s.vcx, "final-status"),
+        Some(format!("200 OK · {base}/echo?key=••••••"))
+    );
+}
+
+#[gpui_kit::test]
+fn dock_lists_a_large_response_virtually(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    let t = open_tab(&mut s, "users/list.toml");
+    edit(&mut s, t, |r| {
+        r.url = "{{baseUrl}}/lines/100000".to_string();
+        r.params.clear();
+    });
+    send(&mut s, t);
+    wait_done(&mut s, t);
+    let body = s.dock.read_with(s.vcx, |d, _| d.body_view().clone());
+    assert_eq!(body.read_with(s.vcx, |v, _| v.line_count()), Some(100_000));
+    s.vcx.update(|window, cx| window.render_frame(cx));
+    let built = body.read_with(s.vcx, |v, _| v.rows_built());
+    assert!(built > 0 && built < 200, "built {built} rows");
+    assert!(exists(s.vcx, ("body-row", 0usize)));
+    assert!(!exists(s.vcx, ("body-row", 99_999usize)));
 }

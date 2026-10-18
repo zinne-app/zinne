@@ -6,5 +6,6 @@ pub mod disk;
 pub mod env_edit;
 pub mod finder;
 pub mod runs;
+pub mod sent_mask;
 pub mod settings;
 pub mod workspace;

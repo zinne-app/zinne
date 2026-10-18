@@ -22,12 +22,10 @@ use gpui_kit::{
 use rc_core::model::Method;
 use rc_core::vars::VarSource;
 use rc_workspace::env_edit::VarChip;
+use rc_workspace::sent_mask::MASK;
 use rc_workspace::workspace::{RunState, TabId};
 
 use crate::model::WorkspaceModel;
-
-/// What a secret's value shows until it is revealed.
-pub(crate) const MASK: &str = "••••••";
 
 /// The method choices: the known methods, any custom one in use, and while
 /// searching, the typed text as a custom method.

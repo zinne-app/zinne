@@ -1,0 +1,197 @@
+//! Which parts of a request as sent came from secret variables, worked out
+//! at send time from the same snapshot the run uses, so the UI can mask them
+//! however the draft or environment changes afterwards.
+
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+
+use rc_core::collection::{Collection, RelPath};
+use rc_core::inherit::resolve_effective;
+use rc_core::model::{ApiKeyLocation, Auth, Body, PartValue, Request};
+use rc_core::runtime::RuntimeVars;
+use rc_core::vars::{VarContext, VarSource, var_refs};
+
+/// What a secret value shows as.
+pub const MASK: &str = "••••••";
+
+/// Secret values shorter than this are not masked by value, so a secret `a`
+/// doesn't mask every `a` in a URL.
+pub const MIN_SECRET_LEN: usize = 3;
+
+/// How deep variable values are followed when looking for a secret.
+const MAX_DEPTH: usize = 10;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SentMask {
+    /// Resolved secret values and their URL-encoded forms, longest first.
+    values: Vec<String>,
+    /// Lowercased names of headers whose value derives from a secret.
+    headers: HashSet<String>,
+}
+
+/// Walks variable references, remembering what each name leads to.
+struct Finder<'a, 'b> {
+    ctx: &'a VarContext<'b>,
+    /// Whether a name references a secret; `false` while being walked, which
+    /// also ends cycles.
+    seen: HashMap<String, bool>,
+    values: Vec<String>,
+}
+
+impl Finder<'_, '_> {
+    /// Whether `text` references a secret, directly or through the values of
+    /// the variables it references; collects the secrets' resolved values.
+    fn secret(&mut self, text: &str, depth: usize) -> bool {
+        if depth >= MAX_DEPTH {
+            return false;
+        }
+        let mut any = false;
+        for (_, name) in var_refs(text) {
+            if let Some(found) = self.seen.get(&name) {
+                any |= *found;
+                continue;
+            }
+            self.seen.insert(name.clone(), false);
+            let found = match self.ctx.lookup(&name) {
+                Some((value, VarSource::Secret)) => {
+                    let resolved = self.ctx.interpolate(&value).text;
+                    if resolved.chars().count() >= MIN_SECRET_LEN {
+                        self.values.push(resolved);
+                    }
+                    self.secret(&value, depth + 1);
+                    true
+                }
+                Some((value, _)) => self.secret(&value, depth + 1),
+                None => false,
+            };
+            self.seen.insert(name, found);
+            any |= found;
+        }
+        any
+    }
+}
+
+impl SentMask {
+    /// The mask for `request` at `location`, sent under `env` with `runtime`.
+    pub fn compute(
+        collection: &Collection,
+        location: &RelPath,
+        request: &Request,
+        env: Option<&str>,
+        runtime: &RuntimeVars,
+    ) -> SentMask {
+        let ctx = VarContext::new(collection, env, runtime);
+        let eff = resolve_effective(collection, location, request);
+        let req = &eff.request;
+        let mut f = Finder {
+            ctx: &ctx,
+            seen: HashMap::new(),
+            values: Vec::new(),
+        };
+        let mut headers = HashSet::new();
+        let name_of = |text: &str| ctx.interpolate(text).text.to_ascii_lowercase();
+
+        f.secret(&req.url, 0);
+        for kv in req.params.iter().filter(|kv| kv.enabled) {
+            f.secret(&kv.name, 0);
+            f.secret(&kv.value, 0);
+        }
+        for h in req.headers.iter().filter(|h| h.enabled) {
+            // Both sides walked, so both sides' secrets are collected.
+            if f.secret(&h.name, 0) | f.secret(&h.value, 0) {
+                headers.insert(name_of(&h.name));
+            }
+        }
+        match &req.auth {
+            Auth::Inherit | Auth::None => {}
+            Auth::Bearer { token } => {
+                if f.secret(token, 0) {
+                    headers.insert("authorization".to_string());
+                }
+            }
+            Auth::Basic { username, password } => {
+                if f.secret(username, 0) | f.secret(password, 0) {
+                    headers.insert("authorization".to_string());
+                }
+            }
+            Auth::ApiKey {
+                key,
+                value,
+                location,
+            } => {
+                let secret = f.secret(key, 0) | f.secret(value, 0);
+                if secret && *location == ApiKeyLocation::Header {
+                    headers.insert(name_of(key));
+                }
+            }
+        }
+        match &req.body {
+            Body::None => {}
+            Body::Json(t) | Body::Text(t) | Body::Xml(t) => {
+                f.secret(t, 0);
+            }
+            Body::FormUrlEncoded(fields) => {
+                for kv in fields.iter().filter(|kv| kv.enabled) {
+                    f.secret(&kv.name, 0);
+                    f.secret(&kv.value, 0);
+                }
+            }
+            Body::Multipart(parts) => {
+                for part in parts.iter().filter(|p| p.enabled) {
+                    f.secret(&part.name, 0);
+                    match &part.value {
+                        PartValue::Text(t) => f.secret(t, 0),
+                        PartValue::File(p) => f.secret(&path_text(p), 0),
+                    };
+                }
+            }
+            Body::File(p) => {
+                f.secret(&path_text(p), 0);
+            }
+        }
+
+        let mut values = Vec::new();
+        for v in f.values {
+            // As sent in a query string or a URL path.
+            let form: String = url::form_urlencoded::byte_serialize(v.as_bytes()).collect();
+            let path = form.replace('+', "%20");
+            for candidate in [v, form, path] {
+                if !values.contains(&candidate) {
+                    values.push(candidate);
+                }
+            }
+        }
+        values.sort_by_key(|v| std::cmp::Reverse(v.len()));
+        SentMask { values, headers }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.values.is_empty() && self.headers.is_empty()
+    }
+
+    /// `text` with every secret value replaced by [`MASK`].
+    pub fn text(&self, text: &str) -> String {
+        let mut out = text.to_string();
+        for v in &self.values {
+            if out.contains(v.as_str()) {
+                out = out.replace(v.as_str(), MASK);
+            }
+        }
+        out
+    }
+
+    /// A sent header's value: all of it masked for a header that derives from
+    /// a secret (a Basic auth's base64 can't be matched by value), otherwise
+    /// with secret values masked.
+    pub fn header_value(&self, name: &str, value: &str) -> String {
+        if self.headers.contains(&name.to_ascii_lowercase()) {
+            MASK.to_string()
+        } else {
+            self.text(value)
+        }
+    }
+}
+
+fn path_text(p: &Path) -> String {
+    p.to_string_lossy().into_owned()
+}

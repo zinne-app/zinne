@@ -14,6 +14,7 @@ use rc_http::{HttpEngine, HttpError, HttpSettings};
 use rc_runner::RunResult;
 use tokio_util::sync::CancellationToken;
 
+use crate::sent_mask::SentMask;
 use crate::settings::Settings;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -45,6 +46,8 @@ pub struct Tab {
     pub draft: Request,
     pub conflict: Option<Conflict>,
     pub run: RunState,
+    /// What to mask in the request as sent by the tab's latest run.
+    pub sent_mask: Arc<SentMask>,
 }
 
 /// The file behind a tab changed on disk while the tab had unsaved edits.
@@ -406,6 +409,7 @@ impl Workspace {
             draft,
             conflict: None,
             run: RunState::Idle,
+            sent_mask: Arc::default(),
         });
         self.active_tab = Some(id);
         id
