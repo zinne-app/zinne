@@ -9,18 +9,20 @@ use gpui_kit::component::{
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _,
     InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window, div,
-    px,
+    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, WeakEntity,
+    Window, div, px,
 };
 use rc_workspace::commands::CommandId;
 use rc_workspace::settings::{DockSide, Settings, ThemeChoice};
 use rc_workspace::workspace::{RunState, TabId};
 
 use crate::actions::{
-    Cancel, CloseTab, FocusUrl, NextTab, PrevTab, Send, ThemeFrappe, ThemeLatte, ThemeMacchiato,
-    ThemeMocha, ThemeSystem, ToggleDockSide, ToggleSidebar, key_label,
+    Cancel, CloseTab, CommandPalette, FindRequest, FocusUrl, NextTab, PrevTab, Send, ThemeFrappe,
+    ThemeLatte, ThemeMacchiato, ThemeMocha, ThemeSystem, ToggleDockSide, ToggleSidebar, key_label,
 };
+use crate::finder::Finder;
 use crate::model::WorkspaceModel;
+use crate::palette::Palette;
 use crate::request::url_bar::UrlBar;
 use crate::request::{RequestEditor, TabBar, cycle_tab};
 use crate::response::ResponseDock;
@@ -37,6 +39,8 @@ pub struct Shell {
     url_bar: Entity<UrlBar>,
     request_editor: Entity<RequestEditor>,
     response_dock: Entity<ResponseDock>,
+    finder: Option<WeakEntity<Finder>>,
+    palette: Option<WeakEntity<Palette>>,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -67,6 +71,8 @@ impl Shell {
             url_bar,
             request_editor,
             response_dock,
+            finder: None,
+            palette: None,
             focus,
             _subscriptions: subscriptions,
         }
@@ -86,6 +92,26 @@ impl Shell {
 
     pub fn response_dock(&self) -> &Entity<ResponseDock> {
         &self.response_dock
+    }
+
+    /// The open request finder, if any.
+    pub fn finder(&self) -> Option<Entity<Finder>> {
+        self.finder.as_ref()?.upgrade()
+    }
+
+    /// The open command palette, if any.
+    pub fn palette(&self) -> Option<Entity<Palette>> {
+        self.palette.as_ref()?.upgrade()
+    }
+
+    fn find_request(&mut self, _: &FindRequest, window: &mut Window, cx: &mut Context<Self>) {
+        let finder = Finder::open(self.model.clone(), self.focus.clone(), window, cx);
+        self.finder = Some(finder.downgrade());
+    }
+
+    fn command_palette(&mut self, _: &CommandPalette, window: &mut Window, cx: &mut Context<Self>) {
+        let palette = Palette::open(self.model.clone(), self.focus.clone(), window, cx);
+        self.palette = Some(palette.downgrade());
     }
 
     fn active_tab(&self, cx: &App) -> Option<TabId> {
@@ -281,6 +307,8 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &NextTab, _, cx| this.step_tab(1, cx)))
             .on_action(cx.listener(|this, _: &PrevTab, _, cx| this.step_tab(-1, cx)))
             .on_action(cx.listener(Self::focus_url))
+            .on_action(cx.listener(Self::find_request))
+            .on_action(cx.listener(Self::command_palette))
             .on_action(cx.listener(|this, _: &ThemeSystem, window, cx| {
                 this.set_theme(ThemeChoice::System, window, cx)
             }))
