@@ -4,7 +4,7 @@ use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
-use rc_core::collection::RelPath;
+use rc_core::collection::{Collection, RelPath};
 use rc_core::model::Request;
 use rc_workspace::disk::{DiskSnapshot, Resolution};
 use rc_workspace::settings::Settings;
@@ -33,7 +33,7 @@ fn read(root: &Path, rel: &str) -> String {
     fs::read_to_string(root.join(rel)).unwrap()
 }
 
-/// Rewrite `users/list.toml` on disk with `page = "2"` (another editor, a git pull).
+/// Rewrite `users/list.toml` on disk with `page = "22"` (another editor, a git pull).
 fn edit_list_on_disk(root: &Path) -> String {
     let edited = read(root, "users/list.toml").replace("page = \"1\"", "page = \"22\"");
     fs::write(root.join("users/list.toml"), &edited).unwrap();
@@ -184,25 +184,83 @@ fn keep_mine_then_save_overwrites() {
     assert_eq!(tab.draft.url, "{{baseUrl}}/people");
     assert_eq!(page(tab.saved.as_ref().unwrap()), Some("22"));
 
-    // The file changes again before the save: Keep mine still overwrites, once.
-    let again = read(dir.path(), "users/list.toml").replace("page = \"22\"", "page = \"333\"");
-    fs::write(dir.path().join("users/list.toml"), &again).unwrap();
+    // Saving writes mine over the disk version the user was shown.
     ws.save_tab(t).unwrap();
     let saved = read(dir.path(), "users/list.toml");
     assert!(saved.contains("url = \"{{baseUrl}}/people\""));
+    assert!(saved.contains("page = \"1\""));
     assert!(!ws.tab(t).unwrap().is_dirty());
 
-    // Only once: the next out-of-band change is refused again.
-    let later = saved.replace("{{baseUrl}}/people", "{{baseUrl}}/folks");
-    fs::write(dir.path().join("users/list.toml"), &later).unwrap();
+    // Keep mine never overwrites a version the user was not shown.
     ws.update_draft(t, |r| r.url = "{{baseUrl}}/humans".into());
+    let shown = saved.replace("{{baseUrl}}/people", "{{baseUrl}}/folks");
+    fs::write(dir.path().join("users/list.toml"), &shown).unwrap();
+    ws.reload_collection(c).unwrap();
+    ws.resolve_conflict(t, Resolution::KeepMine).unwrap();
+    let unseen = shown.replace("{{baseUrl}}/folks", "{{baseUrl}}/others");
+    fs::write(dir.path().join("users/list.toml"), &unseen).unwrap();
     assert!(matches!(
         ws.save_tab(t),
         Err(WorkspaceError::Save(
             rc_core::collection::SaveError::Conflict
         ))
     ));
-    assert_eq!(read(dir.path(), "users/list.toml"), later);
+    assert_eq!(read(dir.path(), "users/list.toml"), unseen);
+}
+
+#[test]
+fn keep_mine_on_deleted_file_recreates_it() {
+    let (dir, mut ws) = setup();
+    let c = ws.open_collection(dir.path()).unwrap();
+    let t = ws.open_request(c, &p("auth/me.toml")).unwrap();
+    ws.update_draft(t, |r| r.url = "{{baseUrl}}/whoami".into());
+    fs::remove_file(dir.path().join("auth/me.toml")).unwrap();
+    ws.reload_collection(c).unwrap();
+    assert!(matches!(
+        ws.tab(t).unwrap().conflict,
+        Some(Conflict::Deleted)
+    ));
+
+    ws.resolve_conflict(t, Resolution::KeepMine).unwrap();
+    let tab = ws.tab(t).unwrap();
+    assert!(tab.conflict.is_none());
+    assert!(tab.saved.is_none());
+    assert!(tab.is_dirty());
+    assert_eq!(tab.location, Some(p("auth/me.toml")));
+
+    ws.save_tab(t).unwrap();
+    assert!(read(dir.path(), "auth/me.toml").contains("{{baseUrl}}/whoami"));
+    assert!(!ws.tab(t).unwrap().is_dirty());
+}
+
+#[test]
+fn stale_reload_after_write_is_dropped() {
+    let (dir, mut ws) = setup();
+    let c = ws.open_collection(dir.path()).unwrap();
+    let t = ws.new_draft(c);
+    let generation = ws.write_generation(c);
+    // The off-thread load runs before the save lands.
+    let fresh = Collection::load(dir.path()).unwrap();
+
+    ws.save_tab_as(t, p("users/new.toml")).unwrap();
+    assert_ne!(ws.write_generation(c), generation);
+    assert!(!ws.apply_reload_if_current(c, fresh, generation).unwrap());
+    let tab = ws.tab(t).unwrap();
+    assert_eq!(tab.location, Some(p("users/new.toml")));
+    assert!(!tab.is_dirty());
+    assert!(
+        ws.collection(c)
+            .unwrap()
+            .collection
+            .request(&p("users/new.toml"))
+            .is_some()
+    );
+
+    // A load taken after the write applies.
+    let generation = ws.write_generation(c);
+    let fresh = Collection::load(dir.path()).unwrap();
+    assert!(ws.apply_reload_if_current(c, fresh, generation).unwrap());
+    assert_eq!(ws.tab(t).unwrap().location, Some(p("users/new.toml")));
 }
 
 #[test]
@@ -294,4 +352,15 @@ fn env_edit_on_disk_reloads_envs() {
             .iter()
             .all(|e| e.name != "staging")
     );
+}
+
+#[test]
+fn no_environment_survives_reload() {
+    let (dir, mut ws) = setup();
+    let c = ws.open_collection(dir.path()).unwrap();
+    ws.set_active_env(c, None);
+    ws.reload_collection(c).unwrap();
+    let open = ws.collection(c).unwrap();
+    assert!(!open.collection.environments.is_empty());
+    assert_eq!(open.active_env, None);
 }

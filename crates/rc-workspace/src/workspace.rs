@@ -30,6 +30,8 @@ pub struct OpenCollection {
     pub active_env: Option<String>,
     /// One engine, and so one cookie jar, per collection.
     pub engine: Arc<HttpEngine>,
+    /// Bumped by every workspace operation that writes this collection's files.
+    write_generation: u64,
 }
 
 #[derive(Debug)]
@@ -43,8 +45,6 @@ pub struct Tab {
     pub draft: Request,
     pub conflict: Option<Conflict>,
     pub run: RunState,
-    /// Set by "Keep mine": the next save overwrites the file unconditionally.
-    pub(crate) force_next_save: bool,
 }
 
 /// The file behind a tab changed on disk while the tab had unsaved edits.
@@ -239,6 +239,7 @@ impl Workspace {
             runtime,
             active_env,
             engine: Arc::new(engine),
+            write_generation: 0,
         });
         self.settings.push_recent(root.to_path_buf());
         Ok(id)
@@ -275,6 +276,23 @@ impl Workspace {
 
     pub(crate) fn collection_mut(&mut self, id: CollectionId) -> Option<&mut OpenCollection> {
         self.collections.iter_mut().find(|c| c.id == id)
+    }
+
+    /// How many times the workspace has written files of collection `c` (0
+    /// for an unknown collection). The app reads it before starting an
+    /// off-thread `Collection::load` and passes it to
+    /// [`Workspace::apply_reload_if_current`], which drops a load that a write
+    /// may have raced.
+    pub fn write_generation(&self, c: CollectionId) -> u64 {
+        self.collection(c).map_or(0, |o| o.write_generation)
+    }
+
+    /// Record that collection `c`'s files are about to be written. Call it
+    /// before every write so an in-flight reload is recognised as stale.
+    pub(crate) fn note_write(&mut self, c: CollectionId) {
+        if let Some(open) = self.collection_mut(c) {
+            open.write_generation += 1;
+        }
     }
 
     pub fn tabs(&self) -> &[Tab] {
@@ -320,7 +338,6 @@ impl Workspace {
             draft,
             conflict: None,
             run: RunState::Idle,
-            force_next_save: false,
         });
         self.active_tab = Some(id);
         id
@@ -358,24 +375,19 @@ impl Workspace {
     }
 
     /// Write the tab's draft to its file, refusing if the file changed on disk
-    /// (unless "Keep mine" asked for this one save to overwrite).
+    /// since it was loaded, last saved or last reloaded. Never overwrites
+    /// unconditionally, not even after "Keep mine".
     pub fn save_tab(&mut self, tab: TabId) -> Result<(), WorkspaceError> {
         let t = self.tab(tab).ok_or_else(|| no_tab(tab))?;
         if t.conflict.is_some() {
             return Err(WorkspaceError::ConflictPending);
         }
         let path = t.location.clone().ok_or(WorkspaceError::NeedsLocation)?;
-        let (c, draft, force) = (t.collection, t.draft.clone(), t.force_next_save);
+        let (c, draft) = (t.collection, t.draft.clone());
+        self.note_write(c);
         let open = self.collection_mut(c).ok_or_else(|| no_collection(c))?;
-        let col = Arc::make_mut(&mut open.collection);
-        if force {
-            col.save_request(&path, &draft)?;
-        } else {
-            col.save_request_if_unchanged(&path, &draft)?;
-        }
-        let t = self.tab_mut(tab).expect("checked above");
-        t.saved = Some(draft);
-        t.force_next_save = false;
+        Arc::make_mut(&mut open.collection).save_request_if_unchanged(&path, &draft)?;
+        self.tab_mut(tab).expect("checked above").saved = Some(draft);
         Ok(())
     }
 
@@ -391,6 +403,7 @@ impl Workspace {
         }
         path.validate_request_path()?;
         let (c, draft) = (t.collection, t.draft.clone());
+        self.note_write(c);
         let open = self.collection_mut(c).ok_or_else(|| no_collection(c))?;
         if path
             .to_path(&open.collection.root)
@@ -403,8 +416,6 @@ impl Workspace {
         let t = self.tab_mut(tab).expect("checked above");
         t.location = Some(path);
         t.saved = Some(draft);
-        // "Keep mine" was about the old file.
-        t.force_next_save = false;
         Ok(())
     }
 
@@ -456,6 +467,7 @@ impl Workspace {
         c: CollectionId,
         op: FileOp,
     ) -> Result<Option<RelPath>, WorkspaceError> {
+        self.note_write(c);
         let open = self.collection_mut(c).ok_or_else(|| no_collection(c))?;
         let col = Arc::make_mut(&mut open.collection);
         match op {

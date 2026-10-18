@@ -1,7 +1,7 @@
 //! Noticing changes on disk and folding them into the workspace. The app
 //! polls [`DiskSnapshot::scan`] off the UI thread and, when the snapshot
 //! changed, loads the collection off-thread and hands it to
-//! [`Workspace::apply_reload`]. Tabs with unsaved edits get a [`Conflict`]
+//! [`Workspace::apply_reload_if_current`]. Tabs with unsaved edits get a [`Conflict`]
 //! that [`Workspace::resolve_conflict`] settles.
 
 use std::collections::BTreeMap;
@@ -28,7 +28,8 @@ pub struct DiskSnapshot {
 
 impl DiskSnapshot {
     /// Record all files under `root`, skipping `.git/` and `.local/state.toml`.
-    /// Symlinked directories are not followed. Unreadable entries are left out.
+    /// Symlinked files are recorded by their target's metadata; symlinked
+    /// directories are not descended into. Unreadable entries are left out.
     pub fn scan(root: &Path) -> DiskSnapshot {
         let mut snapshot = DiskSnapshot::default();
         snapshot.walk(root, "");
@@ -52,7 +53,7 @@ impl DiskSnapshot {
             if file_type.is_dir() {
                 self.walk(&entry.path(), &format!("{rel}/"));
             } else if rel != STATE_FILE
-                && let Ok(meta) = entry.metadata()
+                && let Ok(meta) = fs::metadata(entry.path())
             {
                 self.files.insert(rel, (meta.modified().ok(), meta.len()));
             }
@@ -75,7 +76,8 @@ pub enum Resolution {
 impl Workspace {
     /// Load collection `c` from disk again and apply it with
     /// [`Workspace::apply_reload`]. This reads the disk on the calling thread;
-    /// UI callers run `Collection::load` off-thread and call `apply_reload`.
+    /// UI callers run `Collection::load` off-thread and call
+    /// [`Workspace::apply_reload_if_current`].
     pub fn reload_collection(&mut self, c: CollectionId) -> Result<(), WorkspaceError> {
         let root = self
             .collection(c)
@@ -87,11 +89,34 @@ impl Workspace {
         self.apply_reload(c, fresh)
     }
 
+    /// [`Workspace::apply_reload`], unless the workspace wrote files of `c`
+    /// since `generation` was read from [`Workspace::write_generation`]. The
+    /// app reads the generation, runs `Collection::load` off-thread, then calls
+    /// this. `Ok(false)` means the load may predate a write and was dropped,
+    /// changing nothing; the app should scan and load again.
+    pub fn apply_reload_if_current(
+        &mut self,
+        c: CollectionId,
+        fresh: Collection,
+        generation: u64,
+    ) -> Result<bool, WorkspaceError> {
+        if self.collection(c).is_none() {
+            return Err(no_collection(c));
+        }
+        if self.write_generation(c) != generation {
+            return Ok(false);
+        }
+        self.apply_reload(c, fresh)?;
+        Ok(true)
+    }
+
     /// Replace collection `c` with `fresh` (already loaded from disk) and bring
     /// its tabs in line; touches no files, so it is safe on the UI thread.
     /// Runtime values and the cookie jar are kept; environments, secrets and
-    /// problems come from `fresh`. The active environment is kept if it still
-    /// exists, otherwise the first one becomes active. For each tab with a file:
+    /// problems come from `fresh`. An active environment that no longer exists
+    /// falls back to the first one; "No environment" (`None`) stays. Request
+    /// fingerprints come from `fresh` too, so a later save is refused if the
+    /// file changes again. For each tab with a file:
     /// - file gone: a dirty tab gets `Conflict::Deleted`; a clean one becomes
     ///   an unsaved draft (no location, nothing saved) with the same content;
     /// - disk equals `saved`: nothing changes (a stale conflict is cleared);
@@ -100,17 +125,20 @@ impl Workspace {
     ///
     /// A file that is now malformed is listed in `problems` and its tabs are
     /// left alone.
+    ///
+    /// `fresh` must not predate a write by this workspace; off-thread loads
+    /// go through [`Workspace::apply_reload_if_current`], which checks that.
     pub fn apply_reload(
         &mut self,
         c: CollectionId,
         fresh: Collection,
     ) -> Result<(), WorkspaceError> {
         let open = self.collection_mut(c).ok_or_else(|| no_collection(c))?;
-        let env_kept = open
+        let env_gone = open
             .active_env
             .as_ref()
-            .is_some_and(|name| fresh.environments.iter().any(|e| &e.name == name));
-        if !env_kept {
+            .is_some_and(|name| fresh.environments.iter().all(|e| &e.name != name));
+        if env_gone {
             open.active_env = fresh.environments.first().map(|e| e.name.clone());
         }
         // A new Arc: runs in flight keep the snapshot they started with.
@@ -127,7 +155,6 @@ impl Workspace {
                     t.saved = Some(disk.clone());
                     t.draft = disk.clone();
                     t.conflict = None;
-                    t.force_next_save = false;
                 }
                 Some(disk) => {
                     t.conflict = Some(Conflict::Changed { disk: disk.clone() });
@@ -144,10 +171,12 @@ impl Workspace {
         Ok(())
     }
 
-    /// Settle the tab's conflict. `TakeDisk` replaces the draft with the disk
-    /// version (closing the tab if the file was deleted). `KeepMine` keeps the
-    /// draft and lets the next save overwrite the file once. No-op without a
-    /// conflict.
+    /// Settle the tab's conflict. Writes nothing. `TakeDisk` replaces the draft
+    /// with the disk version (closing the tab if the file was deleted).
+    /// `KeepMine` keeps the draft and takes the disk version as its base, so
+    /// the next save writes over the version the user was shown (or recreates
+    /// a deleted file) but is still refused if the file changed again since.
+    /// No-op without a conflict.
     pub fn resolve_conflict(&mut self, tab: TabId, how: Resolution) -> Result<(), WorkspaceError> {
         let t = self.tab_mut(tab).ok_or_else(|| no_tab(tab))?;
         let Some(conflict) = t.conflict.take() else {
@@ -157,17 +186,10 @@ impl Workspace {
             (Resolution::TakeDisk, Conflict::Changed { disk }) => {
                 t.saved = Some(disk.clone());
                 t.draft = disk;
-                t.force_next_save = false;
             }
             (Resolution::TakeDisk, Conflict::Deleted) => self.force_close_tab(tab),
-            (Resolution::KeepMine, Conflict::Changed { disk }) => {
-                t.saved = Some(disk);
-                t.force_next_save = true;
-            }
-            (Resolution::KeepMine, Conflict::Deleted) => {
-                t.saved = None;
-                t.force_next_save = true;
-            }
+            (Resolution::KeepMine, Conflict::Changed { disk }) => t.saved = Some(disk),
+            (Resolution::KeepMine, Conflict::Deleted) => t.saved = None,
         }
         Ok(())
     }
