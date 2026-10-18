@@ -49,7 +49,7 @@ impl BodyDoc {
             return Self::with(BodyKind::Text, text.to_owned());
         }
         // Already multi-line (or not parseable): keep the original text.
-        let text = if valid && !text.contains('\n') {
+        let text = if valid && !is_formatted(text) {
             reindent(text)
         } else {
             text.to_owned()
@@ -91,7 +91,9 @@ impl BodyDoc {
             .get(i + 1)
             .copied()
             .unwrap_or(self.text.len());
-        self.text[start..end].trim_end_matches(['\n', '\r'])
+        let line = &self.text[start..end];
+        let line = line.strip_suffix('\n').unwrap_or(line);
+        line.strip_suffix('\r').unwrap_or(line)
     }
 
     /// Full (pretty) text, for copy.
@@ -137,6 +139,22 @@ impl BodyDoc {
         }
         out
     }
+}
+
+/// Already formatted: several non-empty lines, none of them huge. A compact
+/// body (even with a trailing newline) or a short header over one giant line
+/// is not, and gets re-indented.
+fn is_formatted(text: &str) -> bool {
+    let mut non_empty = 0;
+    for line in text.lines() {
+        if line.len() > 4096 {
+            return false;
+        }
+        if !line.trim().is_empty() {
+            non_empty += 1;
+        }
+    }
+    non_empty > 1
 }
 
 /// Re-indent valid JSON with 2 spaces, preserving key order and scalar text.
@@ -225,6 +243,9 @@ fn lex_line(line: &str) -> Vec<(Range<usize>, Tok)> {
                     i += if b[i] == b'\\' { 2 } else { 1 };
                 }
                 i = (i + 1).min(b.len());
+                while !line.is_char_boundary(i) {
+                    i += 1;
+                }
                 let mut k = i;
                 while k < b.len() && matches!(b[k], b' ' | b'\t') {
                     k += 1;
@@ -260,15 +281,15 @@ fn lex_line(line: &str) -> Vec<(Range<usize>, Tok)> {
                 if i == start {
                     i += 1;
                 }
+                // Never split a multi-byte char: advance to a boundary.
+                while !line.is_char_boundary(i) {
+                    i += 1;
+                }
                 let tok = match &line[start..i] {
                     "true" | "false" => Tok::Bool,
                     "null" => Tok::Null,
                     _ => Tok::Plain,
                 };
-                // Never split a multi-byte char: advance to a boundary.
-                while !line.is_char_boundary(i) {
-                    i += 1;
-                }
                 spans.push((start..i, tok));
             }
         }
@@ -283,7 +304,8 @@ pub fn format_size(bytes: usize) -> String {
     }
     let mut v = bytes as f64 / 1024.0;
     for unit in ["KB", "MB", "GB"] {
-        if v < 1024.0 || unit == "GB" {
+        // Compare the rounded value so 1_048_575 becomes "1.0 MB", not "1024.0 KB".
+        if (v * 10.0).round() / 10.0 < 1024.0 || unit == "GB" {
             return format!("{v:.1} {unit}");
         }
         v /= 1024.0;
