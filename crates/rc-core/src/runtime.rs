@@ -1,0 +1,145 @@
+//! Per-environment runtime variables (captured tokens, `environment.set`),
+//! persisted in `.local/state.toml` and never committed.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use indexmap::IndexMap;
+use serde::{Deserialize, Serialize};
+use toml_edit::{DocumentMut, Item};
+
+use crate::collection::{LOCAL_DIR, ensure_local_ignored, write_atomic};
+use crate::error::FormatError;
+use crate::format::request::from_toml;
+use crate::format::write::{Schema, reconcile, to_document};
+
+const STATE_FILE: &str = "state.toml";
+
+/// Runtime values: one set per environment plus a collection-wide set.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RuntimeVars {
+    pub collection: IndexMap<String, String>,
+    pub env: IndexMap<String, IndexMap<String, String>>,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct FileState {
+    #[serde(skip_serializing_if = "FileRuntime::is_empty")]
+    runtime: FileRuntime,
+}
+
+/// Plain `collection` values come before the `env` tables.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct FileRuntime {
+    #[serde(skip_serializing_if = "IndexMap::is_empty")]
+    collection: IndexMap<String, String>,
+    #[serde(skip_serializing_if = "IndexMap::is_empty")]
+    env: IndexMap<String, IndexMap<String, String>>,
+}
+
+impl FileRuntime {
+    fn is_empty(&self) -> bool {
+        self.collection.is_empty() && self.env.is_empty()
+    }
+}
+
+fn state_file(root: &Path) -> PathBuf {
+    root.join(LOCAL_DIR).join(STATE_FILE)
+}
+
+impl RuntimeVars {
+    /// Read `.local/state.toml`; a missing file is an empty store.
+    pub fn load(root: &Path) -> Result<RuntimeVars, FormatError> {
+        let text = match fs::read_to_string(state_file(root)) {
+            Ok(t) => t,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) => return Err(FormatError::new(format!("cannot read {STATE_FILE}: {e}"))),
+        };
+        let state: FileState = from_toml(&text)?;
+        Ok(RuntimeVars {
+            collection: state.runtime.collection,
+            env: state.runtime.env,
+        })
+    }
+
+    /// Write `.local/state.toml` atomically, keeping tables other than
+    /// `runtime` (e.g. UI state) and the file's formatting.
+    pub fn save(&self, root: &Path) -> io::Result<()> {
+        ensure_local_ignored(root)?;
+        let file = state_file(root);
+        let existing = match fs::read_to_string(&file) {
+            Ok(t) => Some(t),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e),
+        };
+        let fresh = to_document(&FileState {
+            runtime: FileRuntime {
+                collection: self.collection.clone(),
+                env: self.env.clone(),
+            },
+        });
+        let text = match existing.and_then(|t| t.parse::<DocumentMut>().ok()) {
+            Some(mut doc) => {
+                reconcile(&mut doc, &fresh, &StateSchema);
+                doc.to_string()
+            }
+            None => fresh.to_string(),
+        };
+        write_atomic(&file, &text)
+    }
+
+    pub fn set_env(&mut self, env: &str, name: &str, value: String) {
+        self.env
+            .entry(env.to_string())
+            .or_default()
+            .insert(name.to_string(), value);
+    }
+
+    pub fn set_collection(&mut self, name: &str, value: String) {
+        self.collection.insert(name.to_string(), value);
+    }
+
+    pub fn env_vars(&self, env: &str) -> Option<&IndexMap<String, String>> {
+        self.env.get(env)
+    }
+
+    /// Remove `name` from `env`'s set and from the collection set.
+    pub fn clear_var(&mut self, env: &str, name: &str) {
+        self.collection.shift_remove(name);
+        if let Some(vars) = self.env.get_mut(env) {
+            vars.shift_remove(name);
+            if vars.is_empty() {
+                self.env.shift_remove(env);
+            }
+        }
+    }
+
+    pub fn clear_env(&mut self, env: &str) {
+        self.env.shift_remove(env);
+    }
+}
+
+/// Owns `runtime` and its whole subtree; any other top-level table is kept.
+/// An empty table equals the key being absent.
+struct StateSchema;
+
+impl Schema for StateSchema {
+    fn owns(&self, path: &[&str], key: &str) -> bool {
+        match path {
+            [] => key == "runtime",
+            _ => path[0] == "runtime",
+        }
+    }
+
+    fn ordered(&self, path: &[&str]) -> bool {
+        matches!(path, ["runtime", "collection"] | ["runtime", "env", _])
+    }
+
+    fn is_default(&self, _path: &[&str], _key: &str, item: &Item) -> bool {
+        matches!(item, Item::Table(_))
+            || matches!(item, Item::Value(toml_edit::Value::InlineTable(_)))
+    }
+}

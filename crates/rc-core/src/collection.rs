@@ -19,7 +19,7 @@ use crate::model::Request;
 const COLLECTION_FILE: &str = "collection.toml";
 const FOLDER_FILE: &str = "_folder.toml";
 const ENVIRONMENTS_DIR: &str = "environments";
-const LOCAL_DIR: &str = ".local";
+pub(crate) const LOCAL_DIR: &str = ".local";
 
 #[derive(Debug, Error)]
 pub enum LoadError {

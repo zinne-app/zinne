@@ -1,0 +1,119 @@
+use std::fs;
+
+use rc_core::runtime::RuntimeVars;
+use tempfile::TempDir;
+
+fn state_path(dir: &TempDir) -> std::path::PathBuf {
+    dir.path().join(".local").join("state.toml")
+}
+
+#[test]
+fn missing_state_is_empty() {
+    let dir = TempDir::new().unwrap();
+    let vars = RuntimeVars::load(dir.path()).unwrap();
+    assert!(vars.collection.is_empty());
+    assert!(vars.env.is_empty());
+}
+
+#[test]
+fn envs_are_isolated() {
+    let mut vars = RuntimeVars::default();
+    vars.set_env("local", "token", "A".into());
+    assert!(vars.env_vars("staging").is_none());
+    assert_eq!(vars.env_vars("local").unwrap()["token"], "A");
+}
+
+#[test]
+fn persist_roundtrip() {
+    let dir = TempDir::new().unwrap();
+    let mut vars = RuntimeVars::default();
+    vars.set_env("local", "token", "A".into());
+    vars.set_env("local", "id", "7".into());
+    vars.set_env("staging", "token", "B".into());
+    vars.set_collection("shared", "x".into());
+    vars.save(dir.path()).unwrap();
+
+    assert!(state_path(&dir).is_file());
+    let ignore = fs::read_to_string(dir.path().join(".gitignore")).unwrap();
+    assert!(ignore.lines().any(|l| l.trim() == ".local/"));
+
+    let loaded = RuntimeVars::load(dir.path()).unwrap();
+    assert_eq!(loaded.collection, vars.collection);
+    assert_eq!(loaded.env, vars.env);
+    let keys: Vec<_> = loaded.env_vars("local").unwrap().keys().collect();
+    assert_eq!(keys, ["token", "id"]);
+}
+
+#[test]
+fn preserves_foreign_tables() {
+    let dir = TempDir::new().unwrap();
+    fs::create_dir_all(dir.path().join(".local")).unwrap();
+    fs::write(state_path(&dir), "[ui]\ndock=\"right\"\n").unwrap();
+    let mut vars = RuntimeVars::load(dir.path()).unwrap();
+    vars.set_env("local", "token", "A".into());
+    vars.save(dir.path()).unwrap();
+    let text = fs::read_to_string(state_path(&dir)).unwrap();
+    assert!(text.contains("[ui]\ndock=\"right\""), "{text}");
+    assert!(text.contains("token"), "{text}");
+}
+
+#[test]
+fn clear_var_removes_both_layers() {
+    let mut vars = RuntimeVars::default();
+    vars.set_env("local", "token", "A".into());
+    vars.set_env("local", "keep", "K".into());
+    vars.set_collection("token", "C".into());
+    vars.clear_var("local", "token");
+    assert!(!vars.env_vars("local").unwrap().contains_key("token"));
+    assert!(vars.env_vars("local").unwrap().contains_key("keep"));
+    assert!(!vars.collection.contains_key("token"));
+
+    vars.clear_var("local", "keep");
+    assert!(
+        vars.env_vars("local").is_none(),
+        "empty env table is dropped"
+    );
+}
+
+#[test]
+fn clear_env_drops_the_environment() {
+    let mut vars = RuntimeVars::default();
+    vars.set_env("local", "token", "A".into());
+    vars.set_env("staging", "token", "B".into());
+    vars.clear_env("local");
+    assert!(vars.env_vars("local").is_none());
+    assert!(vars.env_vars("staging").is_some());
+}
+
+#[test]
+fn save_removes_cleared_vars_from_file() {
+    let dir = TempDir::new().unwrap();
+    let mut vars = RuntimeVars::default();
+    vars.set_env("local", "token", "A".into());
+    vars.set_env("local", "id", "7".into());
+    vars.set_env("staging", "token", "B".into());
+    vars.set_collection("token", "C".into());
+    vars.save(dir.path()).unwrap();
+
+    vars.clear_var("local", "token");
+    vars.clear_env("staging");
+    vars.save(dir.path()).unwrap();
+
+    let loaded = RuntimeVars::load(dir.path()).unwrap();
+    assert_eq!(loaded.env_vars("local").unwrap().len(), 1);
+    assert_eq!(loaded.env_vars("local").unwrap()["id"], "7");
+    assert!(loaded.env_vars("staging").is_none());
+    assert!(loaded.collection.is_empty());
+    let text = fs::read_to_string(state_path(&dir)).unwrap();
+    assert!(!text.contains("staging"), "{text}");
+    assert!(!text.contains("[runtime.collection]"), "{text}");
+}
+
+#[test]
+fn malformed_state_reports_line() {
+    let dir = TempDir::new().unwrap();
+    fs::create_dir_all(dir.path().join(".local")).unwrap();
+    fs::write(state_path(&dir), "[runtime.collection]\nx = \n").unwrap();
+    let err = RuntimeVars::load(dir.path()).unwrap_err();
+    assert_eq!(err.line, Some(2));
+}
