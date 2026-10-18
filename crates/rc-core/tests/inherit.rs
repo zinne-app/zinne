@@ -180,3 +180,71 @@ fn draft_in_missing_folders_uses_deepest_existing() {
     let e = resolve_effective(&c, &"r.toml".into(), &Request::default());
     assert_eq!(e.request.headers, vec![kv("C", "1", true)]);
 }
+
+#[test]
+fn repeated_headers_kept_within_level_and_replaced_across_levels() {
+    let c = build(
+        FolderMeta {
+            headers: vec![
+                kv("Accept", "c1", true),
+                kv("X-Keep", "k", true),
+                kv("accept", "c2", true),
+            ],
+            ..fm()
+        },
+        FolderMeta {
+            headers: vec![kv("ACCEPT", "f1", true), kv("Accept", "f2", true)],
+            ..fm()
+        },
+    );
+    // Folder level replaces both collection entries at the first one's position.
+    let e = resolve_effective(&c, &loc(), &Request::default());
+    assert_eq!(
+        e.request.headers,
+        vec![
+            kv("ACCEPT", "f1", true),
+            kv("Accept", "f2", true),
+            kv("X-Keep", "k", true)
+        ]
+    );
+
+    // Repeats within the request level are all kept, in order; a new name
+    // repeated around another one keeps its order when appended.
+    let req = Request {
+        headers: vec![
+            kv("Accept", "a", true),
+            kv("X-New", "1", true),
+            kv("Accept", "b", true),
+            kv("x-new", "2", true),
+            kv("Accept", "off", false),
+        ],
+        ..Request::default()
+    };
+    let e = resolve_effective(&c, &loc(), &req);
+    assert_eq!(
+        e.request.headers,
+        vec![
+            kv("Accept", "a", true),
+            kv("Accept", "b", true),
+            kv("X-Keep", "k", true),
+            kv("X-New", "1", true),
+            kv("x-new", "2", true),
+            kv("Accept", "off", false)
+        ]
+    );
+}
+
+#[test]
+fn repeated_headers_in_one_parsed_level() {
+    let req = rc_core::format::parse_request(
+        "name = \"R\"\nurl = \"http://x\"\n\n[headers]\nAccept = [\"a\", \"b\"]\n",
+    )
+    .unwrap();
+    assert_eq!(req.headers.len(), 2);
+    let c = build(fm(), fm());
+    let e = resolve_effective(&c, &loc(), &req);
+    assert_eq!(
+        e.request.headers,
+        vec![kv("Accept", "a", true), kv("Accept", "b", true)]
+    );
+}

@@ -284,3 +284,20 @@ async fn overhead_under_5ms() {
     println!("median overhead: {median:?}");
     assert!(median.as_millis() < 5, "median overhead {median:?}");
 }
+
+#[tokio::test]
+async fn repeated_request_header_sends_all_values() {
+    let srv = rc_testserver::spawn().await;
+    let (_d, c) = make_collection(
+        &srv.base_url,
+        &[(
+            "h.toml",
+            "name = \"H\"\nurl = \"{{baseUrl}}/echo\"\n\n[headers]\nAccept = [\"a\", \"b\"]\n",
+        )],
+    );
+    let mut rt = RuntimeVars::default();
+    let r = run_req(&c, "h.toml", Some("local"), &mut rt).await;
+    let resp = r.response.as_ref().expect("response ok");
+    let v: Value = serde_json::from_slice(&resp.body).unwrap();
+    assert_eq!(v["headers"]["accept"].as_str().unwrap(), "a, b");
+}

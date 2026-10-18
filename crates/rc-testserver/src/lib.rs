@@ -157,11 +157,15 @@ fn self_signed_localhost() -> (String, String) {
 async fn echo(req: Request) -> Response {
     let (parts, body) = req.into_parts();
     let mut headers = serde_json::Map::new();
-    for (k, v) in &parts.headers {
-        headers.insert(
-            k.as_str().to_owned(),
-            Value::String(String::from_utf8_lossy(v.as_bytes()).into_owned()),
-        );
+    // A repeated header reports all its values, joined with ", ".
+    for k in parts.headers.keys() {
+        let values: Vec<String> = parts
+            .headers
+            .get_all(k)
+            .iter()
+            .map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned())
+            .collect();
+        headers.insert(k.as_str().to_owned(), Value::String(values.join(", ")));
     }
     let is_multipart = parts
         .headers

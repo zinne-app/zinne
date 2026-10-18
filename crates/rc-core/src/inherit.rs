@@ -66,16 +66,33 @@ pub fn resolve_effective(
     }
 }
 
-/// Add the enabled `incoming` headers; one with the same name (ignoring case)
-/// replaces the earlier value in place, keeping its position, with the new casing.
+/// Merge one level's enabled `incoming` headers into `acc` (the shallower
+/// levels' result). A name present in `incoming` (ignoring case) replaces every
+/// earlier entry of that name: all of this level's entries of that name take
+/// the position of the first earlier one, in their own order. Names new to
+/// `acc` are appended in `incoming`'s order. Repeats within a level are kept.
 fn merge_enabled(acc: &mut Vec<KeyValue>, incoming: &[KeyValue]) {
-    for h in incoming.iter().filter(|h| h.enabled) {
-        match acc
-            .iter_mut()
-            .find(|e| e.name.eq_ignore_ascii_case(&h.name))
-        {
-            Some(slot) => *slot = h.clone(),
-            None => acc.push(h.clone()),
+    let own: Vec<&KeyValue> = incoming.iter().filter(|h| h.enabled).collect();
+    let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+    // Names of this level already placed over an earlier entry.
+    let mut placed: Vec<String> = Vec::new();
+    let mut merged = Vec::with_capacity(acc.len() + own.len());
+    for e in acc.drain(..) {
+        if !own.iter().any(|h| same(&h.name, &e.name)) {
+            merged.push(e);
+        } else if !placed.iter().any(|n| same(n, &e.name)) {
+            merged.extend(
+                own.iter()
+                    .filter(|h| same(&h.name, &e.name))
+                    .map(|h| (*h).clone()),
+            );
+            placed.push(e.name);
         }
     }
+    merged.extend(
+        own.iter()
+            .filter(|h| !placed.iter().any(|n| same(n, &h.name)))
+            .map(|h| (*h).clone()),
+    );
+    *acc = merged;
 }
