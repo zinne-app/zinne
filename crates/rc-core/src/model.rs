@@ -1,0 +1,133 @@
+use std::path::PathBuf;
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub enum Method {
+    #[default]
+    Get,
+    Post,
+    Put,
+    Patch,
+    Delete,
+    Head,
+    Options,
+    Custom(String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct KeyValue {
+    pub name: String,
+    pub value: String,
+    pub enabled: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub enum Body {
+    #[default]
+    None,
+    Json(String),
+    Text(String),
+    Xml(String),
+    FormUrlEncoded(Vec<KeyValue>),
+    Multipart(Vec<Part>),
+    File(PathBuf),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Part {
+    pub name: String,
+    pub value: PartValue,
+    pub enabled: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum PartValue {
+    Text(String),
+    File(PathBuf),
+}
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub enum Auth {
+    #[default]
+    Inherit,
+    None,
+    Bearer {
+        token: String,
+    },
+    Basic {
+        username: String,
+        password: String,
+    },
+    ApiKey {
+        key: String,
+        value: String,
+        location: ApiKeyLocation,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ApiKeyLocation {
+    Header,
+    Query,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum AssertOp {
+    Eq,
+    Neq,
+    Gt,
+    Lt,
+    Contains,
+    Matches,
+    Exists,
+    IsType,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Assert {
+    pub expr: String,
+    pub op: AssertOp,
+    pub value: Option<serde_json::Value>,
+    pub enabled: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Capture {
+    pub var: String,
+    pub from: String,
+    pub enabled: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Scripts {
+    pub pre: String,
+    pub post: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct RequestSettings {
+    pub timeout_ms: Option<u64>,
+    pub follow_redirects: Option<bool>,
+    pub skip_tls_verify: Option<bool>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Source {
+    pub openapi: String,
+    pub operation: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Request {
+    pub name: String,
+    pub method: Method,
+    pub url: String,
+    pub params: Vec<KeyValue>,
+    pub headers: Vec<KeyValue>,
+    pub auth: Auth,
+    pub body: Body,
+    pub asserts: Vec<Assert>,
+    pub captures: Vec<Capture>,
+    pub scripts: Scripts,
+    pub settings: RequestSettings,
+    pub source: Option<Source>,
+}

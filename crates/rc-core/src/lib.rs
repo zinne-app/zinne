@@ -1,5 +1,3 @@
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn it_builds() {}
-}
+pub mod error;
+pub mod format;
+pub mod model;

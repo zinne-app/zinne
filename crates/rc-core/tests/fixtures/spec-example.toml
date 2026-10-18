@@ -1,0 +1,33 @@
+name = "Login"
+method = "POST"
+url = "{{baseUrl}}/auth/login"
+
+[params]            # query params; plain table
+# page = "1"
+
+[headers]
+Content-Type = "application/json"
+
+[auth]
+type = "inherit"    # inherit | none | bearer | basic | apikey
+
+[body]
+type = "json"       # none | json | text | xml | form-urlencoded | multipart | file
+content = '''
+{ "email": "{{email}}", "password": "{{password}}" }
+'''
+
+[[assert]]
+expr = "res.status"
+op = "eq"
+value = 200
+
+[[capture]]
+var = "token"
+from = "res.body.access_token"
+
+[script]
+pre = ''''''
+post = '''
+pm.test("has token", () => pm.expect(pm.response.json().access_token).to.be.a("string"));
+'''
