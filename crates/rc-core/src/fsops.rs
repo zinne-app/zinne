@@ -209,6 +209,10 @@ impl Collection {
             return Err(not_found(dest_folder));
         }
         let new_path = dest_folder.join(last_component(path));
+        match node {
+            Node::Folder(_) => validate_folder_name(dest_folder, last_component(path))?,
+            Node::Request(_) => new_path.validate_request_path()?,
+        }
         if new_path.to_path(&self.root).symlink_metadata().is_ok() {
             return Err(already_exists(&new_path));
         }

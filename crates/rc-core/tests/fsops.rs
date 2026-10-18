@@ -297,3 +297,44 @@ fn slugify_cases() {
     assert_eq!(slugify("Ünïcode"), "n-code");
     assert_eq!(slugify("--a__b--"), "a-b");
 }
+
+#[test]
+fn move_validates_name_at_destination() {
+    let dir = sample_copy();
+    fs::remove_dir_all(dir.path().join("environments")).unwrap();
+    let mut c = Collection::load(dir.path()).unwrap();
+    c.create_folder(&p("auth"), "environments").unwrap();
+    let before = shape(&c);
+    let e = c
+        .move_to(&p("auth/environments"), &RelPath::root())
+        .unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::InvalidInput);
+    assert!(!dir.path().join("environments").exists());
+    assert!(dir.path().join("auth/environments").is_dir());
+    assert_eq!(shape(&c), before);
+}
+
+#[test]
+fn unknown_path_is_not_found() {
+    let dir = sample_copy();
+    let mut c = Collection::load(dir.path()).unwrap();
+    let nf = ErrorKind::NotFound;
+    assert_eq!(c.rename(&p("nope.toml"), "x").unwrap_err().kind(), nf);
+    assert_eq!(c.delete(&p("nope")).unwrap_err().kind(), nf);
+    assert_eq!(c.move_to(&p("auth"), &p("nope")).unwrap_err().kind(), nf);
+    assert_eq!(c.create_folder(&p("nope"), "x").unwrap_err().kind(), nf);
+}
+
+#[test]
+fn malformed_parent_folder_file_fails_without_changes() {
+    let dir = sample_copy();
+    let mut c = Collection::load(dir.path()).unwrap();
+    let file = dir.path().join("auth/_folder.toml");
+    fs::write(&file, "order = [\"login\"\n<<<<<<< broken\n").unwrap();
+    let before = shape(&c);
+    let e = c.rename(&p("auth/login.toml"), "signin").unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::InvalidData);
+    assert!(dir.path().join("auth/login.toml").is_file());
+    assert!(!dir.path().join("auth/signin.toml").exists());
+    assert_eq!(shape(&c), before);
+}
