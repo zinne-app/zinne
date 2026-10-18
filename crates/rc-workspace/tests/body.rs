@@ -209,3 +209,24 @@ fn fifty_mb_json_indexes_off_thread() {
     eprintln!("line(i) avg: {avg:?} ({total})");
     assert!(avg < Duration::from_micros(1), "line(i) avg {avg:?}");
 }
+
+#[test]
+fn prefix_spans_lex_only_the_clipped_part() {
+    // One huge JSON string value stays a single line after re-indenting.
+    let big = format!(r#"{{"k":"{}é"}}"#, "x".repeat(5000));
+    let doc = BodyDoc::build(big.as_bytes(), None);
+    let full = doc.line(1);
+    assert!(full.len() > 5000);
+    let prefix = doc.line_prefix(1, 100);
+    assert_eq!(prefix, &full[..100]);
+    let spans = doc.spans_prefix(1, 100);
+    assert_eq!(spans[0], (2..5, Tok::Key));
+    assert!(spans.iter().all(|(r, _)| r.end <= 100));
+    // The cut never splits a char: `é` is two bytes at 5008..5010.
+    assert_eq!(doc.line_prefix(1, 5009).len(), 5008);
+    // A short line is returned whole.
+    assert_eq!(doc.line_prefix(0, 100), "{");
+    assert_eq!(doc.spans_prefix(0, 100), doc.spans(0));
+    let text = BodyDoc::build(b"plain text", Some("text/plain"));
+    assert_eq!(text.spans_prefix(0, 5), vec![(0..5, Tok::Plain)]);
+}

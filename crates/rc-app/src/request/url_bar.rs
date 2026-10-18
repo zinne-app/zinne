@@ -27,7 +27,7 @@ use rc_workspace::workspace::{RunState, TabId};
 use crate::model::WorkspaceModel;
 
 /// What a secret's value shows until it is revealed.
-const MASK: &str = "••••••";
+pub(crate) const MASK: &str = "••••••";
 
 /// The method choices: the known methods, any custom one in use, and while
 /// searching, the typed text as a custom method.

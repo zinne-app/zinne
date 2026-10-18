@@ -23,6 +23,7 @@ use crate::actions::{
 use crate::model::WorkspaceModel;
 use crate::request::url_bar::UrlBar;
 use crate::request::{RequestEditor, TabBar, cycle_tab};
+use crate::response::ResponseDock;
 use crate::sidebar::Sidebar;
 use crate::theme::apply_theme;
 
@@ -35,6 +36,7 @@ pub struct Shell {
     tab_bar: Entity<TabBar>,
     url_bar: Entity<UrlBar>,
     request_editor: Entity<RequestEditor>,
+    response_dock: Entity<ResponseDock>,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -50,6 +52,7 @@ impl Shell {
         let tab_bar = cx.new(|cx| TabBar::new(model.clone(), window, cx));
         let url_bar = cx.new(|cx| UrlBar::new(model.clone(), window, cx));
         let request_editor = cx.new(|cx| RequestEditor::new(model.clone(), window, cx));
+        let response_dock = cx.new(|cx| ResponseDock::new(model.clone(), window, cx));
         let subscriptions = vec![
             cx.observe(&model, |_, _, cx| cx.notify()),
             cx.observe_window_appearance(window, |this, window, cx| {
@@ -63,6 +66,7 @@ impl Shell {
             tab_bar,
             url_bar,
             request_editor,
+            response_dock,
             focus,
             _subscriptions: subscriptions,
         }
@@ -78,6 +82,10 @@ impl Shell {
 
     pub fn request_editor(&self) -> &Entity<RequestEditor> {
         &self.request_editor
+    }
+
+    pub fn response_dock(&self) -> &Entity<ResponseDock> {
+        &self.response_dock
     }
 
     fn active_tab(&self, cx: &App) -> Option<TabId> {
@@ -216,7 +224,11 @@ impl Shell {
             .size_full()
             .child(self.url_bar.clone())
             .child(div().flex_1().min_h_0().child(self.request_editor.clone()));
-        let dock = div().id("response-dock").test_support().size_full();
+        let dock = div()
+            .id("response-dock")
+            .test_support()
+            .size_full()
+            .child(self.response_dock.clone());
         match ws.settings().dock {
             DockSide::Right => h_resizable("editor-dock")
                 .child(resizable_panel().child(editor))

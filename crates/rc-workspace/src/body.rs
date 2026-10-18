@@ -96,6 +96,31 @@ impl BodyDoc {
         line.strip_suffix('\r').unwrap_or(line)
     }
 
+    /// At most the first `max_bytes` of line `i`, cut back to a char
+    /// boundary. Panics when out of range.
+    pub fn line_prefix(&self, i: usize, max_bytes: usize) -> &str {
+        let line = self.line(i);
+        if line.len() <= max_bytes {
+            return line;
+        }
+        let mut end = max_bytes;
+        while !line.is_char_boundary(end) {
+            end -= 1;
+        }
+        &line[..end]
+    }
+
+    /// Token spans of [`BodyDoc::line_prefix`]: only the prefix is lexed, so
+    /// a huge line costs no more than `max_bytes`.
+    pub fn spans_prefix(&self, i: usize, max_bytes: usize) -> Vec<(Range<usize>, Tok)> {
+        let line = self.line_prefix(i, max_bytes);
+        if self.kind == BodyKind::Json {
+            lex_line(line)
+        } else {
+            vec![(0..line.len(), Tok::Plain)]
+        }
+    }
+
     /// Full (pretty) text, for copy.
     pub fn text(&self) -> &str {
         &self.text
@@ -104,12 +129,7 @@ impl BodyDoc {
     /// Token spans of line `i` (byte ranges within the line). Non-JSON bodies
     /// get a single `Plain` span.
     pub fn spans(&self, i: usize) -> Vec<(Range<usize>, Tok)> {
-        let line = self.line(i);
-        if self.kind == BodyKind::Json {
-            lex_line(line)
-        } else {
-            vec![(0..line.len(), Tok::Plain)]
-        }
+        self.spans_prefix(i, usize::MAX)
     }
 
     /// Non-overlapping matches as `(line, byte range within the line)`.

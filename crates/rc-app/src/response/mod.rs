@@ -1,0 +1,327 @@
+//! The response dock for the active tab: a status line, then the Body,
+//! Headers, Tests and Timeline tabs over the tab's last result.
+
+pub mod body_view;
+pub mod headers;
+pub mod tests_tab;
+pub mod timeline;
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::tab::{Tab as DockTabItem, TabBar as DockTabBar};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::{
+    AnyElement, App, AppContext as _, Context, Entity, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Task, TestSupportExt as _, Window, div, prelude::FluentBuilder as _,
+};
+use rc_runner::RunResult;
+use rc_workspace::body::status_line;
+use rc_workspace::commands::CommandId;
+use rc_workspace::workspace::{RunState, TabId};
+
+use crate::model::WorkspaceModel;
+use crate::shell::{empty_state, hint};
+use body_view::BodyView;
+
+/// How often the elapsed time of a running request is redrawn.
+const TICK: Duration = Duration::from_millis(100);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DockTab {
+    Body,
+    Headers,
+    Tests,
+    Timeline,
+}
+
+impl DockTab {
+    pub const ALL: [DockTab; 4] = [
+        DockTab::Body,
+        DockTab::Headers,
+        DockTab::Tests,
+        DockTab::Timeline,
+    ];
+
+    /// The tab's label; Tests adds its row count when there are rows.
+    pub fn label(self, result: Option<&RunResult>) -> String {
+        match self {
+            DockTab::Body => "Body".to_string(),
+            DockTab::Headers => "Headers".to_string(),
+            DockTab::Tests => match result.map_or(0, |r| r.asserts.len() + r.captures.len()) {
+                0 => "Tests".to_string(),
+                n => format!("Tests ({n})"),
+            },
+            DockTab::Timeline => "Timeline".to_string(),
+        }
+    }
+}
+
+/// The status colour by class: 2xx success, 3xx accent, 4xx warning,
+/// 5xx (and anything else) danger.
+pub fn status_color(status: u16, cx: &App) -> Hsla {
+    let theme = cx.theme();
+    match status {
+        200..=299 => theme.success,
+        300..=399 => theme.accent,
+        400..=499 => theme.warning,
+        _ => theme.danger,
+    }
+}
+
+/// The status line of a result and its colour: `200 OK · 42 ms · 1.2 KB`,
+/// or `Error: …` in the danger colour.
+fn status_view(result: &RunResult, cx: &App) -> (String, Hsla) {
+    match &result.response {
+        Ok(resp) => (
+            status_line(resp.status, &resp.reason, resp.elapsed, resp.body.len()),
+            status_color(resp.status, cx),
+        ),
+        Err(e) => (format!("Error: {e}"), cx.theme().danger),
+    }
+}
+
+pub struct ResponseDock {
+    model: Entity<WorkspaceModel>,
+    body: Entity<BodyView>,
+    active: DockTab,
+    /// The result whose body the body view holds, and its tab.
+    shown: Option<(TabId, Arc<RunResult>)>,
+    /// When each running tab's current run started.
+    starts: HashMap<TabId, (u64, Instant)>,
+    /// Redraws the elapsed time while the active tab's run is in flight.
+    ticker: Option<Task<()>>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl ResponseDock {
+    pub fn new(model: Entity<WorkspaceModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let body = cx.new(|cx| BodyView::new(window, cx));
+        let subscriptions = vec![cx.observe(&model, |this, _, cx| this.sync(cx))];
+        let mut dock = ResponseDock {
+            model,
+            body,
+            active: DockTab::Body,
+            shown: None,
+            starts: HashMap::new(),
+            ticker: None,
+            _subscriptions: subscriptions,
+        };
+        dock.sync(cx);
+        dock
+    }
+
+    pub fn body_view(&self) -> &Entity<BodyView> {
+        &self.body
+    }
+
+    pub fn select(&mut self, tab: DockTab, cx: &mut Context<Self>) {
+        self.active = tab;
+        cx.notify();
+    }
+
+    pub fn tab_labels(&self, _: &App) -> Vec<String> {
+        let result = self.shown.as_ref().map(|(_, r)| r.as_ref());
+        DockTab::ALL.iter().map(|t| t.label(result)).collect()
+    }
+
+    /// The colour of the status line of the shown result.
+    pub fn status_color(&self, cx: &App) -> Option<Hsla> {
+        self.shown.as_ref().map(|(_, r)| status_view(r, cx).1)
+    }
+
+    /// Follow the active tab: note run start times, tick while it runs, and
+    /// hand a new result's body to the body view.
+    fn sync(&mut self, cx: &mut Context<Self>) {
+        let ws = &self.model.read(cx).ws;
+        self.starts.retain(|t, (id, _)| {
+            matches!(ws.tab(*t).map(|t| &t.run), Some(RunState::Running { run_id, .. }) if run_id == id)
+        });
+        for tab in ws.tabs() {
+            if let RunState::Running { run_id, .. } = tab.run {
+                self.starts
+                    .entry(tab.id)
+                    .or_insert_with(|| (run_id, Instant::now()));
+            }
+        }
+        let active = ws.active_tab().and_then(|t| ws.tab(t));
+        let running = active.is_some_and(|t| matches!(t.run, RunState::Running { .. }));
+        let done = active.and_then(|t| match &t.run {
+            RunState::Done(result) => Some((t.id, Arc::clone(result))),
+            _ => None,
+        });
+
+        if !running {
+            self.ticker = None;
+        } else if self.ticker.is_none() {
+            self.ticker = Some(cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(TICK).await;
+                    if this.update(cx, |_, cx| cx.notify()).is_err() {
+                        break;
+                    }
+                }
+            }));
+        }
+
+        let unchanged = match (&done, &self.shown) {
+            (Some((t, r)), Some((st, sr))) => t == st && Arc::ptr_eq(r, sr),
+            (None, None) => true,
+            _ => false,
+        };
+        if !unchanged {
+            let body = done.as_ref().and_then(|(_, r)| r.response.as_ref().ok());
+            let body = body.map(|resp| {
+                let content_type = resp
+                    .headers
+                    .iter()
+                    .find(|(n, _)| n.eq_ignore_ascii_case("content-type"))
+                    .map(|(_, v)| v.clone());
+                (resp.body.clone(), content_type)
+            });
+            self.body.update(cx, |view, cx| match body {
+                Some((bytes, content_type)) => view.set_body(bytes, content_type, cx),
+                None => view.clear(cx),
+            });
+            self.shown = done;
+        }
+        cx.notify();
+    }
+
+    fn render_status(&self, tab: TabId, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let row = h_flex().gap_2().px_2().py_1().text_sm();
+        if let Some((_, start)) = self.starts.get(&tab) {
+            let text = format!("Running · {:.1} s", start.elapsed().as_secs_f32());
+            return row
+                .child(
+                    div()
+                        .id("response-spinner")
+                        .test_support()
+                        .child(Spinner::new().small()),
+                )
+                .child(
+                    div()
+                        .id("response-status")
+                        .aria_label(text.clone())
+                        .test_support()
+                        .text_color(theme.muted_foreground)
+                        .child(text),
+                )
+                .into_any_element();
+        }
+        let Some((_, result)) = &self.shown else {
+            return row.into_any_element();
+        };
+        let (text, color) = status_view(result, cx);
+        let unresolved = (!result.unresolved.is_empty())
+            .then(|| format!("Unresolved: {}", result.unresolved.join(", ")));
+        let warning = cx.theme().warning;
+        v_flex()
+            .child(
+                row.child(
+                    div()
+                        .id("response-status")
+                        .aria_label(SharedString::from(text.clone()))
+                        .test_support()
+                        .text_color(color)
+                        .child(text),
+                ),
+            )
+            .when_some(unresolved, |el, text| {
+                el.child(
+                    div()
+                        .id("response-unresolved")
+                        .aria_label(SharedString::from(text.clone()))
+                        .test_support()
+                        .px_2()
+                        .text_sm()
+                        .text_color(warning)
+                        .child(text),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn render_content(&self, tab: TabId, cx: &mut Context<Self>) -> AnyElement {
+        let Some((_, result)) = &self.shown else {
+            return div().into_any_element();
+        };
+        let scrolled = |content: AnyElement| {
+            div()
+                .id("dock-content")
+                .size_full()
+                .overflow_y_scroll()
+                .p_2()
+                .child(content)
+                .into_any_element()
+        };
+        match self.active {
+            DockTab::Body => div()
+                .size_full()
+                .child(self.body.clone())
+                .into_any_element(),
+            DockTab::Headers => {
+                let headers = result.response.as_ref().map_or(&[][..], |r| &r.headers);
+                scrolled(headers::render(headers, cx))
+            }
+            DockTab::Tests => scrolled(tests_tab::render(result, cx)),
+            DockTab::Timeline => {
+                let secret = timeline::secret_headers(&self.model.read(cx).ws, tab);
+                scrolled(timeline::render(result, &secret, cx))
+            }
+        }
+    }
+}
+
+impl Render for ResponseDock {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let ws = &self.model.read(cx).ws;
+        let tab = ws
+            .active_tab()
+            .and_then(|t| ws.tab(t))
+            .filter(|t| !matches!(t.run, RunState::Idle))
+            .map(|t| t.id);
+        let Some(tab) = tab else {
+            return empty_state(
+                "response-empty",
+                format!(
+                    "Send the request to see its response ({})",
+                    hint(CommandId::Send)
+                ),
+                cx,
+            );
+        };
+        let selected = DockTab::ALL
+            .iter()
+            .position(|t| *t == self.active)
+            .unwrap_or(0);
+        let tabs = self
+            .tab_labels(cx)
+            .into_iter()
+            .map(|label| DockTabItem::new().label(label));
+        v_flex()
+            .id("response")
+            .size_full()
+            .child(self.render_status(tab, cx))
+            .when(self.shown.is_some(), |el| {
+                el.child(
+                    DockTabBar::new("dock-tabs")
+                        .underline()
+                        .px_2()
+                        .selected_index(selected)
+                        .on_click(
+                            cx.listener(|this, ix: &usize, _, cx| {
+                                this.select(DockTab::ALL[*ix], cx)
+                            }),
+                        )
+                        .children(tabs),
+                )
+                .child(div().flex_1().min_h_0().child(self.render_content(tab, cx)))
+            })
+            .into_any_element()
+    }
+}

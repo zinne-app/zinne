@@ -7,6 +7,10 @@ license = "GPL-3.0-or-later"
 [dependencies]
 rc-core = { workspace = true }
 rc-workspace = { workspace = true }
+rc-runner = { workspace = true }
+rc-http = { workspace = true }
+bytes = { workspace = true }
+dirs = { workspace = true }
 serde_json = { workspace = true }
 gpui-kit = { version = "=0.7.3", features = ["tree-sitter", "tree-sitter-javascript", "tree-sitter-toml"] }
 
@@ -14,5 +18,3 @@ gpui-kit = { version = "=0.7.3", features = ["tree-sitter", "tree-sitter-javascr
 gpui-kit = { version = "=0.7.3", features = ["test-support"] }
 tempfile = { workspace = true }
 rc-testserver = { workspace = true }
-rc-http = { workspace = true }
-rc-runner = { workspace = true }

@@ -1,0 +1,521 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use bytes::Bytes;
+use gpui_kit::base::Root;
+use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{
+    AppContext as _, Entity, Focusable as _, HighlightStyle, TestAppContext, VisualTestContext,
+    hsla,
+};
+use rc_app::actions::keymap;
+use rc_app::model::{RunnerGlobal, WorkspaceModel};
+use rc_app::response::body_view::{BodyView, row_highlights};
+use rc_app::response::{DockTab, ResponseDock, status_color};
+use rc_app::shell::Shell;
+use rc_app::theme::load_themes;
+use rc_core::collection::RelPath;
+use rc_core::model::{Assert, AssertOp, Auth, KeyValue, Request};
+use rc_runner::RunResult;
+use rc_testserver::TestServer;
+use rc_workspace::body::{Tok, status_line};
+use rc_workspace::runs::Runner;
+use rc_workspace::settings::{ProxyPref, Settings};
+use rc_workspace::workspace::{CollectionId, RunState, TabId, Workspace};
+use serde_json::json;
+use tempfile::TempDir;
+
+fn p(s: &str) -> RelPath {
+    RelPath::from(s)
+}
+
+fn kv(name: &str, value: &str) -> KeyValue {
+    KeyValue {
+        name: name.to_string(),
+        value: value.to_string(),
+        enabled: true,
+    }
+}
+
+struct Setup<'a> {
+    dir: TempDir,
+    c: CollectionId,
+    model: Entity<WorkspaceModel>,
+    dock: Entity<ResponseDock>,
+    vcx: &'a mut VisualTestContext,
+    base_url: String,
+    /// Keeps the test server, and the HTTP runtime it runs on, alive.
+    _server: (TestServer, Arc<Runner>),
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let dest = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &dest);
+        } else {
+            fs::copy(entry.path(), dest).unwrap();
+        }
+    }
+}
+
+fn rewrite(root: &Path, rel: &str, from: &str, to: &str) {
+    let file = p(rel).to_path(root);
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(text.contains(from), "{rel} has no `{from}`");
+    fs::write(&file, text.replace(from, to)).unwrap();
+}
+
+fn init(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        load_themes(cx);
+        cx.bind_keys(keymap());
+    });
+}
+
+/// The shell over a copy of `sample-api` with `local` active, its
+/// `baseUrl`s pointing at a test server on an installed HTTP runtime.
+fn open(cx: &mut TestAppContext) -> Setup<'_> {
+    init(cx);
+    let dir = TempDir::new().unwrap();
+    let fixture =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../rc-core/tests/fixtures/sample-api");
+    copy_dir(&fixture, dir.path());
+    let runner = Arc::new(Runner::new().unwrap());
+    let server = runner.handle().block_on(rc_testserver::spawn());
+    for (rel, url) in [
+        ("collection.toml", "https://api.example.com"),
+        ("environments/local.toml", "http://localhost:8080"),
+    ] {
+        rewrite(dir.path(), rel, url, &server.base_url);
+    }
+    rewrite(dir.path(), "auth/login.toml", "/auth/login", "/login");
+    cx.executor().allow_parking();
+    cx.update(|cx| cx.set_global(RunnerGlobal(Arc::clone(&runner))));
+    let mut settings = Settings::default();
+    settings.http.proxy = ProxyPref::Off;
+    let mut ws = Workspace::new(settings);
+    let c = ws.open_collection(dir.path()).unwrap();
+    ws.set_active_env(c, Some("local".to_string()));
+    let model = cx.new(|_| WorkspaceModel::new(ws, None));
+    let shell_model = model.clone();
+    let (root, vcx) = cx.add_window_view(move |window, cx| {
+        let shell = cx.new(|cx| Shell::new(shell_model, window, cx));
+        Root::new(shell, window, cx)
+    });
+    let shell = vcx.update(|_, cx| root.read(cx).view().clone().downcast::<Shell>().unwrap());
+    let dock = vcx.update(|_, cx| shell.read(cx).response_dock().clone());
+    vcx.run_until_parked();
+    Setup {
+        dir,
+        c,
+        model,
+        dock,
+        vcx,
+        base_url: server.base_url.clone(),
+        _server: (server, runner),
+    }
+}
+
+fn open_tab(s: &mut Setup, path: &str) -> TabId {
+    let c = s.c;
+    let t = s.model.update(s.vcx, |m, cx| {
+        let t = m.ws.open_request(c, &p(path)).unwrap();
+        cx.notify();
+        t
+    });
+    s.vcx.run_until_parked();
+    t
+}
+
+fn edit(s: &mut Setup, t: TabId, f: impl FnOnce(&mut Request)) {
+    s.model.update(s.vcx, |m, cx| {
+        m.ws.update_draft(t, f);
+        cx.notify();
+    });
+}
+
+fn send(s: &mut Setup, t: TabId) {
+    s.model.update(s.vcx, |m, cx| m.send(t, cx));
+}
+
+fn label(vcx: &mut VisualTestContext, id: impl Into<gpui_kit::ElementId>) -> Option<String> {
+    let id = id.into();
+    vcx.update(|window, cx| {
+        window.render_frame(cx);
+        window
+            .try_find(id)
+            .and_then(|e| e.label().map(str::to_string))
+    })
+}
+
+fn exists(vcx: &mut VisualTestContext, id: impl Into<gpui_kit::ElementId>) -> bool {
+    let id = id.into();
+    vcx.update(|window, cx| {
+        window.render_frame(cx);
+        window.try_find(id).is_some()
+    })
+}
+
+/// The labels of `(prefix, 0..)` up to the first missing one.
+fn labels(vcx: &mut VisualTestContext, prefix: &'static str) -> Vec<String> {
+    (0..)
+        .map_while(|ix: usize| label(vcx, (prefix, ix)))
+        .collect::<Vec<_>>()
+}
+
+/// Let GPUI and the tokio runtime work until the tab's run is done, then
+/// until the dock has formatted the body.
+fn wait_done(s: &mut Setup, t: TabId) -> Arc<RunResult> {
+    let start = Instant::now();
+    loop {
+        s.vcx.run_until_parked();
+        let state = s
+            .model
+            .read_with(s.vcx, |m, _| m.ws.tab(t).unwrap().run.clone());
+        if let RunState::Done(result) = state {
+            s.vcx.run_until_parked();
+            return result;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "run still {state:?}"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn select(s: &mut Setup, tab: DockTab) {
+    s.dock.update(s.vcx, |d, cx| d.select(tab, cx));
+}
+
+#[gpui_kit::test]
+fn status_line_shown_after_run(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    let t = open_tab(&mut s, "users/list.toml");
+    assert!(exists(s.vcx, "response-empty"));
+
+    // While running: a spinner and the elapsed time.
+    edit(&mut s, t, |r| r.url = "{{baseUrl}}/slow/300".to_string());
+    send(&mut s, t);
+    s.vcx.run_until_parked();
+    let running = label(s.vcx, "response-status").unwrap();
+    assert!(running.starts_with("Running · "), "{running}");
+    assert!(running.ends_with(" s"), "{running}");
+    assert!(exists(s.vcx, "response-spinner"));
+    wait_done(&mut s, t);
+    assert!(!exists(s.vcx, "response-spinner"));
+
+    edit(&mut s, t, |r| {
+        r.url = "{{baseUrl}}/bytes/1500".to_string();
+        r.params.clear();
+    });
+    send(&mut s, t);
+    let result = wait_done(&mut s, t);
+    let resp = result.response.as_ref().unwrap();
+    let expected = status_line(200, "OK", resp.elapsed, 1500);
+    assert!(expected.ends_with(" · 1.5 KB"), "{expected}");
+    assert_eq!(label(s.vcx, "response-status"), Some(expected));
+    let (color, success) = s
+        .vcx
+        .update(|_, cx| (s.dock.read(cx).status_color(cx), cx.theme().success));
+    assert_eq!(color, Some(success));
+    assert!(!exists(s.vcx, "response-unresolved"));
+
+    // 4xx is a warning.
+    edit(&mut s, t, |r| r.url = "{{baseUrl}}/status/404".to_string());
+    send(&mut s, t);
+    wait_done(&mut s, t);
+    let status = label(s.vcx, "response-status").unwrap();
+    assert!(status.starts_with("404 Not Found · "), "{status}");
+    assert!(exists(s.vcx, "body-message"));
+    assert_eq!(label(s.vcx, "body-message").as_deref(), Some("Empty body"));
+
+    // Colour by class.
+    s.vcx.update(|_, cx| {
+        let theme = cx.theme();
+        assert_eq!(status_color(200, cx), theme.success);
+        assert_eq!(status_color(204, cx), theme.success);
+        assert_eq!(status_color(302, cx), theme.accent);
+        assert_eq!(status_color(404, cx), theme.warning);
+        assert_eq!(status_color(503, cx), theme.danger);
+    });
+}
+
+#[gpui_kit::test]
+fn binary_body_shows_size_and_save(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    let t = open_tab(&mut s, "users/list.toml");
+    edit(&mut s, t, |r| {
+        r.url = "{{baseUrl}}/bytes/2048".to_string();
+        r.params.clear();
+    });
+    send(&mut s, t);
+    let result = wait_done(&mut s, t);
+    let raw = result.response.as_ref().unwrap().body.clone();
+    assert_eq!(
+        label(s.vcx, "body-message").as_deref(),
+        Some("Binary body · 2.0 KB")
+    );
+    assert!(!exists(s.vcx, "body-copy"));
+    assert!(exists(s.vcx, "body-save"));
+
+    let target = s.dir.path().join("saved.bin");
+    s.vcx.update(|window, cx| window.click("body-save", cx));
+    s.vcx.run_until_parked();
+    assert!(s.vcx.did_prompt_for_new_path());
+    let chosen = target.clone();
+    s.vcx.simulate_new_path_selection(move |_| Some(chosen));
+    s.vcx.run_until_parked();
+    assert_eq!(fs::read(&target).unwrap(), raw.to_vec());
+}
+
+/// A window holding only a body view.
+fn body_window(cx: &mut TestAppContext) -> (Entity<BodyView>, &mut VisualTestContext) {
+    init(cx);
+    let (root, vcx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| BodyView::new(window, cx));
+        Root::new(view, window, cx)
+    });
+    let view = vcx.update(|_, cx| root.read(cx).view().clone().downcast::<BodyView>().unwrap());
+    (view, vcx)
+}
+
+#[gpui_kit::test]
+fn body_renders_only_visible_rows(cx: &mut TestAppContext) {
+    let (view, vcx) = body_window(cx);
+    let text: String = (0..100_000).map(|i| format!("line {i}\n")).collect();
+    let body = Bytes::from(text);
+    view.update(vcx, |v, cx| {
+        v.set_body(body.clone(), Some("text/plain".into()), cx)
+    });
+    // Formatting runs off the UI thread; until it lands the view says so.
+    assert_eq!(label(vcx, "body-message").as_deref(), Some("Formatting…"));
+    vcx.run_until_parked();
+    assert_eq!(view.read_with(vcx, |v, _| v.line_count()), Some(100_000));
+    assert!(!exists(vcx, "body-message"));
+
+    let built = view.read_with(vcx, |v, _| v.rows_built());
+    assert!(built > 0 && built < 200, "built {built} rows");
+    assert!(exists(vcx, ("body-row", 0usize)));
+    assert!(!exists(vcx, ("body-row", 99_999usize)));
+    let rendered = vcx.update(|window, cx| {
+        window.render_frame(cx);
+        (0..1000usize)
+            .filter(|ix| window.try_find(("body-row", *ix)).is_some())
+            .count()
+    });
+    assert!(rendered > 0 && rendered < 200, "rendered {rendered} rows");
+
+    // A newer body supersedes one still being formatted.
+    view.update(vcx, |v, cx| {
+        v.set_body(body.clone(), Some("text/plain".into()), cx);
+        v.set_body(Bytes::from_static(b"a\nb\n"), None, cx);
+    });
+    vcx.run_until_parked();
+    assert_eq!(view.read_with(vcx, |v, _| v.line_count()), Some(2));
+
+    // A huge single line renders clipped, with an ellipsis.
+    let line = Bytes::from("y".repeat(10_000_000));
+    view.update(vcx, |v, cx| v.set_body(line, Some("text/plain".into()), cx));
+    vcx.run_until_parked();
+    let row = label(vcx, ("body-row", 0usize)).unwrap();
+    assert!(row.len() < 2100 && row.ends_with('…'), "{}", row.len());
+}
+
+#[gpui_kit::test]
+fn search_counts_matches(cx: &mut TestAppContext) {
+    let (view, vcx) = body_window(cx);
+    let items: Vec<_> = (0..17).map(|i| json!({"id": i, "name": "n"})).collect();
+    let body = Bytes::from(serde_json::to_vec(&items).unwrap());
+    view.update(vcx, |v, cx| {
+        v.set_body(body, Some("application/json".into()), cx)
+    });
+    vcx.run_until_parked();
+    assert_eq!(view.read_with(vcx, |v, _| v.match_label()), None);
+
+    // ⌘F (FindInBody) focuses the search field.
+    vcx.update(|window, cx| view.read(cx).focus_handle(cx).focus(window, cx));
+    vcx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-f"
+    } else {
+        "ctrl-f"
+    });
+    vcx.simulate_input("ID");
+    vcx.run_until_parked();
+    let match_label = |vcx: &mut VisualTestContext| label(vcx, "match-count");
+    assert_eq!(match_label(vcx).as_deref(), Some("1 / 17"));
+    vcx.simulate_keystrokes("enter");
+    vcx.run_until_parked();
+    assert_eq!(match_label(vcx).as_deref(), Some("2 / 17"));
+    vcx.simulate_keystrokes("shift-enter shift-enter shift-enter");
+    vcx.run_until_parked();
+    assert_eq!(match_label(vcx).as_deref(), Some("16 / 17"));
+    vcx.simulate_keystrokes("enter enter");
+    vcx.run_until_parked();
+    assert_eq!(match_label(vcx).as_deref(), Some("1 / 17"));
+
+    vcx.simulate_input("x");
+    vcx.run_until_parked();
+    assert_eq!(match_label(vcx).as_deref(), Some("0 / 0"));
+
+    // Copy puts the whole formatted text on the clipboard.
+    let text = view.read_with(vcx, |v, _| v.text().unwrap());
+    vcx.update(|window, cx| window.click("body-copy", cx));
+    let copied = vcx.read_from_clipboard().and_then(|c| c.text());
+    assert_eq!(copied, Some(text.clone()));
+    assert!(text.contains("\n  {\n    \"id\": 0,"), "{text}");
+}
+
+#[gpui_kit::test]
+fn tests_tab_summary(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    let t = open_tab(&mut s, "auth/login.toml");
+    let assert = |expr: &str, value: serde_json::Value| Assert {
+        expr: expr.to_string(),
+        op: AssertOp::Eq,
+        value: Some(value),
+        enabled: true,
+    };
+    edit(&mut s, t, |r| {
+        r.asserts = vec![
+            assert("res.status", json!(200)),
+            assert("res.body.access_token", json!("T1")),
+            assert("res.status", json!(404)),
+        ];
+    });
+    send(&mut s, t);
+    wait_done(&mut s, t);
+    let tabs = s.dock.read_with(s.vcx, |d, cx| d.tab_labels(cx));
+    assert_eq!(tabs, ["Body", "Headers", "Tests (4)", "Timeline"]);
+    select(&mut s, DockTab::Tests);
+    assert_eq!(
+        label(s.vcx, "tests-summary").as_deref(),
+        Some("2 passed · 1 failed")
+    );
+    let rows = labels(s.vcx, "assert-row");
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0], "✓ res.status eq 200");
+    assert_eq!(rows[1], "✓ res.body.access_token eq \"T1\"");
+    assert_eq!(rows[2], "✗ expected res.status eq 404, got 200");
+    assert_eq!(labels(s.vcx, "capture-row"), ["token ← T1"]);
+
+    select(&mut s, DockTab::Headers);
+    let headers = labels(s.vcx, "header-row");
+    assert!(
+        headers.contains(&"content-type: application/json".to_string()),
+        "{headers:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn timeline_lists_hops(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    let t = open_tab(&mut s, "users/list.toml");
+    edit(&mut s, t, |r| {
+        r.url = "{{baseUrl}}/redirect/2".to_string();
+        r.params.clear();
+        r.headers = vec![kv("X-Pass", "{{password}}"), kv("X-Mail", "{{email}}")];
+        r.auth = Auth::Basic {
+            username: "{{email}}".to_string(),
+            password: "{{password}}".to_string(),
+        };
+    });
+    send(&mut s, t);
+    let result = wait_done(&mut s, t);
+    let elapsed = result.response.as_ref().unwrap().elapsed.as_millis();
+    select(&mut s, DockTab::Timeline);
+    let base = s.base_url.clone();
+    assert_eq!(
+        labels(s.vcx, "hop"),
+        [
+            format!("302 → {base}/redirect/2"),
+            format!("302 → {base}/redirect/1"),
+        ]
+    );
+    assert_eq!(
+        label(s.vcx, "final-status"),
+        Some(format!("200 OK · {base}/echo"))
+    );
+    assert_eq!(
+        label(s.vcx, "total-time"),
+        Some(format!("Total · {elapsed} ms"))
+    );
+    assert_eq!(
+        label(s.vcx, "sent-request"),
+        Some(format!("GET {base}/redirect/2"))
+    );
+    let headers = labels(s.vcx, "sent-header");
+    for expected in [
+        "Accept: application/json",
+        "X-Pass: ••••••",
+        "X-Mail: dev@example.com",
+        "Authorization: ••••••",
+    ] {
+        assert!(headers.contains(&expected.to_string()), "{headers:?}");
+    }
+    assert!(!headers.iter().any(|h| h.contains("hunter2")));
+}
+
+#[gpui_kit::test]
+fn error_result_shows_error_text(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    let t = open_tab(&mut s, "users/list.toml");
+    edit(&mut s, t, |r| {
+        r.url = "http://127.0.0.1:1/".to_string();
+        r.params.clear();
+        r.headers = vec![kv("X-A", "{{nope}}"), kv("X-B", "{{other}}")];
+    });
+    send(&mut s, t);
+    let result = wait_done(&mut s, t);
+    let error = result.response.as_ref().unwrap_err();
+    assert_eq!(
+        label(s.vcx, "response-status"),
+        Some(format!("Error: {error}"))
+    );
+    let (color, danger) = s
+        .vcx
+        .update(|_, cx| (s.dock.read(cx).status_color(cx), cx.theme().danger));
+    assert_eq!(color, Some(danger));
+    assert_eq!(
+        label(s.vcx, "response-unresolved").as_deref(),
+        Some("Unresolved: nope, other")
+    );
+    assert!(!exists(s.vcx, ("body-row", 0usize)));
+}
+
+#[test]
+fn row_highlights_layer_matches_over_tokens() {
+    let red = hsla(0., 1., 0.5, 1.);
+    let bg = hsla(0.5, 1., 0.5, 1.);
+    let style = |tok: Tok| {
+        (tok == Tok::Key).then(|| HighlightStyle {
+            color: Some(red),
+            ..Default::default()
+        })
+    };
+    // `  "id": 1,` with a match on `id` and one running past the clip.
+    let spans = [(2..6, Tok::Key), (6..7, Tok::Punct), (8..9, Tok::Number)];
+    let marks = [(3..5, bg), (8..20, bg)];
+    let out = row_highlights(10, &spans, &marks, style);
+    let ranges: Vec<_> = out
+        .iter()
+        .map(|(r, h)| (r.clone(), h.color, h.background_color))
+        .collect();
+    assert_eq!(
+        ranges,
+        [
+            (2..3, Some(red), None),
+            (3..5, Some(red), Some(bg)),
+            (5..6, Some(red), None),
+            (8..9, None, Some(bg)),
+            (9..10, None, Some(bg)),
+        ]
+    );
+}

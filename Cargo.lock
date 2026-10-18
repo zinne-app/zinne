@@ -5906,6 +5906,8 @@ dependencies = [
 name = "rc-app"
 version = "0.1.0"
 dependencies = [
+ "bytes",
+ "dirs 6.0.0",
  "gpui-kit",
  "rc-core",
  "rc-http",
