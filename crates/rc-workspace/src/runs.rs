@@ -3,9 +3,11 @@
 //! back through `finish_run`, which drops results that are no longer current.
 
 use std::io;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use rc_core::collection::RelPath;
+use rc_core::runtime::RuntimeVars;
 use rc_runner::{RunInput, RunResult, apply_captures, run};
 use tokio::runtime::{Handle, Runtime};
 use tokio::task::JoinHandle;
@@ -49,6 +51,19 @@ pub enum FinishEffect {
     RuntimeSaveFailed(String),
     /// The tab is gone, or a newer run replaced this one; nothing changed.
     Stale,
+}
+
+/// A snapshot of a collection's runtime values to write to
+/// `.local/state.toml`, so the write can happen off the UI thread.
+pub struct RuntimeSave {
+    pub root: PathBuf,
+    pub runtime: RuntimeVars,
+}
+
+impl RuntimeSave {
+    pub fn run(self) -> io::Result<()> {
+        self.runtime.save(&self.root)
+    }
 }
 
 impl Workspace {
@@ -95,7 +110,9 @@ impl Workspace {
 
     /// Land a run's result in its tab and write its captures to the runtime
     /// values of `env_at_send`, saving them to disk. A result for a closed tab
-    /// or a superseded run is `Stale` and ignored.
+    /// or a superseded run is `Stale` and ignored. This writes to disk on the
+    /// calling thread; UI callers use [`Workspace::apply_run_result`] and run
+    /// the returned save off-thread.
     pub fn finish_run(
         &mut self,
         tab: TabId,
@@ -103,29 +120,43 @@ impl Workspace {
         env_at_send: Option<String>,
         result: RunResult,
     ) -> FinishEffect {
+        match self.apply_run_result(tab, run_id, env_at_send, result) {
+            (effect, None) => effect,
+            (effect, Some(save)) => match save.run() {
+                Ok(()) => effect,
+                Err(e) => FinishEffect::RuntimeSaveFailed(e.to_string()),
+            },
+        }
+    }
+
+    /// Everything `finish_run` does except the disk write: lands the result
+    /// and applies its captures in memory. Returns `Applied` with the save to
+    /// run when a capture wrote a value, `Applied` with `None` when nothing
+    /// changed, and `Stale` with `None` for a closed tab or superseded run.
+    pub fn apply_run_result(
+        &mut self,
+        tab: TabId,
+        run_id: u64,
+        env_at_send: Option<String>,
+        result: RunResult,
+    ) -> (FinishEffect, Option<RuntimeSave>) {
         let Some(t) = self.tab(tab) else {
-            return FinishEffect::Stale;
+            return (FinishEffect::Stale, None);
         };
         if !matches!(t.run, RunState::Running { run_id: current, .. } if current == run_id) {
-            return FinishEffect::Stale;
+            return (FinishEffect::Stale, None);
         }
         let Some(open) = self.collection_mut(t.collection) else {
-            return FinishEffect::Stale;
+            return (FinishEffect::Stale, None);
         };
-        let mut effect = FinishEffect::Applied;
-        // Only touch the state file when a capture produced a value.
-        if result
-            .captures
-            .iter()
-            .any(|c| c.error.is_none() && c.value.is_some())
-        {
-            apply_captures(&mut open.runtime, env_at_send.as_deref(), &result.captures);
-            if let Err(e) = open.runtime.save(&open.collection.root) {
-                effect = FinishEffect::RuntimeSaveFailed(e.to_string());
-            }
-        }
+        let applied = apply_captures(&mut open.runtime, env_at_send.as_deref(), &result.captures);
+        // Only touch the state file when a capture wrote a value.
+        let save = (applied > 0).then(|| RuntimeSave {
+            root: open.collection.root.clone(),
+            runtime: open.runtime.clone(),
+        });
         self.tab_mut(tab).expect("checked above").run = RunState::Done(Arc::new(result));
-        effect
+        (FinishEffect::Applied, save)
     }
 
     /// Cancel the tab's run if one is in flight. Its cancelled result still

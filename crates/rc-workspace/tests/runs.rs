@@ -84,7 +84,7 @@ async fn run_result_lands_in_tab() {
     ));
     let result = ticket.join.await.unwrap();
     let effect = ws.finish_run(t, ticket.run_id, ticket.env_at_send, result);
-    assert!(matches!(effect, FinishEffect::Applied));
+    assert_eq!(effect, FinishEffect::Applied);
     let RunState::Done(result) = &ws.tab(t).unwrap().run else {
         panic!("expected Done, got {:?}", ws.tab(t).unwrap().run);
     };
@@ -98,7 +98,7 @@ async fn login_capture_written_and_saved() {
     let ticket = ws.start_run(t, &Handle::current()).unwrap();
     let result = ticket.join.await.unwrap();
     let effect = ws.finish_run(t, ticket.run_id, ticket.env_at_send, result);
-    assert!(matches!(effect, FinishEffect::Applied));
+    assert_eq!(effect, FinishEffect::Applied);
     assert_eq!(token(&ws, c, "local").as_deref(), Some("T1"));
     let state = fs::read_to_string(dir.path().join(".local/state.toml")).unwrap();
     assert!(state.contains("T1"), "state.toml: {state}");
@@ -116,7 +116,7 @@ async fn stale_run_result_ignored() {
     assert_ne!(first.run_id, second.run_id);
     let result = first.join.await.unwrap();
     let effect = ws.finish_run(t, first.run_id, first.env_at_send, result);
-    assert!(matches!(effect, FinishEffect::Stale));
+    assert_eq!(effect, FinishEffect::Stale);
     assert!(matches!(
         ws.tab(t).unwrap().run,
         RunState::Running { run_id, .. } if run_id == second.run_id
@@ -124,7 +124,7 @@ async fn stale_run_result_ignored() {
     assert_eq!(token(&ws, c, "local"), None);
     let result = second.join.await.unwrap();
     let effect = ws.finish_run(t, second.run_id, second.env_at_send, result);
-    assert!(matches!(effect, FinishEffect::Applied));
+    assert_eq!(effect, FinishEffect::Applied);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -136,7 +136,7 @@ async fn captures_apply_to_env_at_send_time() {
     ws.set_active_env(c, Some("staging".to_string()));
     let result = ticket.join.await.unwrap();
     let effect = ws.finish_run(t, ticket.run_id, ticket.env_at_send, result);
-    assert!(matches!(effect, FinishEffect::Applied));
+    assert_eq!(effect, FinishEffect::Applied);
     assert_eq!(token(&ws, c, "local").as_deref(), Some("T1"));
     assert_eq!(token(&ws, c, "staging"), None);
 }
@@ -154,7 +154,7 @@ async fn closing_tab_cancels_run() {
         .unwrap();
     assert_eq!(result.response, Err(RunError::Http(HttpError::Cancelled)));
     let effect = ws.finish_run(t, ticket.run_id, ticket.env_at_send, result);
-    assert!(matches!(effect, FinishEffect::Stale));
+    assert_eq!(effect, FinishEffect::Stale);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -169,7 +169,7 @@ async fn cancel_run_delivers_cancelled_result() {
         .expect("cancelled run should finish within 200 ms")
         .unwrap();
     let effect = ws.finish_run(t, ticket.run_id, ticket.env_at_send, result);
-    assert!(matches!(effect, FinishEffect::Applied));
+    assert_eq!(effect, FinishEffect::Applied);
     let RunState::Done(result) = &ws.tab(t).unwrap().run else {
         panic!("expected Done");
     };
@@ -183,7 +183,8 @@ async fn unsaved_draft_sends() {
     ws.update_draft(t, |r| r.url = "{{baseUrl}}/echo".into());
     let ticket = ws.start_run(t, &Handle::current()).unwrap();
     let result = ticket.join.await.unwrap();
-    ws.finish_run(t, ticket.run_id, ticket.env_at_send, result);
+    let effect = ws.finish_run(t, ticket.run_id, ticket.env_at_send, result);
+    assert_eq!(effect, FinishEffect::Applied);
     let RunState::Done(result) = &ws.tab(t).unwrap().run else {
         panic!("expected Done");
     };
@@ -227,4 +228,63 @@ fn runner_owns_a_runtime() {
     let ticket = ws.start_run(t, &rt).unwrap();
     let result = rt.block_on(ticket.join).unwrap();
     assert_eq!(result.response.unwrap().status, 200);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn runs_without_captures_leave_state_alone() {
+    let (_server, dir, mut ws, c) = setup().await;
+    let state = dir.path().join(".local/state.toml");
+    let t = ws.open_request(c, &p("users/list.toml")).unwrap();
+    let ticket = ws.start_run(t, &Handle::current()).unwrap();
+    let result = ticket.join.await.unwrap();
+    assert!(result.response.is_ok());
+    let (effect, save) = ws.apply_run_result(t, ticket.run_id, ticket.env_at_send, result);
+    assert_eq!(effect, FinishEffect::Applied);
+    assert!(save.is_none());
+
+    let t = ws.open_request(c, &p("auth/login.toml")).unwrap();
+    ws.update_draft(t, |r| r.url = "{{baseUrl}}/slow/1000".into());
+    let ticket = ws.start_run(t, &Handle::current()).unwrap();
+    ws.cancel_run(t);
+    let result = ticket.join.await.unwrap();
+    assert_eq!(result.response, Err(RunError::Http(HttpError::Cancelled)));
+    let effect = ws.finish_run(t, ticket.run_id, ticket.env_at_send, result);
+    assert_eq!(effect, FinishEffect::Applied);
+    assert!(!state.exists(), "state.toml should not be written");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn captures_without_env_go_to_collection_set() {
+    let (_server, _dir, mut ws, c) = setup().await;
+    ws.set_active_env(c, None);
+    let t = ws.open_request(c, &p("auth/login.toml")).unwrap();
+    let ticket = ws.start_run(t, &Handle::current()).unwrap();
+    assert_eq!(ticket.env_at_send, None);
+    let result = ticket.join.await.unwrap();
+    let effect = ws.finish_run(t, ticket.run_id, ticket.env_at_send, result);
+    assert_eq!(effect, FinishEffect::Applied);
+    let runtime = &ws.collection(c).unwrap().runtime;
+    assert_eq!(
+        runtime.collection.get("token").map(String::as_str),
+        Some("T1")
+    );
+    assert!(runtime.env.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn apply_run_result_defers_save() {
+    let (_server, dir, mut ws, c) = setup().await;
+    let state = dir.path().join(".local/state.toml");
+    let t = ws.open_request(c, &p("auth/login.toml")).unwrap();
+    let ticket = ws.start_run(t, &Handle::current()).unwrap();
+    let result = ticket.join.await.unwrap();
+    let (effect, save) = ws.apply_run_result(t, ticket.run_id, ticket.env_at_send, result);
+    assert_eq!(effect, FinishEffect::Applied);
+    assert!(matches!(ws.tab(t).unwrap().run, RunState::Done(_)));
+    assert_eq!(token(&ws, c, "local").as_deref(), Some("T1"));
+    assert!(!state.exists(), "apply_run_result must not write");
+    save.expect("captures applied, so a save is due")
+        .run()
+        .unwrap();
+    assert!(fs::read_to_string(&state).unwrap().contains("T1"));
 }

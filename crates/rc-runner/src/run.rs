@@ -98,8 +98,13 @@ pub async fn run(
 }
 
 /// Writes every successful capture: the active env's runtime set if `env` is
-/// `Some`, else the collection set.
-pub fn apply_captures(runtime: &mut RuntimeVars, env: Option<&str>, captures: &[CaptureResult]) {
+/// `Some`, else the collection set. Returns how many values were written.
+pub fn apply_captures(
+    runtime: &mut RuntimeVars,
+    env: Option<&str>,
+    captures: &[CaptureResult],
+) -> usize {
+    let mut applied = 0;
     for c in captures.iter().filter(|c| c.error.is_none()) {
         let Some(value) = c.value.clone() else {
             continue;
@@ -108,5 +113,7 @@ pub fn apply_captures(runtime: &mut RuntimeVars, env: Option<&str>, captures: &[
             Some(env) => runtime.set_env(env, &c.var, value),
             None => runtime.set_collection(&c.var, value),
         }
+        applied += 1;
     }
+    applied
 }

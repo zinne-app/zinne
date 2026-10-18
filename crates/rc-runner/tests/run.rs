@@ -93,7 +93,7 @@ async fn login_then_me_chains_token() {
     let r = run_req(&c, "auth/login.toml", Some("local"), &rt).await;
     assert!(r.response.is_ok());
     assert_eq!(r.captures.len(), 1);
-    apply_captures(&mut rt, Some("local"), &r.captures);
+    assert_eq!(apply_captures(&mut rt, Some("local"), &r.captures), 1);
     let r = run_req(&c, "auth/me.toml", Some("local"), &rt).await;
     assert_eq!(echoed_auth(&r), "Bearer T1");
     assert_eq!(rt.env_vars("local").unwrap()["token"], "T1");
@@ -117,9 +117,17 @@ fn apply_captures_skips_errors() {
         value: None,
         error: Some("no match".into()),
     }];
-    apply_captures(&mut rt, Some("local"), &caps);
-    apply_captures(&mut rt, None, &caps);
+    assert_eq!(apply_captures(&mut rt, Some("local"), &caps), 0);
+    assert_eq!(apply_captures(&mut rt, None, &caps), 0);
     assert!(rt.env_vars("local").is_none());
+    let ok = CaptureResult {
+        var: "id".into(),
+        value: Some("7".into()),
+        error: None,
+    };
+    let mixed = [caps[0].clone(), ok];
+    assert_eq!(apply_captures(&mut rt, Some("local"), &mixed), 1);
+    assert_eq!(rt.env_vars("local").unwrap().len(), 1);
 }
 
 fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
