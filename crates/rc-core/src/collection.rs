@@ -435,7 +435,7 @@ fn validate_env_name(name: &str) -> io::Result<()> {
 
 /// Write `contents` to `path` via `<path>.tmp` in the same directory and a
 /// rename, creating parent directories. A reader never sees a half-written file.
-pub(crate) fn write_atomic(path: &Path, contents: &str) -> io::Result<()> {
+pub fn write_atomic(path: &Path, contents: &str) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
