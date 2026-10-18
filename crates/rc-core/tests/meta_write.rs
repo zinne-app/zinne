@@ -222,3 +222,49 @@ fn malformed_collection_toml_refused() {
         .unwrap_err();
     assert_eq!(err.kind(), ErrorKind::InvalidData);
 }
+
+const ROOT_FOLDER: &str = r#"# child order
+order = ["auth", "users"]
+
+[headers]
+X-Team = "core"
+
+[auth]
+type = "bearer"
+token = "{{token}}"
+
+[script]
+pre = "log('root')"
+"#;
+
+#[test]
+fn root_folder_order_edit_keeps_other_fields() {
+    let dir = sample_copy();
+    fs::write(dir.path().join("_folder.toml"), ROOT_FOLDER).unwrap();
+    let mut c = Collection::load(dir.path()).unwrap();
+    let mut meta = c.tree.meta.clone();
+    meta.order = vec!["users".into(), "auth".into()];
+    c.save_folder_meta(&RelPath::root(), &meta).unwrap();
+    let disk = fs::read_to_string(dir.path().join("_folder.toml")).unwrap();
+    assert_eq!(changed_lines(ROOT_FOLDER, &disk), 1);
+    assert_eq!(
+        disk,
+        ROOT_FOLDER.replace(r#"["auth", "users"]"#, r#"["users", "auth"]"#)
+    );
+}
+
+#[test]
+fn schema_invalid_root_folder_refused() {
+    let dir = sample_copy();
+    let bad = "order = [\"auth\"]\n\n[auth]\ntype = \"bogus\"\n";
+    fs::write(dir.path().join("_folder.toml"), bad).unwrap();
+    let mut c = Collection::load(dir.path()).unwrap();
+    let mut meta = c.tree.meta.clone();
+    meta.order = vec!["users".into()];
+    let err = c.save_folder_meta(&RelPath::root(), &meta).unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::InvalidData);
+    assert_eq!(
+        fs::read_to_string(dir.path().join("_folder.toml")).unwrap(),
+        bad
+    );
+}

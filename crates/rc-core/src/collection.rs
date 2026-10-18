@@ -319,10 +319,15 @@ impl Collection {
         let file = folder.join(FOLDER_FILE).to_path(&self.root);
         let existing = read_existing(&file)?;
         let on_disk = if folder.is_root() {
-            let mut kept = existing
-                .as_deref()
-                .and_then(|t| parse_folder(t).ok())
-                .unwrap_or_default();
+            let mut kept = match existing.as_deref().map(parse_folder).transpose() {
+                Ok(m) => m.unwrap_or_default(),
+                Err(e) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("{} is malformed, not overwriting: {e}", file.display()),
+                    ));
+                }
+            };
             kept.order = meta.order.clone();
             kept
         } else {
