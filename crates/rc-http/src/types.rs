@@ -53,6 +53,8 @@ pub struct HttpSettings {
     /// Client certificate and key in one PEM file.
     pub client_cert_pem: Option<PathBuf>,
     pub proxy: ProxySetting,
+    /// Global default for skipping TLS verification; a request can override it.
+    pub skip_tls_verify: bool,
 }
 
 impl Default for HttpSettings {
@@ -62,6 +64,7 @@ impl Default for HttpSettings {
             ca_file: None,
             client_cert_pem: None,
             proxy: ProxySetting::System,
+            skip_tls_verify: false,
         }
     }
 }

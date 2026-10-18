@@ -5,7 +5,7 @@ use std::time::Instant;
 use rc_core::collection::{Collection, RelPath};
 use rc_core::runtime::RuntimeVars;
 use rc_http::{HttpEngine, HttpSettings, ProxySetting};
-use rc_runner::{RunError, RunInput, RunResult, run};
+use rc_runner::{CaptureResult, RunError, RunInput, RunResult, apply_captures, run};
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
@@ -39,7 +39,7 @@ fn make_collection(base_url: &str, files: &[(&str, &str)]) -> (tempfile::TempDir
     (dir, c)
 }
 
-async fn run_req(c: &Collection, rel: &str, env: Option<&str>, rt: &mut RuntimeVars) -> RunResult {
+async fn run_req(c: &Collection, rel: &str, env: Option<&str>, rt: &RuntimeVars) -> RunResult {
     let loc = RelPath::from(rel);
     let request = c.request(&loc).expect("request loaded").clone();
     let s = settings();
@@ -90,12 +90,36 @@ async fn login_then_me_chains_token() {
         &[("auth/login.toml", LOGIN), ("auth/me.toml", ME)],
     );
     let mut rt = RuntimeVars::default();
-    let r = run_req(&c, "auth/login.toml", Some("local"), &mut rt).await;
+    let r = run_req(&c, "auth/login.toml", Some("local"), &rt).await;
     assert!(r.response.is_ok());
     assert_eq!(r.captures.len(), 1);
-    let r = run_req(&c, "auth/me.toml", Some("local"), &mut rt).await;
+    apply_captures(&mut rt, Some("local"), &r.captures);
+    let r = run_req(&c, "auth/me.toml", Some("local"), &rt).await;
     assert_eq!(echoed_auth(&r), "Bearer T1");
     assert_eq!(rt.env_vars("local").unwrap()["token"], "T1");
+}
+
+#[tokio::test]
+async fn run_does_not_touch_runtime() {
+    let srv = rc_testserver::spawn().await;
+    let (_d, c) = make_collection(&srv.base_url, &[("auth/login.toml", LOGIN)]);
+    let rt = RuntimeVars::default();
+    let r = run_req(&c, "auth/login.toml", Some("local"), &rt).await;
+    assert!(rt.env_vars("local").is_none());
+    assert_eq!(r.captures[0].value.as_deref(), Some("T1"));
+}
+
+#[test]
+fn apply_captures_skips_errors() {
+    let mut rt = RuntimeVars::default();
+    let caps = [CaptureResult {
+        var: "token".into(),
+        value: None,
+        error: Some("no match".into()),
+    }];
+    apply_captures(&mut rt, Some("local"), &caps);
+    apply_captures(&mut rt, None, &caps);
+    assert!(rt.env_vars("local").is_none());
 }
 
 fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -117,7 +141,8 @@ async fn captured_token_not_written_to_committed_files() {
     let srv = rc_testserver::spawn().await;
     let (d, c) = make_collection(&srv.base_url, &[("auth/login.toml", LOGIN)]);
     let mut rt = RuntimeVars::default();
-    run_req(&c, "auth/login.toml", Some("local"), &mut rt).await;
+    let r = run_req(&c, "auth/login.toml", Some("local"), &rt).await;
+    apply_captures(&mut rt, Some("local"), &r.captures);
     rt.save(d.path()).unwrap();
     let state = fs::read_to_string(d.path().join(".local").join("state.toml")).unwrap();
     assert!(state.contains("T1"), "token should be in .local state");
@@ -156,8 +181,8 @@ value = 201
 "#,
         )],
     );
-    let mut rt = RuntimeVars::default();
-    let r = run_req(&c, "a.toml", Some("local"), &mut rt).await;
+    let rt = RuntimeVars::default();
+    let r = run_req(&c, "a.toml", Some("local"), &rt).await;
     assert_eq!(r.asserts.len(), 2);
     assert!(r.asserts[0].passed && !r.asserts[1].passed);
 }
@@ -172,8 +197,8 @@ async fn run_reports_unresolved() {
             "name = \"U\"\nurl = \"{{baseUrl}}/echo?x={{nope}}\"\n",
         )],
     );
-    let mut rt = RuntimeVars::default();
-    let r = run_req(&c, "u.toml", Some("local"), &mut rt).await;
+    let rt = RuntimeVars::default();
+    let r = run_req(&c, "u.toml", Some("local"), &rt).await;
     assert!(r.response.is_ok());
     assert_eq!(r.unresolved, vec!["nope".to_owned()]);
     assert!(r.sent.is_some());
@@ -201,8 +226,8 @@ value = 200
 "#,
         )],
     );
-    let mut rt = RuntimeVars::default();
-    let r = run_req(&c, "p.toml", Some("local"), &mut rt).await;
+    let rt = RuntimeVars::default();
+    let r = run_req(&c, "p.toml", Some("local"), &rt).await;
     assert!(matches!(r.response, Err(RunError::Prepare(_))));
     assert!(r.sent.is_none());
     assert!(r.asserts.is_empty());
@@ -230,8 +255,8 @@ value = 200
 "#,
         )],
     );
-    let mut rt = RuntimeVars::default();
-    let r = run_req(&c, "h.toml", Some("local"), &mut rt).await;
+    let rt = RuntimeVars::default();
+    let r = run_req(&c, "h.toml", Some("local"), &rt).await;
     assert!(matches!(r.response, Err(RunError::Http(_))));
     assert!(r.sent.is_some());
     assert!(r.asserts.is_empty() && r.captures.is_empty());
@@ -249,7 +274,7 @@ async fn overhead_under_5ms() {
     let request = c.request(&loc).unwrap().clone();
     let s = settings();
     let engine = HttpEngine::new(s.clone()).expect("engine");
-    let mut rt = RuntimeVars::default();
+    let rt = RuntimeVars::default();
     let mut overheads = Vec::new();
     for i in 0..210 {
         let start = Instant::now();
@@ -260,7 +285,7 @@ async fn overhead_under_5ms() {
                 request: &request,
                 env: Some("local"),
             },
-            &mut rt,
+            &rt,
             &engine,
             &s,
             CancellationToken::new(),
@@ -295,8 +320,8 @@ async fn repeated_request_header_sends_all_values() {
             "name = \"H\"\nurl = \"{{baseUrl}}/echo\"\n\n[headers]\nAccept = [\"a\", \"b\"]\n",
         )],
     );
-    let mut rt = RuntimeVars::default();
-    let r = run_req(&c, "h.toml", Some("local"), &mut rt).await;
+    let rt = RuntimeVars::default();
+    let r = run_req(&c, "h.toml", Some("local"), &rt).await;
     let resp = r.response.as_ref().expect("response ok");
     let v: Value = serde_json::from_slice(&resp.body).unwrap();
     assert_eq!(v["headers"]["accept"].as_str().unwrap(), "a, b");

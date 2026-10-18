@@ -8,4 +8,4 @@ pub use assert::{AssertResult, check};
 pub use capture::{CaptureResult, capture};
 pub use prepare::{PrepareError, Prepared, prepare};
 pub use response_view::ResponseView;
-pub use run::{RunError, RunInput, RunResult, run};
+pub use run::{RunError, RunInput, RunResult, apply_captures, run};

@@ -20,6 +20,7 @@ pub struct RunInput<'a> {
     pub env: Option<&'a str>,
 }
 
+#[derive(Debug, Clone)]
 pub struct RunResult {
     /// Unresolved variable names. Empty when preparing failed.
     pub unresolved: Vec<String>,
@@ -39,79 +40,73 @@ pub enum RunError {
     Http(#[from] HttpError),
 }
 
-/// Runs one request. Successful captures are written to `runtime` (the
-/// active environment's set, else the collection set); the caller saves it.
+/// Runs one request. `runtime` is only read; the caller writes the returned
+/// captures with [`apply_captures`] and saves.
 pub async fn run(
     input: RunInput<'_>,
-    runtime: &mut RuntimeVars,
+    runtime: &RuntimeVars,
     engine: &HttpEngine,
     defaults: &HttpSettings,
     cancel: CancellationToken,
 ) -> RunResult {
     let eff = resolve_effective(input.collection, input.location, input.request);
-
-    // The context borrows `runtime`; keep it inside this block so the borrow
-    // ends before captured values are written.
-    let (result, captured) = {
-        let vars = VarContext::new(input.collection, input.env, runtime);
-        let prepared = match prepare(&eff, &vars, &input.collection.root, defaults) {
-            Ok(p) => p,
-            Err(e) => {
-                return RunResult {
-                    unresolved: Vec::new(),
-                    sent: None,
-                    response: Err(RunError::Prepare(e)),
-                    asserts: Vec::new(),
-                    captures: Vec::new(),
-                };
-            }
-        };
-        let unresolved = prepared.unresolved;
-        let sent = Some(prepared.request.clone());
-
-        // Plan 4 inserts pre-scripts before `send` and post-scripts after it.
-        let (response, asserts, captures) = match engine.send(prepared.request, cancel).await {
-            Ok(resp) => {
-                let view = ResponseView::new(&resp);
-                let asserts = input
-                    .request
-                    .asserts
-                    .iter()
-                    .filter(|a| a.enabled)
-                    .map(|a| check(a, &view, &vars))
-                    .collect();
-                let captures = input
-                    .request
-                    .captures
-                    .iter()
-                    .filter(|c| c.enabled)
-                    .map(|c| capture(c, &view))
-                    .collect();
-                (Ok(resp), asserts, captures)
-            }
-            Err(e) => (Err(RunError::Http(e)), Vec::new(), Vec::new()),
-        };
-        let result = RunResult {
-            unresolved,
-            sent,
-            response,
-            asserts,
-            captures,
-        };
-        let captured: Vec<(String, String)> = result
-            .captures
-            .iter()
-            .filter(|c| c.error.is_none())
-            .filter_map(|c| c.value.clone().map(|v| (c.var.clone(), v)))
-            .collect();
-        (result, captured)
+    let vars = VarContext::new(input.collection, input.env, runtime);
+    let prepared = match prepare(&eff, &vars, &input.collection.root, defaults) {
+        Ok(p) => p,
+        Err(e) => {
+            return RunResult {
+                unresolved: Vec::new(),
+                sent: None,
+                response: Err(RunError::Prepare(e)),
+                asserts: Vec::new(),
+                captures: Vec::new(),
+            };
+        }
     };
+    let unresolved = prepared.unresolved;
+    let sent = Some(prepared.request.clone());
 
-    for (name, value) in captured {
-        match input.env {
-            Some(env) => runtime.set_env(env, &name, value),
-            None => runtime.set_collection(&name, value),
+    // Plan 4 inserts pre-scripts before `send` and post-scripts after it.
+    let (response, asserts, captures) = match engine.send(prepared.request, cancel).await {
+        Ok(resp) => {
+            let view = ResponseView::new(&resp);
+            let asserts = input
+                .request
+                .asserts
+                .iter()
+                .filter(|a| a.enabled)
+                .map(|a| check(a, &view, &vars))
+                .collect();
+            let captures = input
+                .request
+                .captures
+                .iter()
+                .filter(|c| c.enabled)
+                .map(|c| capture(c, &view))
+                .collect();
+            (Ok(resp), asserts, captures)
+        }
+        Err(e) => (Err(RunError::Http(e)), Vec::new(), Vec::new()),
+    };
+    RunResult {
+        unresolved,
+        sent,
+        response,
+        asserts,
+        captures,
+    }
+}
+
+/// Writes every successful capture: the active env's runtime set if `env` is
+/// `Some`, else the collection set.
+pub fn apply_captures(runtime: &mut RuntimeVars, env: Option<&str>, captures: &[CaptureResult]) {
+    for c in captures.iter().filter(|c| c.error.is_none()) {
+        let Some(value) = c.value.clone() else {
+            continue;
+        };
+        match env {
+            Some(env) => runtime.set_env(env, &c.var, value),
+            None => runtime.set_collection(&c.var, value),
         }
     }
-    result
 }

@@ -7,7 +7,7 @@ use std::process::ExitCode;
 use rc_core::collection::{Collection, RelPath};
 use rc_core::runtime::RuntimeVars;
 use rc_http::{HttpEngine, HttpSettings};
-use rc_runner::{RunError, RunInput, run};
+use rc_runner::{RunError, RunInput, apply_captures, run};
 use tokio_util::sync::CancellationToken;
 
 fn usage() -> ExitCode {
@@ -76,7 +76,7 @@ async fn main() -> ExitCode {
             request,
             env: env.as_deref(),
         },
-        &mut runtime,
+        &runtime,
         &engine,
         &settings,
         CancellationToken::new(),
@@ -130,6 +130,7 @@ async fn main() -> ExitCode {
         }
     }
 
+    apply_captures(&mut runtime, env.as_deref(), &result.captures);
     if let Err(e) = runtime.save(&root) {
         eprintln!("cannot save runtime vars: {e}");
         failed = true;

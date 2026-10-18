@@ -68,7 +68,7 @@ pub fn prepare(
     eff: &EffectiveRequest,
     vars: &VarContext,
     collection_root: &Path,
-    _defaults: &HttpSettings,
+    defaults: &HttpSettings,
 ) -> Result<Prepared, PrepareError> {
     let req = &eff.request;
     let mut it = Interp {
@@ -197,7 +197,7 @@ pub fn prepare(
             body,
             timeout: s.timeout_ms.map(Duration::from_millis),
             follow_redirects: s.follow_redirects.unwrap_or(true),
-            skip_tls_verify: s.skip_tls_verify.unwrap_or(false),
+            skip_tls_verify: s.skip_tls_verify.unwrap_or(defaults.skip_tls_verify),
         },
         unresolved: it.unresolved,
     })

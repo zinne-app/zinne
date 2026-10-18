@@ -308,3 +308,30 @@ fn settings_map_to_request() {
     assert_eq!(d.timeout, None);
     assert!(d.follow_redirects && !d.skip_tls_verify);
 }
+
+#[test]
+fn global_skip_verify_default() {
+    let c = collection(&[]);
+    let rt = RuntimeVars::default();
+    let ctx = VarContext::new(&c, None, &rt);
+    let defaults = HttpSettings {
+        skip_tls_verify: true,
+        ..HttpSettings::default()
+    };
+    let go = |skip: Option<bool>| {
+        let mut r = req("http://h/");
+        r.settings.skip_tls_verify = skip;
+        let eff = EffectiveRequest {
+            request: r,
+            pre_scripts: vec![],
+            post_scripts: vec![],
+        };
+        prepare(&eff, &ctx, std::path::Path::new("."), &defaults)
+            .unwrap()
+            .request
+            .skip_tls_verify
+    };
+    assert!(go(None));
+    assert!(!go(Some(false)));
+    assert!(go(Some(true)));
+}
