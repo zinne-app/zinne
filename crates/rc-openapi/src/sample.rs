@@ -7,6 +7,8 @@ use crate::spec::{DocId, Resolved, Spec, SpecVersion};
 
 /// Nesting past this many levels is cut short (`{}`, `[]` or `null`).
 pub const MAX_SAMPLE_DEPTH: usize = 8;
+/// The most nodes one `sample` call generates; past it containers come out empty.
+pub const MAX_SAMPLE_NODES: usize = 10_000;
 /// How far [`Ctx::shape`] looks through combinators.
 const SHAPE_HOPS: usize = 4;
 
@@ -18,6 +20,7 @@ pub fn sample(spec: &Spec, doc: DocId, schema: &Value) -> (Value, Vec<String>) {
     let mut ctx = Ctx {
         spec,
         path: Vec::new(),
+        nodes: 0,
         gaps: Vec::new(),
     };
     let value = ctx.node(doc, schema, 0);
@@ -40,6 +43,8 @@ struct Ctx<'a> {
     spec: &'a Spec,
     /// The resolved targets of the refs being expanded, by identity.
     path: Vec<(DocId, *const Value)>,
+    /// Nodes generated so far, against [`MAX_SAMPLE_NODES`].
+    nodes: usize,
     gaps: Vec<String>,
 }
 
@@ -78,20 +83,39 @@ impl<'a> Ctx<'a> {
     }
 
     fn body(&mut self, doc: DocId, v: &'a Value, depth: usize) -> Value {
-        let Some(schema) = v.as_object() else {
-            return Value::Null;
-        };
+        match v.as_object() {
+            Some(schema) => self.schema(doc, v, schema, depth, true),
+            None => Value::Null,
+        }
+    }
+
+    /// `use_all_of` is off when sampling the keys that sit beside an `allOf`.
+    fn schema(
+        &mut self,
+        doc: DocId,
+        v: &'a Value,
+        schema: &'a Map<String, Value>,
+        depth: usize,
+        use_all_of: bool,
+    ) -> Value {
         // 2. Explicit values.
         if let Some(x) = self.explicit(schema) {
             return x;
         }
         // 7. Depth.
-        if depth > MAX_SAMPLE_DEPTH {
+        self.nodes += 1;
+        if depth > MAX_SAMPLE_DEPTH || self.nodes > MAX_SAMPLE_NODES {
             return empty(self.shape(doc, v, SHAPE_HOPS));
         }
         // 3. allOf.
-        if let Some(branches) = non_empty_array(schema, "allOf") {
-            let samples: Vec<Value> = branches.iter().map(|b| self.node(doc, b, depth)).collect();
+        if use_all_of && let Some(branches) = non_empty_array(schema, "allOf") {
+            let mut samples: Vec<Value> =
+                branches.iter().map(|b| self.node(doc, b, depth)).collect();
+            // The keys beside `allOf` are one more branch, merged last.
+            let own = self.schema(doc, v, schema, depth, false);
+            if !own.is_null() {
+                samples.push(own);
+            }
             return merge(samples);
         }
         // 4. oneOf / anyOf.

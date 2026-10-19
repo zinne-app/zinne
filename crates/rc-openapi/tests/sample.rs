@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use pretty_assertions::assert_eq;
-use rc_openapi::{DocId, MAX_SAMPLE_DEPTH, Spec, load_spec, sample};
+use rc_openapi::{DocId, MAX_SAMPLE_DEPTH, MAX_SAMPLE_NODES, Spec, load_spec, sample};
 use serde_json::{Value, json};
 
 fn load(name: &str) -> Spec {
@@ -271,4 +271,79 @@ fn generation_is_deterministic() {
     for (name, _) in table() {
         assert_eq!(named(&spec, name), named(&spec, name), "{name}");
     }
+}
+
+#[test]
+fn required_order_follows_the_required_list() {
+    let spec = load("schemas-3.0.yaml");
+    assert_eq!(
+        named(&spec, "Pet").0.to_string(),
+        r#"{"name":"string","id":0}"#
+    );
+    assert_eq!(
+        inline(
+            &spec,
+            json!({ "type": "object", "required": ["z", "a", "m"],
+                    "properties": { "a": {}, "m": {}, "z": {} } })
+        )
+        .to_string(),
+        r#"{"z":null,"a":null,"m":null}"#
+    );
+}
+
+#[test]
+fn all_of_sibling_keys_are_merged_last() {
+    let spec = load("schemas-3.1.yaml");
+    let schema = json!({
+        "allOf": [{ "$ref": "#/components/schemas/Base" }],
+        "required": ["extra", "id"],
+        "properties": { "extra": { "type": "boolean" }, "id": { "type": "string" } }
+    });
+    let v = inline(&spec, schema);
+    assert_eq!(v, json!({ "id": "string", "extra": false }));
+}
+
+#[test]
+fn wide_dag_is_capped() {
+    // 10 levels, each with 10 required properties referencing the next level.
+    let mut schemas = serde_json::Map::new();
+    for level in 0..10 {
+        let props: serde_json::Map<String, Value> = (0..10)
+            .map(|i| {
+                (
+                    format!("p{i}"),
+                    json!({ "$ref": format!("#/l{}", level + 1) }),
+                )
+            })
+            .collect();
+        let required: Vec<String> = (0..10).map(|i| format!("p{i}")).collect();
+        schemas.insert(
+            format!("l{level}"),
+            json!({ "type": "object", "required": required, "properties": props }),
+        );
+    }
+    schemas.insert("l10".into(), json!({ "type": "string" }));
+    // Serve the synthetic schemas as the spec's root so `#/lN` resolves.
+    let dir = tempfile::tempdir().unwrap();
+    let mut root = serde_json::Map::new();
+    root.insert("openapi".into(), json!("3.0.3"));
+    root.insert("info".into(), json!({ "title": "w", "version": "1" }));
+    root.insert("paths".into(), json!({}));
+    root.extend(schemas);
+    let path = dir.path().join("wide.json");
+    std::fs::write(&path, serde_json::to_vec(&Value::Object(root)).unwrap()).unwrap();
+    let wide = load_spec(&path).unwrap();
+
+    let start = std::time::Instant::now();
+    let a = sample(&wide, DocId(0), &json!({ "$ref": "#/l0" }));
+    assert!(start.elapsed().as_secs() < 5);
+    assert_eq!(a, sample(&wide, DocId(0), &json!({ "$ref": "#/l0" })));
+    fn count(v: &Value) -> usize {
+        match v {
+            Value::Object(m) => 1 + m.values().map(count).sum::<usize>(),
+            Value::Array(a) => 1 + a.iter().map(count).sum::<usize>(),
+            _ => 1,
+        }
+    }
+    assert!(count(&a.0) <= MAX_SAMPLE_NODES * 2, "{}", count(&a.0));
 }
