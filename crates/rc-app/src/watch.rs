@@ -15,7 +15,6 @@ use crate::model::WorkspaceModel;
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
 
 /// What the watcher knows about one collection.
-#[derive(Default)]
 pub(crate) struct Watch {
     /// The disk as of the last reload, or the first scan.
     baseline: Option<DiskSnapshot>,
@@ -25,7 +24,9 @@ pub(crate) struct Watch {
 
 impl WorkspaceModel {
     /// Start polling every open collection that isn't polled yet. A poll
-    /// ends when its collection closes.
+    /// ends when its collection closes. Its first scan is the baseline;
+    /// [`WorkspaceModel::open_in_background`] passes the scan it took before
+    /// loading instead (see [`WorkspaceModel::watch_loaded`]).
     pub fn watch_collections(&mut self, cx: &mut Context<Self>) {
         let new: Vec<CollectionId> = self
             .ws
@@ -35,10 +36,36 @@ impl WorkspaceModel {
             .filter(|c| !self.watches.contains_key(c))
             .collect();
         for c in new {
-            self.watches.insert(c, Watch::default());
-            cx.spawn(async move |this, cx| poll(this, c, cx).await)
-                .detach();
+            self.start_watch(c, None, cx);
         }
+    }
+
+    /// Start polling `c`, just loaded from the disk as `snapshot`: the first
+    /// poll reloads it if the disk changed since. No-op when `c` is polled.
+    pub(crate) fn watch_loaded(
+        &mut self,
+        c: CollectionId,
+        snapshot: DiskSnapshot,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.watches.contains_key(&c) {
+            self.start_watch(c, Some(snapshot), cx);
+        }
+    }
+
+    fn start_watch(
+        &mut self,
+        c: CollectionId,
+        baseline: Option<DiskSnapshot>,
+        cx: &mut Context<Self>,
+    ) {
+        let watch = Watch {
+            baseline,
+            reload_queued: false,
+        };
+        self.watches.insert(c, watch);
+        cx.spawn(async move |this, cx| poll(this, c, cx).await)
+            .detach();
     }
 
     /// Reload every open collection from disk now (Reload From Disk).

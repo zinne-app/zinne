@@ -3,6 +3,7 @@
 
 use std::cell::Cell;
 use std::collections::HashSet;
+use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
@@ -181,20 +182,32 @@ impl Render for SaveAsDialog {
     }
 }
 
+/// `1 unsaved change`, `2 unsaved changes`.
+pub fn unsaved_changes(count: usize) -> String {
+    match count {
+        1 => "1 unsaved change".to_string(),
+        n => format!("{n} unsaved changes"),
+    }
+}
+
 /// Ask what to do with `count` unsaved changes before quitting: Save All
-/// (also Enter), Discard, or Cancel (also Escape).
+/// (also Enter), Discard, or Cancel (also Escape). `on_closed` runs however
+/// the prompt goes away.
 pub(crate) fn open_quit_dialog(
     count: usize,
     on_save_all: impl Fn(&mut Window, &mut App) + 'static,
     on_discard: impl Fn(&mut Window, &mut App) + 'static,
+    on_closed: impl Fn(&mut App) + 'static,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let message: SharedString = format!("{count} unsaved changes").into();
-    let on_save_all = std::rc::Rc::new(on_save_all);
-    let on_discard = std::rc::Rc::new(on_discard);
+    let message: SharedString = unsaved_changes(count).into();
+    let on_save_all = Rc::new(on_save_all);
+    let on_discard = Rc::new(on_discard);
+    let on_closed = Rc::new(on_closed);
     window.open_dialog(cx, move |dialog, _, _| {
         let (on_save_all, on_discard) = (on_save_all.clone(), on_discard.clone());
+        let (closed_by_discard, on_closed) = (on_closed.clone(), on_closed.clone());
         dialog
             .title("Quit")
             .child(message_element("quit-message", message.clone()))
@@ -207,6 +220,7 @@ pub(crate) fn open_quit_dialog(
                                 .label("Discard")
                                 .on_click(move |_, window, cx| {
                                     window.close_dialog(cx);
+                                    closed_by_discard(cx);
                                     on_discard(window, cx);
                                 }),
                         ),
@@ -225,6 +239,7 @@ pub(crate) fn open_quit_dialog(
                 on_save_all(window, cx);
                 true
             })
+            .on_close(move |_, _, cx| on_closed(cx))
     });
 }
 
@@ -256,6 +271,14 @@ impl PendingQuit {
             return Some(false);
         }
         self.waiting.is_empty().then_some(true)
+    }
+
+    /// Stop waiting for tabs that closed (their save never starts): `Some(true)`
+    /// when nothing is left to wait for.
+    pub(crate) fn forget_closed(&mut self, open: impl Fn(TabId) -> bool) -> Option<bool> {
+        let before = self.waiting.len();
+        self.waiting.retain(|t| open(*t));
+        (self.waiting.len() < before && self.waiting.is_empty()).then_some(true)
     }
 }
 

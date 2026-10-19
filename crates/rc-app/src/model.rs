@@ -637,16 +637,19 @@ impl WorkspaceModel {
                 )
                 .into());
             }
-            LoadedCollection::load(&root, http).map(Some)
+            // Scanned first: the watcher's baseline, so a change made while
+            // loading, or before the first poll, is reloaded.
+            let snapshot = DiskSnapshot::scan(&root);
+            LoadedCollection::load(&root, http).map(|loaded| Some((snapshot, loaded)))
         });
         cx.spawn(async move |this, cx| {
-            let Some(loaded) = load.await? else {
+            let Some((snapshot, loaded)) = load.await? else {
                 return Ok(None);
             };
             let id = this
                 .update(cx, |m, cx| {
                     let id = m.ws.open_loaded(loaded);
-                    m.watch_collections(cx);
+                    m.watch_loaded(id, snapshot, cx);
                     m.save_settings_reporting(cx);
                     cx.notify();
                     id

@@ -63,6 +63,8 @@ pub struct Shell {
     save_as: Option<WeakEntity<SaveAsDialog>>,
     /// Save All was picked on quit: the saves still running.
     pending_quit: Option<PendingQuit>,
+    /// The unsaved-changes prompt is showing.
+    quit_prompt_open: bool,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -82,9 +84,21 @@ impl Shell {
         let env_switcher = cx.new(|cx| EnvSwitcher::new(model.clone(), window, cx));
         let subscriptions = vec![
             cx.observe(&model, |_, _, cx| cx.notify()),
-            cx.subscribe(&model, |this, _, event, cx| {
+            cx.subscribe_in(&model, window, |this, _, event, window, cx| {
                 if let ModelEvent::SaveFinished { tab, result } = event {
-                    this.save_finished(*tab, result, cx);
+                    this.save_finished(*tab, result, window, cx);
+                }
+            }),
+            // A tab awaited by Save All that closes before its save starts
+            // never reports one.
+            cx.observe_in(&model, window, |this, model, window, cx| {
+                let ws = &model.read(cx).ws;
+                let outcome = this
+                    .pending_quit
+                    .as_mut()
+                    .and_then(|p| p.forget_closed(|t| ws.tab(t).is_some()));
+                if let Some(all_saved) = outcome {
+                    this.quit_saves_done(all_saved, window, cx);
                 }
             }),
             cx.observe_window_appearance(window, |this, window, cx| {
@@ -119,6 +133,7 @@ impl Shell {
             cookies: None,
             save_as: None,
             pending_quit: None,
+            quit_prompt_open: false,
             focus,
             _subscriptions: subscriptions,
         }
@@ -341,24 +356,32 @@ impl Shell {
     }
 
     /// Quit, asking first when tabs have unsaved changes.
+    /// Nothing happens while the prompt shows or Save All is under way.
     pub fn request_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let ws = &self.model.read(cx).ws;
-        if self.model.read(cx).quitting() {
+        if self.model.read(cx).quitting() || self.quit_prompt_open || self.pending_quit.is_some() {
             return;
         }
-        let dirty = ws.dirty_tabs().len();
+        let dirty = self.model.read(cx).ws.dirty_tabs().len();
         if dirty == 0 {
             return finish_quit(&self.model, cx);
         }
-        let this = cx.entity().downgrade();
+        self.quit_prompt_open = true;
+        let save_all = cx.entity().downgrade();
+        let closed = save_all.clone();
         let model = self.model.clone();
         open_quit_dialog(
             dirty,
             move |window, cx| {
-                this.update(cx, |shell, cx| shell.save_all_then_quit(window, cx))
+                save_all
+                    .update(cx, |shell, cx| shell.save_all_then_quit(window, cx))
                     .ok();
             },
             move |_, cx| finish_quit(&model, cx),
+            move |cx| {
+                closed
+                    .update(cx, |shell, _| shell.quit_prompt_open = false)
+                    .ok();
+            },
             window,
             cx,
         );
@@ -368,6 +391,7 @@ impl Shell {
     /// An unsaved draft has no file yet: Save As opens for it instead, and
     /// the app stays open.
     fn save_all_then_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.quit_prompt_open = false;
         let ws = &self.model.read(cx).ws;
         let (located, drafts): (Vec<TabId>, Vec<TabId>) = ws
             .dirty_tabs()
@@ -400,19 +424,24 @@ impl Shell {
         &mut self,
         tab: TabId,
         result: &Result<(), WorkspaceError>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(pending) = &mut self.pending_quit else {
-            return;
-        };
-        match pending.finished(tab, result) {
-            None => {}
-            Some(all_saved) => {
-                self.pending_quit = None;
-                if all_saved {
-                    finish_quit(&self.model, cx);
-                }
-            }
+        let outcome = self
+            .pending_quit
+            .as_mut()
+            .and_then(|p| p.finished(tab, result));
+        if let Some(all_saved) = outcome {
+            self.quit_saves_done(all_saved, window, cx);
+        }
+    }
+
+    /// Save All's saves are over. Quit if they all went through and nothing
+    /// was edited meanwhile; ask again if something was.
+    fn quit_saves_done(&mut self, all_saved: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.pending_quit = None;
+        if all_saved {
+            self.request_quit(window, cx);
         }
     }
 

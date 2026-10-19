@@ -7,7 +7,7 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
 use rc_app::actions::{default_key, keymap};
-use rc_app::dialogs::SaveAsDialog;
+use rc_app::dialogs::{SaveAsDialog, unsaved_changes};
 use rc_app::model::WorkspaceModel;
 use rc_app::palette::{Situation, applies, routes_to_sidebar};
 use rc_app::shell::Shell;
@@ -551,7 +551,7 @@ fn quit_save_all_stops_on_a_failed_save(cx: &mut TestAppContext) {
     press(&mut s, CommandId::Quit);
     assert_eq!(
         label(&mut s, "quit-message").as_deref(),
-        Some("1 unsaved changes")
+        Some("1 unsaved change")
     );
     click(&mut s, "quit-save-all");
     assert!(!quitting(&mut s));
@@ -631,7 +631,7 @@ fn palette_dispatches_file_commands(cx: &mut TestAppContext) {
     palette(&mut s, "Quit");
     assert_eq!(
         label(&mut s, "quit-message").as_deref(),
-        Some("1 unsaved changes")
+        Some("1 unsaved change")
     );
     assert!(!quitting(&mut s));
 }
@@ -646,4 +646,80 @@ fn new_request_applies_with_a_collection() {
     assert!(!applies(CommandId::NewRequest, none));
     assert!(applies(CommandId::NewRequest, collection));
     assert!(!routes_to_sidebar(CommandId::NewRequest));
+}
+
+#[test]
+fn unsaved_changes_is_pluralised() {
+    assert_eq!(unsaved_changes(1), "1 unsaved change");
+    assert_eq!(unsaved_changes(3), "3 unsaved changes");
+}
+
+#[gpui_kit::test]
+fn quit_prompt_shows_once(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    let t = open_tab(&mut s, "users/list.toml");
+    edit_url(&mut s, t, "{{baseUrl}}/mine");
+    press(&mut s, CommandId::Quit);
+    press(&mut s, CommandId::Quit);
+    assert!(!s.vcx.simulate_close());
+    s.vcx.run_until_parked();
+    // One Escape closes the only prompt.
+    s.vcx.simulate_keystrokes("escape");
+    s.vcx.run_until_parked();
+    assert!(!dialog_open(&mut s));
+    assert!(!quitting(&mut s));
+    // Cancelled, it can be asked again.
+    press(&mut s, CommandId::Quit);
+    assert_eq!(
+        label(&mut s, "quit-message").as_deref(),
+        Some("1 unsaved change")
+    );
+}
+
+#[gpui_kit::test]
+fn edit_during_save_all_asks_again(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    let t = open_tab(&mut s, "users/list.toml");
+    edit_url(&mut s, t, "{{baseUrl}}/mine");
+    press(&mut s, CommandId::Quit);
+    s.vcx.update(|window, cx| {
+        window.render_frame(cx);
+        window.click("quit-save-all", cx)
+    });
+    // The save has started; the user edits again before it lands.
+    s.model.update(s.vcx, |m, cx| {
+        m.ws.update_draft(t, |r| r.url = "{{baseUrl}}/later".into());
+        cx.notify();
+    });
+    s.vcx.run_until_parked();
+    assert!(read(&s, "users/list.toml").contains("{{baseUrl}}/mine"));
+    assert!(dirty(&mut s, t));
+    assert!(!quitting(&mut s));
+    assert_eq!(
+        label(&mut s, "quit-message").as_deref(),
+        Some("1 unsaved change")
+    );
+}
+
+#[gpui_kit::test]
+fn save_all_ignores_tabs_closed_meanwhile(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    let t = open_tab(&mut s, "users/list.toml");
+    edit_url(&mut s, t, "{{baseUrl}}/mine");
+    let me = open_tab(&mut s, "auth/me.toml");
+    edit_url(&mut s, me, "{{baseUrl}}/me2");
+    press(&mut s, CommandId::Quit);
+    s.vcx.update(|window, cx| {
+        window.render_frame(cx);
+        window.click("quit-save-all", cx)
+    });
+    // The second save waits behind the first; its tab closes before it starts.
+    s.model.update(s.vcx, |m, cx| {
+        m.ws.force_close_tab(me);
+        cx.notify();
+    });
+    s.vcx.run_until_parked();
+    assert!(read(&s, "users/list.toml").contains("{{baseUrl}}/mine"));
+    assert!(!read(&s, "auth/me.toml").contains("/me2"));
+    assert!(quitting(&mut s));
 }
