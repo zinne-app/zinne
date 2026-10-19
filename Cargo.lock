@@ -5963,6 +5963,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rc-curl"
+version = "0.1.0"
+dependencies = [
+ "rc-core",
+ "thiserror 2.0.21",
+ "url",
+]
+
+[[package]]
 name = "rc-http"
 version = "0.1.0"
 dependencies = [

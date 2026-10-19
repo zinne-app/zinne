@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/rc-core", "crates/rc-http", "crates/rc-runner", "crates/rc-workspace", "crates/rc-testserver", "crates/rc-app"]
+members = ["crates/rc-core", "crates/rc-http", "crates/rc-runner", "crates/rc-curl", "crates/rc-workspace", "crates/rc-testserver", "crates/rc-app"]
 
 [workspace.package]
 edition = "2024"
@@ -11,6 +11,7 @@ version = "0.1.0"
 rc-core = { path = "crates/rc-core" }
 rc-http = { path = "crates/rc-http" }
 rc-runner = { path = "crates/rc-runner" }
+rc-curl = { path = "crates/rc-curl" }
 rc-workspace = { path = "crates/rc-workspace" }
 rc-testserver = { path = "crates/rc-testserver" }
 
