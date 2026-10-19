@@ -147,6 +147,29 @@ fn exists(s: &mut Setup, id: &'static str) -> bool {
     })
 }
 
+/// Wait until `id` is on screen and stays put. A dialog slides in over real
+/// time, so a click before then can land where the button isn't yet.
+fn wait_still(s: &mut Setup, id: impl Into<gpui_kit::ElementId>) {
+    let id = id.into();
+    let start = Instant::now();
+    let mut last = None;
+    loop {
+        let bounds = s.vcx.update(|window, cx| {
+            window.render_frame(cx);
+            window.try_find(id.clone()).map(|e| e.bounds())
+        });
+        if bounds.is_some() && bounds == last {
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "{id:?} keeps moving"
+        );
+        last = bounds;
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 fn tab_label(s: &mut Setup, t: TabId) -> Option<String> {
     label(s, ("tab", t.0))
 }
@@ -357,6 +380,7 @@ fn close_dirty_tab_prompts(cx: &mut TestAppContext) {
     // Don't Save closes it and leaves the file alone.
     s.vcx.simulate_keystrokes("cmd-w");
     s.vcx.run_until_parked();
+    wait_still(&mut s, "close-discard");
     s.vcx.update(|window, cx| window.click("close-discard", cx));
     s.vcx.run_until_parked();
     assert!(s.model.read_with(s.vcx, |m, _| m.ws.tab(t).is_none()));
@@ -403,6 +427,7 @@ fn close_unsaved_draft_with_save_keeps_it_open(cx: &mut TestAppContext) {
     type_url(&mut s, "https://example.com");
     s.vcx.simulate_keystrokes("cmd-w");
     s.vcx.run_until_parked();
+    wait_still(&mut s, "close-save");
     s.vcx.update(|window, cx| window.click("close-save", cx));
     s.vcx.run_until_parked();
     assert!(

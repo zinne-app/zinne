@@ -170,6 +170,15 @@ fn label(s: &mut Setup, id: impl Into<gpui_kit::ElementId>) -> Option<String> {
 /// Click `id` once it stays put: a dialog slides in over real time.
 fn click(s: &mut Setup, id: impl Into<gpui_kit::ElementId>) {
     let id = id.into();
+    wait_still(s, id.clone());
+    s.vcx.update(|window, cx| window.click(id, cx));
+    s.vcx.run_until_parked();
+}
+
+/// Wait until `id` is on screen and stays put. A dialog slides in over real
+/// time, so a click before then can land where the button isn't yet.
+fn wait_still(s: &mut Setup, id: impl Into<gpui_kit::ElementId>) {
+    let id = id.into();
     let start = Instant::now();
     let mut last = None;
     loop {
@@ -187,8 +196,6 @@ fn click(s: &mut Setup, id: impl Into<gpui_kit::ElementId>) {
         last = bounds;
         std::thread::sleep(Duration::from_millis(20));
     }
-    s.vcx.update(|window, cx| window.click(id, cx));
-    s.vcx.run_until_parked();
 }
 
 fn notifications(s: &mut Setup) -> usize {
@@ -682,10 +689,9 @@ fn edit_during_save_all_asks_again(cx: &mut TestAppContext) {
     let t = open_tab(&mut s, "users/list.toml");
     edit_url(&mut s, t, "{{baseUrl}}/mine");
     press(&mut s, CommandId::Quit);
-    s.vcx.update(|window, cx| {
-        window.render_frame(cx);
-        window.click("quit-save-all", cx)
-    });
+    // Click without running until parked: the save must still be under way.
+    wait_still(&mut s, "quit-save-all");
+    s.vcx.update(|window, cx| window.click("quit-save-all", cx));
     // The save has started; the user edits again before it lands.
     s.model.update(s.vcx, |m, cx| {
         m.ws.update_draft(t, |r| r.url = "{{baseUrl}}/later".into());
@@ -709,10 +715,9 @@ fn save_all_ignores_tabs_closed_meanwhile(cx: &mut TestAppContext) {
     let me = open_tab(&mut s, "auth/me.toml");
     edit_url(&mut s, me, "{{baseUrl}}/me2");
     press(&mut s, CommandId::Quit);
-    s.vcx.update(|window, cx| {
-        window.render_frame(cx);
-        window.click("quit-save-all", cx)
-    });
+    // Click without running until parked: the save must still be under way.
+    wait_still(&mut s, "quit-save-all");
+    s.vcx.update(|window, cx| window.click("quit-save-all", cx));
     // The second save waits behind the first; its tab closes before it starts.
     s.model.update(s.vcx, |m, cx| {
         m.ws.force_close_tab(me);
@@ -788,10 +793,9 @@ fn quit_again_during_save_all_reopens_the_prompt(cx: &mut TestAppContext) {
     let t = open_tab(&mut s, "users/list.toml");
     edit_url(&mut s, t, "{{baseUrl}}/mine");
     press(&mut s, CommandId::Quit);
-    s.vcx.update(|window, cx| {
-        window.render_frame(cx);
-        window.click("quit-save-all", cx)
-    });
+    // Click without running until parked: the save must still be under way.
+    wait_still(&mut s, "quit-save-all");
+    s.vcx.update(|window, cx| window.click("quit-save-all", cx));
     assert!(!dialog_open(&mut s));
     // The save is still under way; asking to quit again offers Discard.
     let shell = s.shell.clone();
