@@ -1,0 +1,1 @@
+curl https://x/a -H 'X: 1' | jq .

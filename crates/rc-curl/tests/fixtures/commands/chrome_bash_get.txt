@@ -1,0 +1,4 @@
+curl 'https://api.example.com/v1/items?limit=10' \
+  -H 'accept: application/json' \
+  -H 'user-agent: Mozilla/5.0 (Macintosh)' \
+  --compressed

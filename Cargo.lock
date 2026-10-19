@@ -5967,6 +5967,7 @@ name = "rc-curl"
 version = "0.1.0"
 dependencies = [
  "rc-core",
+ "serde_json",
  "thiserror 2.0.21",
  "url",
 ]

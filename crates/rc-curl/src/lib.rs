@@ -1,7 +1,9 @@
 //! Headless cURL command parsing (no GPUI).
 
+mod parse;
 mod split;
 
+pub use parse::{CurlImport, CurlNotice, looks_like_curl, parse_curl};
 pub use split::{Split, split_command};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

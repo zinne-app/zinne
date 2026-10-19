@@ -1,0 +1,5 @@
+curl https://api.stripe.com/v1/charges \
+  -u sk_test_123: \
+  -d amount=2000 \
+  -d currency=usd \
+  -d source=tok_visa

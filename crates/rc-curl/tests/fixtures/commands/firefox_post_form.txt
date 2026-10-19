@@ -1,0 +1,1 @@
+curl 'https://example.com/form' -X POST -H 'User-Agent: Mozilla/5.0' -H 'Accept-Encoding: gzip, deflate, br, zstd' -H 'Content-Type: application/x-www-form-urlencoded' --data-raw 'a=1&b=two%20words'

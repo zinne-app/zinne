@@ -1,0 +1,5 @@
+curl "https://api.example.com/v1/items" ^
+  -H "accept: application/json" ^
+  -H "content-type: application/json" ^
+  --data-raw "{\"a\":1}" ^
+  --compressed
