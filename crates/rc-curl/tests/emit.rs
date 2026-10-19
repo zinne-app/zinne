@@ -57,6 +57,14 @@ fn round_trip_rows() -> Vec<(&'static str, Request)> {
     ]);
     rows.push(("form", r));
 
+    let mut r = req(Method::Post, "https://api.x.com/login");
+    r.body = Body::FormUrlEncoded(vec![kv("a b&c=d", "1"), kv("é", "2")]);
+    rows.push(("form odd names", r));
+
+    let mut r = req(Method::Get, "https://api.x.com/a[0]");
+    r.params = vec![kv("f[]", "{x}")];
+    rows.push(("url glob chars", r));
+
     let mut r = req(Method::Post, "https://api.x.com/upload");
     r.body = Body::Multipart(vec![
         part("title", PartValue::Text("hello world".into())),
@@ -296,4 +304,24 @@ fn notice_summary_cases() {
         notice_summary(&one).as_deref(),
         Some("Ignored extra argument x.")
     );
+}
+
+#[test]
+fn empty_bodies_still_post() {
+    let mut r = req(Method::Post, "https://api.x.com/x");
+    r.body = Body::FormUrlEncoded(vec![KeyValue {
+        enabled: false,
+        ..kv("g", "2")
+    }]);
+    assert!(to_curl(&r).contains("-X 'POST'"));
+    r.body = Body::Multipart(vec![]);
+    assert!(to_curl(&r).contains("-X 'POST'"));
+    r.method = Method::Get;
+    assert!(!to_curl(&r).contains("-X"));
+}
+
+#[test]
+fn glob_chars_get_dash_g() {
+    assert!(to_curl(&req(Method::Get, "{{baseUrl}}/x")).contains("\n  -g"));
+    assert!(!to_curl(&req(Method::Get, "http://h/x")).contains("-g"));
 }

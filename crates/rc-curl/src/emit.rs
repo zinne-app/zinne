@@ -49,6 +49,13 @@ fn full_url(req: &Request) -> String {
     format!("{}{sep}{}", req.url, ser.finish())
 }
 
+/// curl encodes only the content of `--data-urlencode name=content`, so the name is encoded here.
+fn encode_name(name: &str) -> String {
+    form_urlencoded::byte_serialize(name.as_bytes())
+        .collect::<String>()
+        .replace('+', "%20")
+}
+
 fn seconds(ms: u64) -> String {
     if ms.is_multiple_of(1000) {
         (ms / 1000).to_string()
@@ -59,9 +66,20 @@ fn seconds(ms: u64) -> String {
 
 /// Renders the request as a multi-line cURL command that `parse_curl` reads back.
 pub fn to_curl(req: &Request) -> String {
-    let mut args = vec![quote(&full_url(req))];
+    let url = full_url(req);
+    let mut args = vec![quote(&url)];
+    if url.contains(['[', ']', '{', '}']) {
+        // Without -g, curl treats these as URL globs and fails.
+        args.push("-g".into());
+    }
 
-    let has_body = !matches!(req.body, Body::None);
+    // Only a body that emits data flags makes curl switch to POST.
+    let has_body = match &req.body {
+        Body::None => false,
+        Body::FormUrlEncoded(fields) => fields.iter().any(|f| f.enabled),
+        Body::Multipart(parts) => parts.iter().any(|p| p.enabled),
+        _ => true,
+    };
     match (&req.method, has_body) {
         (Method::Head, _) => args.push("-I".into()),
         (Method::Get, false) | (Method::Post, true) => {}
@@ -116,7 +134,7 @@ pub fn to_curl(req: &Request) -> String {
             for f in fields.iter().filter(|f| f.enabled) {
                 args.push(format!(
                     "--data-urlencode {}",
-                    quote(&format!("{}={}", f.name, f.value))
+                    quote(&format!("{}={}", encode_name(&f.name), f.value))
                 ));
             }
         }
