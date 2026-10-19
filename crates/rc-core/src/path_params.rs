@@ -43,11 +43,11 @@ pub fn path_param_refs(url: &str) -> Vec<PathParamRef> {
     let mut start = 0;
     let mut i = 0;
     while i < b.len() {
-        if url[i..].starts_with("{{") {
+        if b[i..].starts_with(b"{{") {
             i = skip_braces(url, i);
         } else if matches!(b[i], b'?' | b'#') {
             break;
-        } else if url[i..].starts_with("://") {
+        } else if b[i..].starts_with(b"://") {
             start = i + 3;
             break;
         } else {
@@ -57,7 +57,7 @@ pub fn path_param_refs(url: &str) -> Vec<PathParamRef> {
     let mut refs = Vec::new();
     let mut i = start;
     while i < b.len() {
-        if url[i..].starts_with("{{") {
+        if b[i..].starts_with(b"{{") {
             i = skip_braces(url, i);
             continue;
         }

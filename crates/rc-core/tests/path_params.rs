@@ -30,6 +30,14 @@ fn refs_table() {
         ("/a/:id?x=1", &["id"]),
         ("/a/:id/b/:id", &["id", "id"]),
         ("{{baseUrl}}", &[]),
+        ("/é/:id", &["id"]),
+        ("/a/é", &[]),
+        ("/a/日本/:id", &["id"]),
+        ("/users/:id?q=ü", &["id"]),
+        ("{{h}}/ü?x=é", &[]),
+        ("/a?u=http://x/:id", &[]),
+        ("/a/{{x/:id", &[]),
+        ("/:id", &["id"]),
     ];
     for (url, want) in cases {
         let got: Vec<_> = path_param_refs(url).into_iter().map(|r| r.name).collect();
