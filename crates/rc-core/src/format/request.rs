@@ -31,6 +31,8 @@ pub(crate) struct FileRequest {
     #[serde(skip_serializing_if = "KvTable::is_empty")]
     pub params_disabled: KvTable,
     #[serde(skip_serializing_if = "KvTable::is_empty")]
+    pub path_params: KvTable,
+    #[serde(skip_serializing_if = "KvTable::is_empty")]
     pub headers: KvTable,
     #[serde(skip_serializing_if = "KvTable::is_empty")]
     pub headers_disabled: KvTable,
@@ -204,6 +206,7 @@ impl FileRequest {
                 .unwrap_or_default(),
             url: self.url,
             params: from_tables(self.params, self.params_disabled),
+            path_params: from_tables(self.path_params, KvTable::new()),
             headers: from_tables(self.headers, self.headers_disabled),
             auth: self
                 .auth
@@ -354,6 +357,7 @@ impl FileRequest {
             url: r.url.clone(),
             params,
             params_disabled,
+            path_params: to_tables(&r.path_params).0,
             headers,
             headers_disabled,
             auth: FileAuth::from_model(&r.auth),
@@ -520,6 +524,7 @@ const OWNED_ROOT: &[&str] = &[
     "url",
     "params",
     "params_disabled",
+    "path_params",
     "headers",
     "headers_disabled",
     "auth",
@@ -565,7 +570,7 @@ impl Schema for RequestSchema {
     fn ordered(&self, path: &[&str]) -> bool {
         matches!(
             path,
-            ["params" | "params_disabled" | "headers" | "headers_disabled"]
+            ["params" | "params_disabled" | "path_params" | "headers" | "headers_disabled"]
                 | ["body", "fields" | "fields_disabled"]
         )
     }

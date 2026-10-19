@@ -54,6 +54,7 @@ fn req(url: &str) -> Request {
         method: Method::Get,
         url: url.into(),
         params: vec![],
+        path_params: vec![],
         headers: vec![],
         auth: Auth::None,
         body: Body::None,

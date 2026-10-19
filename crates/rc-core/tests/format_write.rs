@@ -107,6 +107,7 @@ fn full_request() -> Request {
             kv("tag", "b", true),
             kv("debug", "true", false),
         ],
+        path_params: vec![],
         headers: vec![
             kv("Accept", "application/json", true),
             kv("X-Trace", "on", false),

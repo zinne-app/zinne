@@ -158,6 +158,7 @@ pub struct Request {
     pub method: Method,
     pub url: String,
     pub params: Vec<KeyValue>,
+    pub path_params: Vec<KeyValue>,
     pub headers: Vec<KeyValue>,
     pub auth: Auth,
     pub body: Body,

@@ -1,4 +1,4 @@
-use rc_core::format::parse_request;
+use rc_core::format::{parse_request, write_request};
 use rc_core::model::*;
 use serde_json::json;
 
@@ -86,4 +86,42 @@ fn method_from_name_maps_known_and_custom() {
     assert_eq!(Method::from_name("PURGE"), Method::Custom("PURGE".into()));
     // Wire names are case-sensitive.
     assert_eq!(Method::from_name("get"), Method::Custom("get".into()));
+}
+
+#[test]
+fn path_params_round_trip() {
+    let text = "name = \"Get\"\nurl = \"/u/:id/p/:postId\"\n\n[path_params]\nid = \"{{userId}}\"\npostId = \"\"\n";
+    let r = parse_request(text).unwrap();
+    assert_eq!(
+        r.path_params,
+        [kv("id", "{{userId}}", true), kv("postId", "", true)]
+    );
+    assert_eq!(write_request(&r, Some(text)), text);
+    assert!(
+        write_request(&r, None).contains("[path_params]\nid = \"{{userId}}\"\npostId = \"\"\n")
+    );
+}
+
+#[test]
+fn file_without_path_params_is_unchanged() {
+    let r = parse_request(SPEC).unwrap();
+    assert!(r.path_params.is_empty());
+    assert_eq!(write_request(&r, Some(SPEC)), SPEC);
+}
+
+#[test]
+fn mismatched_path_params_load_and_save_unchanged() {
+    // `extra` isn't in the URL; `id` has no entry.
+    let text = "url = \"/u/:id\"\n\n[path_params]\nextra = \"x\" # kept\n";
+    let r = parse_request(text).unwrap();
+    assert_eq!(r.path_params, [kv("extra", "x", true)]);
+    assert_eq!(write_request(&r, Some(text)), text);
+}
+
+#[test]
+fn clearing_path_params_removes_the_table() {
+    let text = "url = \"/u\"\n\n[path_params]\nid = \"1\"\n";
+    let mut r = parse_request(text).unwrap();
+    r.path_params.clear();
+    assert!(!write_request(&r, Some(text)).contains("path_params"));
 }
