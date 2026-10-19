@@ -205,6 +205,8 @@ fn display_available() -> Result<(), String> {
         if session.is_null() {
             return Err("no window server session".into());
         }
+        // SAFETY: `session` is non-null and came from a Copy function, so we
+        // own one reference; it is released once and not used afterwards.
         unsafe { CFRelease(session) };
         Ok(())
     }
@@ -227,6 +229,8 @@ fn measure_once(open: Option<&Path>) -> u64 {
     cmd.env("RC_MEASURE_STARTUP", "1")
         .env("HOME", home.path())
         .env("XDG_CONFIG_HOME", home.path().join(".config"))
+        .env("XDG_CACHE_HOME", home.path().join(".cache"))
+        .env("XDG_DATA_HOME", home.path().join(".local/share"))
         .env_remove("RC_OPEN")
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit());
@@ -298,6 +302,35 @@ fn screen_unlocked() -> Result<(), String> {
     Ok(())
 }
 
+/// `Ok` to measure; `None` to skip, with a message. With `require` (CI's
+/// `RC_REQUIRE_DISPLAY=1`) a missing display fails instead, so the targets
+/// are never passed without measuring.
+fn skip_or_fail(label: &str, usable: Result<(), String>, require: bool) -> Option<()> {
+    match usable {
+        Ok(()) => Some(()),
+        Err(why) => {
+            let message = format!("skipping {label}: no usable display ({why})");
+            assert!(!require, "RC_REQUIRE_DISPLAY=1: {message}");
+            eprintln!("{message}");
+            None
+        }
+    }
+}
+
+#[test]
+fn missing_display_skips_unless_required() {
+    assert_eq!(skip_or_fail("x", Ok(()), true), Some(()));
+    assert_eq!(skip_or_fail("x", Ok(()), false), Some(()));
+    assert_eq!(skip_or_fail("x", Err("none".into()), false), None);
+    let required = std::panic::catch_unwind(|| skip_or_fail("x", Err("none".into()), true));
+    let panic = required.expect_err("a required display must fail");
+    let message = panic.downcast_ref::<String>().unwrap();
+    assert!(
+        message.contains("RC_REQUIRE_DISPLAY=1: skipping x: no usable display (none)"),
+        "{message}"
+    );
+}
+
 /// Run `RUNS` measurements and return the median. `needs_frames`: the end
 /// of startup is a later frame, not the first (drawn while opening the window).
 fn median_startup(label: &str, open: Option<&Path>, needs_frames: bool) -> Option<u64> {
@@ -308,10 +341,8 @@ fn median_startup(label: &str, open: Option<&Path>, needs_frames: bool) -> Optio
             Ok(())
         }
     });
-    if let Err(why) = usable {
-        eprintln!("skipping {label}: no usable display ({why})");
-        return None;
-    }
+    let require = std::env::var_os("RC_REQUIRE_DISPLAY").is_some_and(|v| v == "1");
+    skip_or_fail(label, usable, require)?;
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let mut times: Vec<u64> = (0..RUNS).map(|_| measure_once(open)).collect();
     eprintln!("{label}: startup_ms per run {times:?}");

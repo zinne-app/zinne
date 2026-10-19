@@ -31,14 +31,14 @@ On Linux, Ctrl replaces ⌘. Every command, including those without a key, is in
 | Command | macOS | Linux |
 |---|---|---|
 | Send Request | `cmd-enter` | `ctrl-enter` |
-| Cancel Request (while it runs) | `escape` | `escape` |
+| Cancel Request (request tab, while a request is running) | `escape` | `escape` |
 | Save | `cmd-s` | `ctrl-s` |
 | Save As | `cmd-shift-s` | `ctrl-shift-s` |
 | New Request | `cmd-n` | `ctrl-n` |
 | Close Tab | `cmd-w` | `ctrl-w` |
 | Next / Previous Tab | `ctrl-tab` / `ctrl-shift-tab` | `ctrl-tab` / `ctrl-shift-tab` |
 | Open Collection | `cmd-o` | `ctrl-o` |
-| Find in Response Body | `cmd-f` | `ctrl-f` |
+| Find in Response Body (response body focused) | `cmd-f` | `ctrl-f` |
 | Find Request | `cmd-p` | `ctrl-p` |
 | Command Palette | `cmd-shift-p` | `ctrl-shift-p` |
 | Toggle Sidebar | `cmd-b` | `ctrl-b` |
@@ -47,7 +47,7 @@ On Linux, Ctrl replaces ⌘. Every command, including those without a key, is in
 | Edit Environment | `cmd-shift-e` | `ctrl-shift-e` |
 | Focus URL | `cmd-l` | `ctrl-l` |
 | Quit | `cmd-q` | `ctrl-q` |
-| Move Up / Down (sidebar) | `alt-up` / `alt-down` | `alt-up` / `alt-down` |
+| Move Up / Down (sidebar focused) | `alt-up` / `alt-down` | `alt-up` / `alt-down` |
 
 ## Performance checks
 
@@ -57,4 +57,4 @@ The performance checks are ignored tests. Run them in release:
 cargo test --workspace --release -- --ignored --nocapture
 ```
 
-The startup checks run the app with `RC_MEASURE_STARTUP=1`, which prints `startup_ms=<n>` and quits without writing any settings. They need a display (and, on macOS, an unlocked screen), and are skipped with a message otherwise.
+The startup checks run the app with `RC_MEASURE_STARTUP=1`, which prints `startup_ms=<n>` and quits without writing any settings. They need a display (and, on macOS, an unlocked screen for the reopen case), and are skipped with a message otherwise. Set `RC_REQUIRE_DISPLAY=1` to make a missing display fail them instead, as the CI perf job does.
