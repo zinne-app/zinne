@@ -720,7 +720,7 @@ fn slug(s: &str) -> Option<String> {
 }
 
 /// `base`, else `base-2`, `base-3`, … — the first that isn't `taken`.
-fn unique(base: &str, taken: impl Fn(&str) -> bool) -> String {
+pub(crate) fn unique(base: &str, taken: impl Fn(&str) -> bool) -> String {
     if !taken(base) {
         return base.to_string();
     }

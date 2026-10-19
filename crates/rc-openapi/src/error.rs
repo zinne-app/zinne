@@ -15,4 +15,8 @@ pub enum OpenApiError {
     Swagger2,
     #[error("OpenAPI {0} isn't supported (3.0 and 3.1 are)")]
     UnsupportedVersion(String),
+    #[error("no OpenAPI source named `{0}` in this collection")]
+    UnknownSource(String),
+    #[error("the snapshot {0} is missing")]
+    MissingSnapshot(String),
 }
