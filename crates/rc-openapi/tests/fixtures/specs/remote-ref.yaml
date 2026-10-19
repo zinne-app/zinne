@@ -1,0 +1,23 @@
+openapi: 3.0.3
+info:
+  title: Remote
+  version: '1'
+paths:
+  /pets:
+    get:
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: 'https://example.com/schemas/pet.json#/Pet'
+    post:
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: 'https://example.com/schemas/pet.json#/Pet'
+      responses:
+        '201':
+          description: created

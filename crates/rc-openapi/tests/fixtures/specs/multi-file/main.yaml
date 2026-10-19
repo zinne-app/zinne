@@ -1,0 +1,59 @@
+openapi: 3.1.0
+info:
+  title: Multi File
+  version: '1'
+paths:
+  /pets:
+    get:
+      operationId: listPets
+      parameters:
+        # the same file as params.yaml, spelled differently
+        - $ref: 'schemas/../params.yaml#/Limit'
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Pet'
+  /pets/{petId}:
+    parameters:
+      - $ref: './params.yaml#/PetId'
+    get:
+      operationId: showPet
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                # a whole file, no fragment
+                $ref: schemas/pet.yaml
+  /odd:
+    get:
+      operationId: odd
+      responses:
+        '200':
+          description: ok
+          content:
+            text/plain:
+              schema:
+                # JSON-pointer escapes: ~1 is `/`, ~0 is `~`
+                $ref: '#/components/schemas/a~1b~0c'
+components:
+  schemas:
+    # a ref to a ref: Alias -> Pet -> schemas/pet.yaml
+    Alias:
+      $ref: '#/components/schemas/Pet'
+    Pet:
+      $ref: schemas/pet.yaml
+    Owner:
+      type: object
+      properties:
+        name:
+          type: string
+    a/b~c:
+      type: string
+      enum: [odd]

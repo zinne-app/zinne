@@ -1,0 +1,20 @@
+openapi: 3.0.3
+info:
+  title: Keys
+  version: '1'
+paths:
+  /switch:
+    get:
+      responses:
+        200:
+          description: ok
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  on:
+                    type: boolean
+                    example: yes
+                  yes:
+                    type: string

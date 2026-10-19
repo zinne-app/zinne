@@ -1,0 +1,28 @@
+openapi: 3.0.3
+info:
+  title: Cyclic
+  version: '1'
+paths:
+  /loop:
+    get:
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/A'
+components:
+  schemas:
+    A:
+      $ref: '#/components/schemas/B'
+    B:
+      $ref: '#/components/schemas/A'
+    # recursive but well-formed: not a $ref cycle
+    Node:
+      type: object
+      properties:
+        children:
+          type: array
+          items:
+            $ref: '#/components/schemas/Node'
