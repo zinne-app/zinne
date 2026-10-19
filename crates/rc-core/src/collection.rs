@@ -136,7 +136,7 @@ pub struct LoadProblem {
     pub error: FormatError,
 }
 
-/// A hash of a request file's bytes. Only comparable within one process.
+/// A hash of a file's bytes. Only comparable within one process.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Fingerprint(u64);
 
@@ -157,6 +157,21 @@ pub fn fingerprint_file(path: &Path) -> io::Result<Option<Fingerprint>> {
     }
 }
 
+/// A collection, folder, environment or secrets file changed on disk since
+/// it was loaded or last written by us, so the write was refused (nothing
+/// written). It travels inside an `io::Error`; find it with
+/// [`changed_on_disk`].
+#[derive(Debug, Error)]
+#[error("{} changed on disk", .0.as_str())]
+pub struct ChangedOnDisk(pub RelPath);
+
+/// The file a write was refused for, when `e` is a [`ChangedOnDisk`].
+pub fn changed_on_disk(e: &io::Error) -> Option<&RelPath> {
+    e.get_ref()
+        .and_then(|inner| inner.downcast_ref::<ChangedOnDisk>())
+        .map(|c| &c.0)
+}
+
 #[derive(Debug, Error)]
 pub enum SaveError {
     #[error("file changed on disk")]
@@ -173,7 +188,9 @@ pub struct Collection {
     pub environments: Vec<Environment>,
     pub secrets: HashMap<String, IndexMap<String, String>>,
     pub problems: Vec<LoadProblem>,
-    /// Fingerprint of each request file as loaded or last saved by us.
+    /// Fingerprint of each file as loaded or last written by us: requests,
+    /// `collection.toml`, every `_folder.toml`, `environments/*.toml` and
+    /// `.local/secrets/*.toml`.
     pub fingerprints: HashMap<RelPath, Fingerprint>,
 }
 
@@ -182,11 +199,15 @@ impl Collection {
     /// missing or invalid; any other bad file is reported in `problems`.
     pub fn load(root: &Path) -> Result<Collection, LoadError> {
         let file = root.join(COLLECTION_FILE);
-        let text = match fs::read_to_string(&file) {
-            Ok(t) => t,
+        let bytes = match fs::read(&file) {
+            Ok(b) => b,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(LoadError::Missing(file)),
             Err(e) => return Err(e.into()),
         };
+        let mut fingerprints = HashMap::new();
+        fingerprints.insert(RelPath::from(COLLECTION_FILE), Fingerprint::of(&bytes));
+        let text =
+            String::from_utf8(bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
         let meta = parse_collection(&text)?;
         if meta.version != 1 {
             return Err(LoadError::UnsupportedVersion(meta.version));
@@ -200,10 +221,10 @@ impl Collection {
             order: Vec::new(),
         };
         // A root `_folder.toml` may still supply the child order.
-        if let Some(m) = read_folder_meta(root, &RelPath::root(), &mut problems) {
+        if let Some(m) = read_folder_meta(root, &RelPath::root(), &mut problems, &mut fingerprints)
+        {
             root_meta.order = m.order;
         }
-        let mut fingerprints = HashMap::new();
         let children = load_children(
             root,
             &RelPath::root(),
@@ -218,8 +239,8 @@ impl Collection {
             children,
         };
 
-        let environments = load_environments(root, &mut problems);
-        let secrets = load_secrets(root, &mut problems);
+        let environments = load_environments(root, &mut problems, &mut fingerprints);
+        let secrets = load_secrets(root, &mut problems, &mut fingerprints);
         Ok(Collection {
             root: root.to_path_buf(),
             meta,
@@ -231,7 +252,7 @@ impl Collection {
         })
     }
 
-    /// The fingerprint of the request file as loaded or last saved by us.
+    /// The fingerprint of the file as loaded or last written by us.
     pub fn fingerprint(&self, path: &RelPath) -> Option<Fingerprint> {
         self.fingerprints.get(path).copied()
     }
@@ -257,11 +278,11 @@ impl Collection {
         path.validate_request_path()?;
         let file = path.to_path(&self.root);
         let existing = read_existing(&file)?;
-        write_atomic(&file, &write_request(req, existing.as_deref()))?;
+        let contents = write_request(req, existing.as_deref());
+        write_atomic(&file, &contents)?;
         insert_request(&mut self.tree, path, req.clone());
-        if let Some(fp) = fingerprint_file(&file)? {
-            self.fingerprints.insert(path.clone(), fp);
-        }
+        self.fingerprints
+            .insert(path.clone(), Fingerprint::of(contents.as_bytes()));
         Ok(())
     }
 
@@ -284,11 +305,12 @@ impl Collection {
     /// Write `collection.toml` (keeping the existing file's formatting) and update
     /// the in-memory meta and the root folder's inherited headers, auth and
     /// scripts. Fails with `InvalidData` (touching nothing) when the existing
-    /// file is not valid TOML.
+    /// file is not valid TOML, and with [`ChangedOnDisk`] (touching nothing)
+    /// when it changed on disk since it was loaded or last written by us.
     pub fn save_collection_meta(&mut self, meta: &CollectionMeta) -> io::Result<()> {
-        let file = self.root.join(COLLECTION_FILE);
-        let existing = read_existing(&file)?;
-        write_atomic(&file, &write_collection(meta, existing.as_deref()))?;
+        let rel = RelPath::from(COLLECTION_FILE);
+        let existing = self.read_unchanged(&rel)?;
+        self.write_tracked(&rel, &write_collection(meta, existing.as_deref()))?;
         self.meta = CollectionMeta {
             version: 1,
             ..meta.clone()
@@ -303,8 +325,10 @@ impl Collection {
     /// Write the `_folder.toml` of `folder` (the root for the empty path) and
     /// update the tree, re-sorting the folder's children by the new `order`. An
     /// empty `meta` for a folder without a `_folder.toml` writes nothing. Fails
-    /// with `NotFound` for an unknown folder and with `InvalidData` (touching
-    /// nothing) when the existing file is not valid TOML.
+    /// with `NotFound` for an unknown folder, with `InvalidData` (touching
+    /// nothing) when the existing file is not valid TOML, and with
+    /// [`ChangedOnDisk`] (touching nothing) when it changed on disk since it
+    /// was loaded or last written by us.
     ///
     /// The root takes only `order` from its `_folder.toml`; its headers, auth and
     /// scripts come from `collection.toml` ([`Collection::save_collection_meta`]),
@@ -316,8 +340,9 @@ impl Collection {
                 format!("no folder `{}` in the collection", folder.as_str()),
             ));
         }
-        let file = folder.join(FOLDER_FILE).to_path(&self.root);
-        let existing = read_existing(&file)?;
+        let rel = folder.join(FOLDER_FILE);
+        let file = rel.to_path(&self.root);
+        let existing = self.read_unchanged(&rel)?;
         let on_disk = if folder.is_root() {
             let mut kept = match existing.as_deref().map(parse_folder).transpose() {
                 Ok(m) => m.unwrap_or_default(),
@@ -334,7 +359,7 @@ impl Collection {
             meta.clone()
         };
         if existing.is_some() || on_disk != FolderMeta::default() {
-            write_atomic(&file, &write_folder(&on_disk, existing.as_deref()))?;
+            self.write_tracked(&rel, &write_folder(&on_disk, existing.as_deref()))?;
         }
         let target = find_folder_mut(&mut self.tree, folder).expect("checked above");
         if folder.is_root() {
@@ -347,13 +372,11 @@ impl Collection {
     }
 
     /// Write `environments/<name>.toml` and update the in-memory environment.
+    /// Refused like [`Collection::save_collection_meta`].
     pub fn save_environment(&mut self, env: &Environment) -> io::Result<()> {
-        validate_env_name(&env.name)?;
-        let file = RelPath::from(ENVIRONMENTS_DIR)
-            .join(&format!("{}.toml", env.name))
-            .to_path(&self.root);
-        let existing = read_existing(&file)?;
-        write_atomic(&file, &write_environment(env, existing.as_deref()))?;
+        let rel = Collection::environment_file(&env.name)?;
+        let existing = self.read_unchanged(&rel)?;
+        self.write_tracked(&rel, &write_environment(env, existing.as_deref()))?;
         match self.environments.iter_mut().find(|e| e.name == env.name) {
             Some(slot) => *slot = env.clone(),
             None => self.environments.push(env.clone()),
@@ -361,21 +384,58 @@ impl Collection {
         Ok(())
     }
 
-    /// Write `.local/secrets/<env_name>.toml`, making sure `.local/` is git-ignored.
+    /// Write `.local/secrets/<env_name>.toml`, making sure `.local/` is
+    /// git-ignored. Refused like [`Collection::save_collection_meta`].
     pub fn save_secrets(
         &mut self,
         env_name: &str,
         vars: &IndexMap<String, String>,
     ) -> io::Result<()> {
-        validate_env_name(env_name)?;
-        let file = RelPath::from(LOCAL_DIR)
-            .join("secrets")
-            .join(&format!("{env_name}.toml"))
-            .to_path(&self.root);
-        let existing = read_existing(&file)?;
+        let rel = Collection::secrets_file(env_name)?;
+        let existing = self.read_unchanged(&rel)?;
         ensure_local_ignored(&self.root)?;
-        write_atomic(&file, &write_secrets(vars, existing.as_deref()))?;
+        self.write_tracked(&rel, &write_secrets(vars, existing.as_deref()))?;
         self.secrets.insert(env_name.to_string(), vars.clone());
+        Ok(())
+    }
+
+    /// `environments/<name>.toml`; fails with `InvalidInput` for a bad name.
+    pub fn environment_file(name: &str) -> io::Result<RelPath> {
+        validate_env_name(name)?;
+        Ok(RelPath::from(ENVIRONMENTS_DIR).join(&format!("{name}.toml")))
+    }
+
+    /// `.local/secrets/<env_name>.toml`; fails with `InvalidInput` for a bad name.
+    pub fn secrets_file(env_name: &str) -> io::Result<RelPath> {
+        validate_env_name(env_name)?;
+        Ok(RelPath::from(LOCAL_DIR)
+            .join("secrets")
+            .join(&format!("{env_name}.toml")))
+    }
+
+    /// Fail with [`ChangedOnDisk`] unless the file at `rel` is still what we
+    /// loaded or last wrote, or is absent and was never recorded (a new
+    /// file). Fails with `InvalidData` when it is not valid TOML.
+    pub fn ensure_unchanged(&self, rel: &RelPath) -> io::Result<()> {
+        self.read_unchanged(rel).map(drop)
+    }
+
+    /// The text of the file at `rel` a write is about to replace, checked
+    /// like [`Collection::ensure_unchanged`].
+    fn read_unchanged(&self, rel: &RelPath) -> io::Result<Option<String>> {
+        let existing = read_existing(&rel.to_path(&self.root))?;
+        let on_disk = existing.as_deref().map(|t| Fingerprint::of(t.as_bytes()));
+        if on_disk != self.fingerprints.get(rel).copied() {
+            return Err(io::Error::other(ChangedOnDisk(rel.clone())));
+        }
+        Ok(existing)
+    }
+
+    /// Write `contents` to `rel` and record the fingerprint of what was written.
+    fn write_tracked(&mut self, rel: &RelPath, contents: &str) -> io::Result<()> {
+        write_atomic(&rel.to_path(&self.root), contents)?;
+        self.fingerprints
+            .insert(rel.clone(), Fingerprint::of(contents.as_bytes()));
         Ok(())
     }
 
@@ -552,9 +612,10 @@ fn read_folder_meta(
     root: &Path,
     rel: &RelPath,
     problems: &mut Vec<LoadProblem>,
+    fingerprints: &mut HashMap<RelPath, Fingerprint>,
 ) -> Option<FolderMeta> {
     let path = rel.join(FOLDER_FILE);
-    let text = match fs::read_to_string(path.to_path(root)) {
+    let text = match read_tracked(&path.to_path(root), &path, fingerprints) {
         Ok(t) => t,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return None,
         Err(e) => {
@@ -598,7 +659,7 @@ fn load_children(
             if name.starts_with('.') || (dir.is_root() && name == ENVIRONMENTS_DIR) {
                 continue;
             }
-            let meta = read_folder_meta(root, &rel, problems).unwrap_or_default();
+            let meta = read_folder_meta(root, &rel, problems, fingerprints).unwrap_or_default();
             let children = load_children(root, &rel, &meta.order, problems, fingerprints);
             found.push((
                 name.clone(),
@@ -662,19 +723,33 @@ fn toml_stems(dir: &Path) -> Vec<(String, PathBuf)> {
     out
 }
 
-fn load_environments(root: &Path, problems: &mut Vec<LoadProblem>) -> Vec<Environment> {
+/// Read the text file at `path` (`rel` in the collection), recording the
+/// fingerprint of its bytes even when they are not UTF-8.
+fn read_tracked(
+    path: &Path,
+    rel: &RelPath,
+    fingerprints: &mut HashMap<RelPath, Fingerprint>,
+) -> io::Result<String> {
+    let bytes = fs::read(path)?;
+    fingerprints.insert(rel.clone(), Fingerprint::of(&bytes));
+    String::from_utf8(bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+}
+
+fn load_environments(
+    root: &Path,
+    problems: &mut Vec<LoadProblem>,
+    fingerprints: &mut HashMap<RelPath, Fingerprint>,
+) -> Vec<Environment> {
     let rel = RelPath::from(ENVIRONMENTS_DIR);
     let mut out = Vec::new();
     for (stem, path) in toml_stems(&rel.to_path(root)) {
-        let parsed = fs::read_to_string(&path)
+        let file = rel.join(&format!("{stem}.toml"));
+        let parsed = read_tracked(&path, &file, fingerprints)
             .map_err(|e| FormatError::new(e.to_string()))
             .and_then(|t| parse_environment(&stem, &t));
         match parsed {
             Ok(env) => out.push(env),
-            Err(error) => problems.push(LoadProblem {
-                path: rel.join(&format!("{stem}.toml")),
-                error,
-            }),
+            Err(error) => problems.push(LoadProblem { path: file, error }),
         }
     }
     out
@@ -683,21 +758,20 @@ fn load_environments(root: &Path, problems: &mut Vec<LoadProblem>) -> Vec<Enviro
 fn load_secrets(
     root: &Path,
     problems: &mut Vec<LoadProblem>,
+    fingerprints: &mut HashMap<RelPath, Fingerprint>,
 ) -> HashMap<String, IndexMap<String, String>> {
     let rel = RelPath::from(LOCAL_DIR).join("secrets");
     let mut out = HashMap::new();
     for (stem, path) in toml_stems(&rel.to_path(root)) {
-        let parsed = fs::read_to_string(&path)
+        let file = rel.join(&format!("{stem}.toml"));
+        let parsed = read_tracked(&path, &file, fingerprints)
             .map_err(|e| FormatError::new(e.to_string()))
             .and_then(|t| parse_secrets(&t));
         match parsed {
             Ok(vars) => {
                 out.insert(stem, vars);
             }
-            Err(error) => problems.push(LoadProblem {
-                path: rel.join(&format!("{stem}.toml")),
-                error,
-            }),
+            Err(error) => problems.push(LoadProblem { path: file, error }),
         }
     }
     out

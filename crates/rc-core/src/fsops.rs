@@ -6,7 +6,7 @@ use std::io;
 
 use crate::collection::{
     Collection, ENVIRONMENTS_DIR, FOLDER_FILE, Folder, Node, RelPath, find_folder_mut,
-    invalid_input, read_existing, sort_children,
+    invalid_input, sort_children,
 };
 
 /// A file-name-safe slug: lowercase ASCII letters and digits are kept, every
@@ -289,8 +289,9 @@ impl Collection {
     }
 
     /// The `order` of `folder` after `edit`, or `None` when it did not change.
-    /// Also checks up front that the folder's `_folder.toml` can be rewritten, so
-    /// an operation fails before touching disk rather than half way.
+    /// Also checks up front that the folder's `_folder.toml` can be rewritten
+    /// (valid TOML, unchanged on disk since we loaded or wrote it), so an
+    /// operation fails before touching disk rather than half way.
     fn order_with(
         &self,
         folder: &RelPath,
@@ -305,7 +306,7 @@ impl Collection {
         if order == *current {
             return Ok(None);
         }
-        read_existing(&folder.join(FOLDER_FILE).to_path(&self.root))?;
+        self.ensure_unchanged(&folder.join(FOLDER_FILE))?;
         Ok(Some(order))
     }
 
