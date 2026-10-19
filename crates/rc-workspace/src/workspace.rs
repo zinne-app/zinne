@@ -3,7 +3,7 @@
 
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use rc_core::collection::{
@@ -35,6 +35,9 @@ pub struct OpenCollection {
     pub engine: Arc<HttpEngine>,
     /// Bumped by every workspace operation that writes this collection's files.
     pub(crate) write_generation: u64,
+    /// The root with symlinks resolved, worked out when it was loaded, so
+    /// telling whether a root is already open never touches the disk.
+    canonical_root: PathBuf,
 }
 
 #[derive(Debug)]
@@ -176,6 +179,8 @@ pub struct LoadedCollection {
     pub collection: Collection,
     pub runtime: RuntimeVars,
     pub engine: HttpEngine,
+    /// `collection.root` with symlinks resolved (as given when that fails).
+    pub canonical_root: PathBuf,
 }
 
 impl LoadedCollection {
@@ -194,6 +199,7 @@ impl LoadedCollection {
             collection,
             runtime,
             engine,
+            canonical_root: canonical(root),
         })
     }
 }
@@ -239,12 +245,9 @@ fn already_exists(path: &RelPath) -> io::Error {
     )
 }
 
-fn same_root(a: &Path, b: &Path) -> bool {
-    a == b
-        || matches!(
-            (fs::canonicalize(a), fs::canonicalize(b)),
-            (Ok(x), Ok(y)) if x == y
-        )
+/// `root` with symlinks resolved, or as given when that fails. Touches the disk.
+fn canonical(root: &Path) -> PathBuf {
+    fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf())
 }
 
 impl Workspace {
@@ -280,7 +283,7 @@ impl Workspace {
     /// Reads the disk on the calling thread; the app loads a
     /// [`LoadedCollection`] off-thread and calls [`Workspace::open_loaded`].
     pub fn open_collection(&mut self, root: &Path) -> Result<CollectionId, WorkspaceError> {
-        if let Some(id) = self.find_open(root) {
+        if let Some(id) = self.find_open(&canonical(root)) {
             self.settings.push_recent(root.to_path_buf());
             return Ok(id);
         }
@@ -292,7 +295,7 @@ impl Workspace {
     /// already open under (the load is then dropped).
     pub fn open_loaded(&mut self, loaded: LoadedCollection) -> CollectionId {
         let root = loaded.collection.root.clone();
-        let id = match self.find_open(&root) {
+        let id = match self.find_open(&loaded.canonical_root) {
             Some(id) => id,
             None => {
                 let id = CollectionId(self.next_collection);
@@ -310,6 +313,7 @@ impl Workspace {
                     active_env,
                     engine: Arc::new(loaded.engine),
                     write_generation: 0,
+                    canonical_root: loaded.canonical_root,
                 });
                 id
             }
@@ -318,10 +322,12 @@ impl Workspace {
         id
     }
 
-    fn find_open(&self, root: &Path) -> Option<CollectionId> {
+    /// The collection open at `canonical_root` (symlinks resolved). Touches
+    /// no files.
+    fn find_open(&self, canonical_root: &Path) -> Option<CollectionId> {
         self.collections
             .iter()
-            .find(|c| same_root(&c.collection.root, root))
+            .find(|c| c.canonical_root == canonical_root)
             .map(|c| c.id)
     }
 

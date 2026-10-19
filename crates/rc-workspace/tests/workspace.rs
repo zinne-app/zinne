@@ -32,6 +32,22 @@ fn open_collection_twice_same_id() {
     assert_eq!(ws.settings().recent_collections[0], dir.path());
 }
 
+#[cfg(unix)]
+#[test]
+fn same_root_through_a_symlink_is_one_collection() {
+    let (dir, mut ws) = setup();
+    let links = TempDir::new().unwrap();
+    let link = links.path().join("linked");
+    std::os::unix::fs::symlink(dir.path(), &link).unwrap();
+    let a = ws.open_collection(dir.path()).unwrap();
+    // The load resolves the root off the UI thread.
+    let loaded = LoadedCollection::load(&link, ws.settings().http_settings()).unwrap();
+    assert_eq!(loaded.canonical_root, fs::canonicalize(dir.path()).unwrap());
+    assert_eq!(ws.open_loaded(loaded), a);
+    assert_eq!(ws.open_collection(&link).unwrap(), a);
+    assert_eq!(ws.collections().len(), 1);
+}
+
 #[test]
 fn open_collection_reports_problems() {
     let (dir, mut ws) = setup();
