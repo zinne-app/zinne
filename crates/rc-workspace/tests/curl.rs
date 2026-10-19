@@ -221,3 +221,43 @@ fn copy_makes_file_paths_absolute() {
         copy.text
     );
 }
+
+#[test]
+fn paste_substitutes_base_url() {
+    let (dir, mut ws) = setup();
+    let c = ws.open_collection(dir.path()).unwrap();
+    ws.set_active_env(c, None);
+    let tab = ws.open_request(c, &"users/get-by-id.toml".into()).unwrap();
+    let notices = ws
+        .replace_draft_from_curl(tab, "curl https://api.example.com/users/7")
+        .unwrap();
+    assert_eq!(ws.tab(tab).unwrap().draft.url, "{{baseUrl}}/users/7");
+    assert!(matches!(notices[..], [CurlNotice::ReplacedBaseUrl { .. }]));
+}
+
+#[test]
+fn copy_flags_secret_from_runtime_override() {
+    let (dir, mut ws) = setup();
+    let env = dir.path().join("environments/local.toml");
+    let text = fs::read_to_string(&env).unwrap().replace(
+        r#"secrets = ["password"]"#,
+        r#"secrets = ["password", "token"]"#,
+    );
+    fs::write(&env, text).unwrap();
+    // `token` has no value in the secrets file; only a runtime value.
+    let mut runtime = rc_core::runtime::RuntimeVars::default();
+    runtime.set_env("local", "token", "runtime-tok".into());
+    runtime.save(dir.path()).unwrap();
+    let c = ws.open_collection(dir.path()).unwrap();
+    ws.set_active_env(c, Some("local".into()));
+    let tab = ws.new_draft(c);
+    ws.update_draft(tab, |d| {
+        d.url = "https://x.test/me".into();
+        d.auth = Auth::Bearer {
+            token: "{{token}}".into(),
+        };
+    });
+    let copy = ws.copy_as_curl(tab).unwrap();
+    assert!(copy.has_secret);
+    assert!(copy.text.contains("runtime-tok"), "{}", copy.text);
+}

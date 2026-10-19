@@ -8,7 +8,7 @@ use rc_core::inherit::resolve_effective;
 use rc_core::model::{Auth, Body, KeyValue, PartValue, Request};
 use rc_core::runtime::RuntimeVars;
 use rc_core::vars::VarContext;
-use rc_curl::{CurlError, CurlNotice, parse_curl, substitute_base_url, to_curl};
+use rc_curl::{CurlError, CurlImport, CurlNotice, parse_curl, substitute_base_url, to_curl};
 use rc_http::HttpSettings;
 
 use crate::sent_mask::SentMask;
@@ -130,6 +130,21 @@ fn request_name(request: &Request) -> String {
 }
 
 impl Workspace {
+    /// Replace the active environment's resolved `baseUrl` at the start of
+    /// the imported URL with `{{baseUrl}}`, noting what was replaced.
+    fn substitute_active_base_url(&self, c: CollectionId, import: &mut CurlImport) {
+        let Some(open) = self.collection(c) else {
+            return;
+        };
+        let ctx = VarContext::new(&open.collection, open.active_env.as_deref(), &open.runtime);
+        if let Some((raw, _)) = ctx.lookup("baseUrl") {
+            let base = ctx.interpolate(&raw).text;
+            if let Some(notice) = substitute_base_url(&mut import.request, &base) {
+                import.notices.push(notice);
+            }
+        }
+    }
+
     /// New unsaved draft tab in `c` from `command`, named per R18, with the
     /// active environment's resolved `baseUrl` replaced by `{{baseUrl}}`. It
     /// becomes the active tab.
@@ -140,15 +155,7 @@ impl Workspace {
     ) -> Result<(TabId, Vec<CurlNotice>), CurlError> {
         let mut import = parse_curl(command)?;
         import.request.name = request_name(&import.request);
-        if let Some(open) = self.collection(c) {
-            let ctx = VarContext::new(&open.collection, open.active_env.as_deref(), &open.runtime);
-            if let Some((raw, _)) = ctx.lookup("baseUrl") {
-                let base = ctx.interpolate(&raw).text;
-                if let Some(notice) = substitute_base_url(&mut import.request, &base) {
-                    import.notices.push(notice);
-                }
-            }
-        }
+        self.substitute_active_base_url(c, &mut import);
         let tab = self.push_tab(c, None, None, import.request);
         Ok((tab, import.notices))
     }
@@ -165,7 +172,10 @@ impl Workspace {
         if self.tab(tab).is_none() {
             return Ok(Vec::new());
         }
-        let import = parse_curl(command)?;
+        let mut import = parse_curl(command)?;
+        if let Some(c) = self.tab(tab).map(|t| t.collection) {
+            self.substitute_active_base_url(c, &mut import);
+        }
         let parsed = import.request;
         if let Some(t) = self.tab_mut(tab) {
             let d = &mut t.draft;

@@ -6030,6 +6030,7 @@ dependencies = [
  "fuzzy-matcher",
  "indexmap",
  "rc-core",
+ "rc-curl",
  "rc-http",
  "rc-runner",
  "rc-testserver",
