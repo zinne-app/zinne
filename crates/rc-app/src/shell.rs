@@ -25,7 +25,7 @@ use rc_workspace::workspace::{Conflict, RunState, TabId, WorkspaceError};
 
 use crate::actions::{
     Cancel, ClearCookies, ClearRuntimeValues, CloseTab, CommandPalette, CopyAsCurl,
-    EditEnvironment, FindRequest, FocusUrl, NewRequest, NewRequestFromCurl, NextTab,
+    EditEnvironment, FindRequest, FocusUrl, ImportOpenApi, NewRequest, NewRequestFromCurl, NextTab,
     OpenCollection, PrevTab, Quit, ReloadFromDisk, Save, SaveAs, Send, ShowCookies,
     SwitchEnvironment, ThemeFrappe, ThemeLatte, ThemeMacchiato, ThemeMocha, ThemeSystem,
     ToggleDockSide, ToggleSidebar, key_label,
@@ -38,6 +38,7 @@ use crate::env::editor::EnvEditor;
 use crate::env::switcher::EnvSwitcher;
 use crate::finder::Finder;
 use crate::model::{ModelEvent, WorkspaceModel};
+use crate::openapi::{ImportDialog, ReadingSpec, ReportView, prepare};
 use crate::palette::Palette;
 use crate::request::url_bar::UrlBar;
 use crate::request::{RequestEditor, TabBar, cycle_tab};
@@ -64,6 +65,8 @@ pub struct Shell {
     cookies: Option<WeakEntity<CookiesView>>,
     save_as: Option<WeakEntity<SaveAsDialog>>,
     curl_dialog: Option<WeakEntity<CurlDialog>>,
+    import_dialog: Option<WeakEntity<ImportDialog>>,
+    report_view: Option<WeakEntity<ReportView>>,
     /// Save All was picked on quit: the saves still running.
     pending_quit: Option<PendingQuit>,
     /// The unsaved-changes prompt is showing.
@@ -136,6 +139,8 @@ impl Shell {
             cookies: None,
             save_as: None,
             curl_dialog: None,
+            import_dialog: None,
+            report_view: None,
             pending_quit: None,
             quit_prompt_open: false,
             focus,
@@ -181,6 +186,20 @@ impl Shell {
     /// The open "New Request from cURL…" dialog, if any.
     pub fn curl_dialog(&self) -> Option<Entity<CurlDialog>> {
         self.curl_dialog.as_ref()?.upgrade()
+    }
+
+    /// The open "Import OpenAPI…" dialog, if any.
+    pub fn import_dialog(&self) -> Option<Entity<ImportDialog>> {
+        self.import_dialog.as_ref()?.upgrade()
+    }
+
+    /// The open import report, if any.
+    pub fn report_view(&self) -> Option<Entity<ReportView>> {
+        self.report_view.as_ref()?.upgrade()
+    }
+
+    pub(crate) fn set_report_view(&mut self, view: &Entity<ReportView>) {
+        self.report_view = Some(view.downgrade());
     }
 
     /// The open request finder, if any.
@@ -334,19 +353,21 @@ impl Shell {
         self.model.update(cx, |m, cx| m.reload_all(cx));
     }
 
-    /// Ask for a directory, then open it as a collection.
-    fn open_collection(&mut self, _: &OpenCollection, window: &mut Window, cx: &mut Context<Self>) {
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some("Open Collection".into()),
-        });
+    /// Ask for one path (`what` names it in an error), then hand it to `then`.
+    fn pick_path(
+        &mut self,
+        options: PathPromptOptions,
+        what: &'static str,
+        then: impl FnOnce(&mut Shell, PathBuf, &mut Window, &mut Context<Shell>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let picked = cx.prompt_for_paths(options);
         cx.spawn_in(window, async move |this, cx| {
-            let root = match picked.await {
+            let path = match picked.await {
                 Ok(Ok(Some(paths))) => paths.into_iter().next(),
                 Ok(Err(e)) => {
-                    let note = error_note(format!("Could not ask for a folder: {e}"));
+                    let note = error_note(format!("Could not ask for a {what}: {e}"));
                     cx.update(|window, cx| window.push_notification(note, cx))
                         .ok();
                     None
@@ -354,10 +375,63 @@ impl Shell {
                 // Cancelled.
                 _ => None,
             };
-            if let Some(root) = root {
-                this.update_in(cx, |shell, window, cx| shell.open_root(root, window, cx))
+            if let Some(path) = path {
+                this.update_in(cx, |shell, window, cx| then(shell, path, window, cx))
                     .ok();
             }
+        })
+        .detach();
+    }
+
+    /// Ask for a directory, then open it as a collection.
+    fn open_collection(&mut self, _: &OpenCollection, window: &mut Window, cx: &mut Context<Self>) {
+        let options = PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Open Collection".into()),
+        };
+        self.pick_path(options, "folder", Shell::open_root, window, cx);
+    }
+
+    /// Ask for a spec file, then import it.
+    fn import_openapi(&mut self, _: &ImportOpenApi, window: &mut Window, cx: &mut Context<Self>) {
+        let options = PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Import OpenAPI".into()),
+        };
+        self.pick_path(options, "file", Shell::import_openapi_from, window, cx);
+    }
+
+    /// Import the spec at `spec`: read and generate it off the UI thread,
+    /// then open the import dialog; a spec that can't be imported becomes
+    /// an error notification.
+    pub fn import_openapi_from(
+        &mut self,
+        spec: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let prepared = prepare(spec, window, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let prepared = prepared.await;
+            this.update_in(cx, |shell, window, cx| {
+                window.remove_notification::<ReadingSpec>(cx);
+                match prepared {
+                    Ok(plan) => {
+                        let me = cx.entity().downgrade();
+                        let dialog = ImportDialog::open(plan, shell.model.clone(), me, window, cx);
+                        shell.import_dialog = Some(dialog.downgrade());
+                    }
+                    Err(e) => {
+                        let note = error_note(format!("Could not import: {e}"));
+                        window.push_notification(note, cx);
+                    }
+                }
+            })
+            .ok();
         })
         .detach();
     }
@@ -794,6 +868,7 @@ impl Render for Shell {
             .on_action(cx.listener(Self::save))
             .on_action(cx.listener(Self::save_as))
             .on_action(cx.listener(Self::open_collection))
+            .on_action(cx.listener(Self::import_openapi))
             .on_action(cx.listener(Self::reload_from_disk))
             .on_action(cx.listener(Self::quit))
             .on_action(cx.listener(|this, _: &ThemeSystem, window, cx| {

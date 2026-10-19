@@ -88,7 +88,8 @@ pub fn applies(id: CommandId, s: Situation) -> bool {
         }
         DuplicateItem => s.selected == Selected::Request,
         FindRequest | CommandPalette | ToggleSidebar | ToggleDockSide | OpenCollection
-        | ThemeSystem | ThemeLatte | ThemeFrappe | ThemeMacchiato | ThemeMocha | Quit => true,
+        | ThemeSystem | ThemeLatte | ThemeFrappe | ThemeMacchiato | ThemeMocha | ImportOpenApi
+        | Quit => true,
     }
 }
 

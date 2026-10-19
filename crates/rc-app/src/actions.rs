@@ -41,6 +41,7 @@ actions!(
         MoveItemDown,
         NewRequestFromCurl,
         CopyAsCurl,
+        ImportOpenApi,
         Quit,
     ]
 );
@@ -82,6 +83,7 @@ pub fn action_for(id: CommandId) -> Box<dyn Action> {
         CommandId::MoveItemDown => Box::new(MoveItemDown),
         CommandId::NewRequestFromCurl => Box::new(NewRequestFromCurl),
         CommandId::CopyAsCurl => Box::new(CopyAsCurl),
+        CommandId::ImportOpenApi => Box::new(ImportOpenApi),
         CommandId::Quit => Box::new(Quit),
     }
 }

@@ -7,6 +7,7 @@ pub mod dialogs;
 pub mod env;
 pub mod finder;
 pub mod model;
+pub mod openapi;
 pub mod palette;
 pub mod request;
 pub mod response;

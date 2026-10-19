@@ -40,11 +40,12 @@ pub enum CommandId {
     MoveItemDown,
     NewRequestFromCurl,
     CopyAsCurl,
+    ImportOpenApi,
     Quit,
 }
 
 impl CommandId {
-    pub const ALL: [CommandId; 36] = [
+    pub const ALL: [CommandId; 37] = [
         CommandId::Send,
         CommandId::Cancel,
         CommandId::Save,
@@ -80,6 +81,7 @@ impl CommandId {
         CommandId::MoveItemDown,
         CommandId::NewRequestFromCurl,
         CommandId::CopyAsCurl,
+        CommandId::ImportOpenApi,
         CommandId::Quit,
     ];
 }
@@ -258,6 +260,7 @@ pub const COMMANDS: &[CommandInfo] = &[
     ),
     plain(CommandId::NewRequestFromCurl, "New Request from cURL…"),
     plain(CommandId::CopyAsCurl, "Copy as cURL"),
+    plain(CommandId::ImportOpenApi, "Import OpenAPI…"),
     cmd(CommandId::Quit, "Quit", Some("cmd-q"), Some("ctrl-q"), None),
 ];
 

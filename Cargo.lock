@@ -5957,6 +5957,7 @@ dependencies = [
  "rc-core",
  "rc-curl",
  "rc-http",
+ "rc-openapi",
  "rc-runner",
  "rc-testserver",
  "rc-workspace",
