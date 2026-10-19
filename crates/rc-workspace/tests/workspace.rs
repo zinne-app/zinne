@@ -4,6 +4,7 @@ use std::fs;
 use std::path::Path;
 
 use rc_core::collection::{Collection, RelPath};
+use rc_core::model::KeyValue;
 use rc_workspace::settings::Settings;
 use rc_workspace::workspace::{CloseOutcome, FileOp, LoadedCollection, Workspace, WorkspaceError};
 use tempfile::TempDir;
@@ -878,4 +879,62 @@ fn save_as_split_checks_before_and_never_overwrites() {
     let tab = ws.tab(t).unwrap();
     assert!(tab.location.is_none());
     assert!(tab.is_dirty());
+}
+
+fn kv(name: &str, value: &str, enabled: bool) -> KeyValue {
+    KeyValue {
+        name: name.into(),
+        value: value.into(),
+        enabled,
+    }
+}
+
+#[test]
+fn url_edits_keep_path_param_values() {
+    let (dir, mut ws) = setup();
+    let c = ws.open_collection(dir.path()).unwrap();
+    let t = ws.new_draft(c);
+    ws.set_draft_url(t, "/u/:i".into());
+    ws.update_draft(t, |r| {
+        r.path_params
+            .iter_mut()
+            .find(|k| k.name == "i")
+            .unwrap()
+            .value = "42".into()
+    });
+    ws.set_draft_url(t, "/u/:id".into());
+    assert_eq!(
+        ws.tab(t).unwrap().draft.path_params,
+        vec![kv("id", "42", true)]
+    );
+    ws.set_draft_url(t, "/u/:id/p/:p".into());
+    assert_eq!(
+        ws.tab(t).unwrap().draft.path_params,
+        vec![kv("id", "42", true), kv("p", "", true)]
+    );
+    ws.set_draft_url(t, "/u".into());
+    assert!(ws.tab(t).unwrap().draft.path_params.is_empty());
+    assert_eq!(ws.tab(t).unwrap().draft.url, "/u");
+}
+
+#[test]
+fn same_url_keeps_mismatched_list() {
+    let (dir, mut ws) = setup();
+    fs::write(
+        dir.path().join("users/odd.toml"),
+        "name = \"Odd\"\nurl = \"/u/:id\"\n\n[path_params]\nextra = \"x\"\n",
+    )
+    .unwrap();
+    let c = ws.open_collection(dir.path()).unwrap();
+    let t = ws.open_request(c, &p("users/odd.toml")).unwrap();
+    assert_eq!(
+        ws.tab(t).unwrap().draft.path_params,
+        vec![kv("extra", "x", true)]
+    );
+    ws.set_draft_url(t, "/u/:id".into());
+    assert_eq!(
+        ws.tab(t).unwrap().draft.path_params,
+        vec![kv("extra", "x", true)]
+    );
+    assert!(!ws.tab(t).unwrap().is_dirty());
 }

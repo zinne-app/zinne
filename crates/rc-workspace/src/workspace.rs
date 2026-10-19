@@ -11,6 +11,7 @@ use rc_core::collection::{
 };
 use rc_core::fsops::slugify;
 use rc_core::model::Request;
+use rc_core::path_params::sync_path_params;
 use rc_core::runtime::RuntimeVars;
 use rc_http::{HttpEngine, HttpError, HttpSettings};
 use rc_runner::RunResult;
@@ -492,6 +493,21 @@ impl Workspace {
     pub fn update_draft(&mut self, tab: TabId, f: impl FnOnce(&mut Request)) {
         if let Some(t) = self.tab_mut(tab) {
             f(&mut t.draft);
+        }
+    }
+
+    /// Set the draft's URL and re-sync its path param list with it: values
+    /// follow a renamed `:name`, rows for names no longer in the URL are
+    /// dropped. The only place that rewrites the list. A no-op when `url` is
+    /// the current URL, so reloading or switching tabs never touches a list
+    /// the file holds.
+    pub fn set_draft_url(&mut self, tab: TabId, url: String) {
+        if let Some(t) = self.tab_mut(tab) {
+            if t.draft.url == url {
+                return;
+            }
+            t.draft.path_params = sync_path_params(&t.draft.url, &url, &t.draft.path_params);
+            t.draft.url = url;
         }
     }
 
