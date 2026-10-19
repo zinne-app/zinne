@@ -138,27 +138,48 @@ fn double_quoted(chars: &mut Chars, cur: &mut String) -> Result<(), CurlError> {
     Err(CurlError::UnterminatedQuote('"'))
 }
 
+/// Escapes like `\xHH` and `\NNN` are raw bytes (as in bash/zsh), so the
+/// body is collected as bytes and decoded as UTF-8 at the closing quote.
 fn ansi_quoted(chars: &mut Chars, cur: &mut String) -> Result<(), CurlError> {
+    let mut buf: Vec<u8> = Vec::new();
     while let Some((_, c)) = chars.next() {
         match c {
-            '\'' => return Ok(()),
+            '\'' => {
+                cur.push_str(&String::from_utf8_lossy(&buf));
+                return Ok(());
+            }
             '\\' => {
                 let Some((_, e)) = chars.next() else { break };
                 match e {
-                    'n' => cur.push('\n'),
-                    't' => cur.push('\t'),
-                    'r' => cur.push('\r'),
-                    '\\' => cur.push('\\'),
-                    '\'' => cur.push('\''),
-                    '"' => cur.push('"'),
-                    'a' => cur.push('\u{7}'),
-                    'b' => cur.push('\u{8}'),
-                    'e' | 'E' => cur.push('\u{1b}'),
-                    'f' => cur.push('\u{c}'),
-                    'v' => cur.push('\u{b}'),
-                    'x' => push_code(chars, cur, 16, 2, "\\x"),
-                    'u' => push_code(chars, cur, 16, 4, "\\u"),
-                    'U' => push_code(chars, cur, 16, 8, "\\U"),
+                    'n' => buf.push(b'\n'),
+                    't' => buf.push(b'\t'),
+                    'r' => buf.push(b'\r'),
+                    '\\' => buf.push(b'\\'),
+                    '\'' => buf.push(b'\''),
+                    '"' => buf.push(b'"'),
+                    'a' => buf.push(7),
+                    'b' => buf.push(8),
+                    'e' | 'E' => buf.push(0x1b),
+                    'f' => buf.push(0xc),
+                    'v' => buf.push(0xb),
+                    'x' => match read_code(chars, 16, 2) {
+                        Some(v) => buf.push(v as u8),
+                        None => buf.extend_from_slice(b"\\x"),
+                    },
+                    'u' | 'U' => {
+                        let max = if e == 'u' { 4 } else { 8 };
+                        match read_code(chars, 16, max) {
+                            Some(v) => {
+                                let ch = char::from_u32(v).unwrap_or('\u{fffd}');
+                                let mut tmp = [0u8; 4];
+                                buf.extend_from_slice(ch.encode_utf8(&mut tmp).as_bytes());
+                            }
+                            None => {
+                                buf.push(b'\\');
+                                buf.push(e as u8);
+                            }
+                        }
+                    }
                     '0'..='7' => {
                         let mut v = e.to_digit(8).unwrap_or(0);
                         for _ in 0..2 {
@@ -170,23 +191,26 @@ fn ansi_quoted(chars: &mut Chars, cur: &mut String) -> Result<(), CurlError> {
                                 None => break,
                             }
                         }
-                        // bash wraps octal values to a byte
-                        cur.push(char::from_u32(v & 0xff).unwrap_or('\u{fffd}'));
+                        buf.push((v & 0xff) as u8);
                     }
                     other => {
-                        cur.push('\\');
-                        cur.push(other);
+                        buf.push(b'\\');
+                        let mut tmp = [0u8; 4];
+                        buf.extend_from_slice(other.encode_utf8(&mut tmp).as_bytes());
                     }
                 }
             }
-            c => cur.push(c),
+            c => {
+                let mut tmp = [0u8; 4];
+                buf.extend_from_slice(c.encode_utf8(&mut tmp).as_bytes());
+            }
         }
     }
     Err(CurlError::UnterminatedQuote('\''))
 }
 
-/// Reads up to `max` digits of `radix`; with none, keeps the escape text.
-fn push_code(chars: &mut Chars, cur: &mut String, radix: u32, max: usize, raw: &str) {
+/// Reads up to `max` digits of `radix`; `None` when there is no digit.
+fn read_code(chars: &mut Chars, radix: u32, max: usize) -> Option<u32> {
     let mut v: u32 = 0;
     let mut n = 0;
     while n < max {
@@ -199,9 +223,5 @@ fn push_code(chars: &mut Chars, cur: &mut String, radix: u32, max: usize, raw: &
             None => break,
         }
     }
-    if n == 0 {
-        cur.push_str(raw);
-    } else {
-        cur.push(char::from_u32(v).unwrap_or('\u{fffd}'));
-    }
+    (n > 0).then_some(v)
 }
