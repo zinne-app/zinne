@@ -302,7 +302,12 @@ fn limit_conflict(s: &mut Setup) -> (usize, usize) {
 
 /// Press and release Space, which clicks the focused button.
 fn press_space(s: &mut Setup) {
-    let keystroke = Keystroke::parse("space").unwrap();
+    press_key(s, "space");
+}
+
+/// A real key press (down then up), which is what clicks a focused button.
+fn press_key(s: &mut Setup, key: &str) {
+    let keystroke = Keystroke::parse(key).unwrap();
     s.vcx.simulate_event(KeyDownEvent {
         keystroke: keystroke.clone(),
         is_held: false,
@@ -676,6 +681,71 @@ fn global_auth_change_shows_note(cx: &mut TestAppContext) {
         label(&mut s, "sync-auth-note").as_deref(),
         Some("The spec now uses bearer token auth; set the collection's auth.")
     );
+}
+
+#[gpui_kit::test]
+fn auth_only_change_notes_on_up_to_date(cx: &mut TestAppContext) {
+    // The base (snapshot) used bearer auth and the spec dropped it: no
+    // request, environment or secret changes, only the global auth.
+    let mut s = open(cx);
+    let snapshots = s.root().join(".openapi");
+    let snapshot = fs::read_dir(&snapshots)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let bearer = V1.replace(
+        "paths:\n",
+        "components:\n  securitySchemes:\n    b: {type: http, scheme: bearer}\nsecurity:\n  - b: []\npaths:\n",
+    );
+    fs::write(&snapshot, bearer).unwrap();
+    let before = tree_hash(&s.root());
+    let v1 = s.v1();
+    preview(&mut s, v1);
+    assert_eq!(
+        label(&mut s, "sync-up-to-date").as_deref(),
+        Some("Already up to date")
+    );
+    let note = label(&mut s, "sync-auth-note").expect("auth note on the up-to-date screen");
+    assert!(note.ends_with("set the collection's auth."), "{note}");
+    assert_eq!(tree_hash(&s.root()), before);
+}
+
+#[gpui_kit::test]
+fn enter_on_a_pick_presses_it_and_does_not_apply(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    let v2 = s.v2();
+    preview(&mut s, v2);
+    let view = sync_view(&mut s);
+    let (op, d) = limit_conflict(&mut s);
+    let before = tree_hash(&s.root());
+
+    // Tab to the conflict's "Take spec" and press Enter on it.
+    s.vcx.simulate_keystrokes("tab tab");
+    press_key(&mut s, "enter");
+    let pick = s.vcx.update(|_, cx| {
+        view.read(cx)
+            .choices()
+            .conflicts
+            .get(&(RelPath::from(LIST), Field::Param("limit".into(), 0)))
+            .copied()
+    });
+    assert_eq!(pick, Some(Pick::Spec));
+    assert!(label(&mut s, format!("pick-{op}-{d}-spec")).is_some());
+    assert!(dialog_open(&mut s));
+    assert!(label(&mut s, "sync-applying").is_none());
+    assert_eq!(tree_hash(&s.root()), before);
+
+    // Outside the detail pane Enter is still the dialog's Apply, with the pick.
+    s.vcx.simulate_keystrokes("shift-tab shift-tab");
+    s.vcx.run_until_parked();
+    assert!(s.vcx.update(|window, cx| view.read(cx).ops_focused(window)));
+    press_key(&mut s, "enter");
+    settle(&mut s);
+    assert!(!dialog_open(&mut s));
+    let list = read(&s.root(), LIST);
+    assert!(list.contains("20") && !list.contains("15"), "{list}");
 }
 
 #[gpui_kit::test]

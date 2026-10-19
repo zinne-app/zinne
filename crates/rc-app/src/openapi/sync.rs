@@ -16,7 +16,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
-    IntoElement, KeyBinding, ParentElement as _, PathPromptOptions, Render, ScrollHandle,
+    IntoElement, KeyBinding, NoAction, ParentElement as _, PathPromptOptions, Render, ScrollHandle,
     SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _,
     Window, div, prelude::FluentBuilder as _, px,
 };
@@ -32,12 +32,16 @@ use crate::openapi::kind_label;
 use crate::sidebar::message_element;
 
 const OPS_CONTEXT: &str = "SyncOps";
+const DETAIL_CONTEXT: &str = "SyncDetail";
 
-/// Up / Down move through the operation list while it has focus.
+/// Up / Down move through the operation list while it has focus. In the
+/// detail pane Enter is unbound, so it presses the focused pick button
+/// instead of the dialog's Apply.
 pub fn key_bindings() -> Vec<KeyBinding> {
     vec![
         KeyBinding::new("up", SelectUp, Some(OPS_CONTEXT)),
         KeyBinding::new("down", SelectDown, Some(OPS_CONTEXT)),
+        KeyBinding::new("enter", NoAction, Some(DETAIL_CONTEXT)),
     ]
 }
 
@@ -85,7 +89,10 @@ enum Stage {
     Source,
     Previewing,
     Preview(Box<Preview>),
-    UpToDate,
+    /// Nothing to apply; the spec's global auth may still have changed.
+    UpToDate {
+        auth_note: Option<String>,
+    },
 }
 
 fn has_conflict(op: &ChangedOp) -> bool {
@@ -344,7 +351,11 @@ impl SyncView {
         } else {
             match planned {
                 Err(e) => self.error = Some(format!("Could not preview: {e}").into()),
-                Ok(plan) if plan.is_empty() => self.stage = Stage::UpToDate,
+                Ok(plan) if plan.is_empty() => {
+                    self.stage = Stage::UpToDate {
+                        auth_note: plan.auth_note,
+                    }
+                }
                 Ok(plan) => {
                     let dirty = ws.dirty_paths(self.collection, &plan.target_paths());
                     let selected = default_selection(&plan);
@@ -404,7 +415,7 @@ impl SyncView {
             Stage::Source => self.preview(cx),
             Stage::Preview(_) => self.apply(cx),
             Stage::Previewing => {}
-            Stage::UpToDate => return true,
+            Stage::UpToDate { .. } => return true,
         }
         false
     }
@@ -414,7 +425,7 @@ impl SyncView {
             Stage::Source => ("sync-preview", "Preview", false),
             Stage::Previewing => ("sync-preview", "Preview", true),
             Stage::Preview(p) => ("sync-apply", "Apply", p.applying || p.failure.is_some()),
-            Stage::UpToDate => return None,
+            Stage::UpToDate { .. } => return None,
         };
         let button = Button::new(SharedString::from(format!("{id}-button")))
             .primary()
@@ -583,6 +594,7 @@ impl SyncView {
                     .child(
                         v_flex()
                             .id("sync-detail")
+                            .key_context(DETAIL_CONTEXT)
                             .flex_1()
                             .min_w_0()
                             .h_full()
@@ -1004,8 +1016,17 @@ impl Render for SyncView {
                     .child(message_element("sync-previewing", "Previewing…".into()))
                     .into_any_element(),
             ),
-            Stage::UpToDate => Some(
-                message_element("sync-up-to-date", "Already up to date".into()).into_any_element(),
+            Stage::UpToDate { auth_note } => Some(
+                v_flex()
+                    .gap_1()
+                    .child(message_element(
+                        "sync-up-to-date",
+                        "Already up to date".into(),
+                    ))
+                    .when_some(auth_note.clone(), |el, note| {
+                        el.child(message_element("sync-auth-note", note.into()))
+                    })
+                    .into_any_element(),
             ),
             Stage::Preview(p) => Some(self.render_preview(p, window, cx)),
         };
