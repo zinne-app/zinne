@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use rc_core::collection::{Collection, RelPath};
 use rc_core::inherit::resolve_effective;
 use rc_core::model::{Auth, Body, KeyValue, PartValue, Request};
+use rc_core::path_params::{path_param_rows, substitute_path_params};
 use rc_core::runtime::RuntimeVars;
 use rc_core::vars::VarContext;
 use rc_curl::{CurlError, CurlImport, CurlNotice, parse_curl, substitute_base_url, to_curl};
@@ -44,7 +45,16 @@ pub fn resolve_for_copy(
     // `Auth::Inherit` is resolved here.
     let mut r = resolve_effective(collection, location, request).request;
     r.name = x.text(&r.name);
-    r.url = x.text(&r.url);
+    let rows = path_param_rows(&r.url, &r.path_params);
+    let tpl = substitute_path_params(&r.url, |name| {
+        let raw = rows
+            .iter()
+            .find(|kv| kv.name == name)
+            .map_or("", |kv| &kv.value);
+        x.text(raw)
+    });
+    r.url = x.text(&tpl);
+    r.path_params.clear();
     x.pairs(&mut r.params);
     x.pairs(&mut r.headers);
     match &mut r.auth {

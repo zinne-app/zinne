@@ -289,3 +289,28 @@ fn copy_flags_secret_from_runtime_override() {
     assert!(copy.has_secret);
     assert!(copy.text.contains("runtime-tok"), "{}", copy.text);
 }
+
+#[test]
+fn copy_substitutes_path_params() {
+    let (dir, mut ws) = setup();
+    let c = ws.open_collection(dir.path()).unwrap();
+    ws.set_active_env(c, None);
+    let request = Request {
+        url: "{{baseUrl}}/u/:id".to_string(),
+        path_params: vec![kv("id", "a b")],
+        ..Request::default()
+    };
+    let collection = &ws.collection(c).unwrap().collection;
+    let at = rc_core::collection::RelPath::from("users/x.toml");
+    let (r, unresolved) = rc_workspace::curl::resolve_for_copy(
+        collection,
+        &at,
+        &request,
+        None,
+        &rc_core::runtime::RuntimeVars::default(),
+        &rc_http::HttpSettings::default(),
+    );
+    assert_eq!(r.url, "https://api.example.com/u/a%20b");
+    assert!(r.path_params.is_empty());
+    assert!(unresolved.is_empty());
+}

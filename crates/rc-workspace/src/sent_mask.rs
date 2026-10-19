@@ -8,6 +8,7 @@ use std::path::Path;
 use rc_core::collection::{Collection, RelPath};
 use rc_core::inherit::resolve_effective;
 use rc_core::model::{ApiKeyLocation, Auth, Body, PartValue, Request};
+use rc_core::path_params::{encode_segment, path_param_rows};
 use rc_core::runtime::RuntimeVars;
 use rc_core::vars::{VarContext, VarSource, var_refs};
 
@@ -99,6 +100,9 @@ impl SentMask {
             f.secret(&kv.name, 0);
             f.secret(&kv.value, 0);
         }
+        for kv in path_param_rows(&req.url, &req.path_params) {
+            f.secret(&kv.value, 0);
+        }
         for h in req.headers.iter().filter(|h| h.enabled) {
             // Both sides walked, so both sides' secrets are collected.
             if f.secret(&h.name, 0) | f.secret(&h.value, 0) {
@@ -158,7 +162,9 @@ impl SentMask {
             // As sent in a query string or a URL path.
             let form: String = url::form_urlencoded::byte_serialize(v.as_bytes()).collect();
             let path = form.replace('+', "%20");
-            for candidate in [v, form, path] {
+            // As sent as a path param value (one encoded segment).
+            let segment = encode_segment(&v);
+            for candidate in [v, form, path, segment] {
                 if !values.contains(&candidate) {
                     values.push(candidate);
                 }

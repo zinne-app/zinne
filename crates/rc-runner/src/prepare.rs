@@ -7,6 +7,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use rc_core::inherit::EffectiveRequest;
 use rc_core::model::{ApiKeyLocation, Auth, Body, KeyValue, PartValue};
+use rc_core::path_params::{path_param_rows, substitute_path_params};
 use rc_core::vars::VarContext;
 use rc_http::{HttpSettings, PreparedBody, PreparedPart, PreparedPartKind, PreparedRequest};
 use url::Url;
@@ -76,7 +77,16 @@ pub fn prepare(
         unresolved: Vec::new(),
     };
 
-    let mut url_text = it.text(&req.url);
+    // Path params go into the template first, so a value is never interpolated twice.
+    let rows = path_param_rows(&req.url, &req.path_params);
+    let tpl = substitute_path_params(&req.url, |name| {
+        let raw = rows
+            .iter()
+            .find(|kv| kv.name == name)
+            .map_or("", |kv| &kv.value);
+        it.text(raw)
+    });
+    let mut url_text = it.text(&tpl);
     let params = it.pairs(&req.params);
     let mut headers = it.pairs(&req.headers);
 

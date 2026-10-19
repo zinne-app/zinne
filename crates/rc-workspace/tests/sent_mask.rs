@@ -129,3 +129,19 @@ fn runtime_value_of_a_secret_name_is_masked() {
         MASK
     );
 }
+
+#[test]
+fn secret_path_param_is_masked_in_the_sent_url() {
+    let (_dir, c) = collection();
+    let mut request = Request {
+        url: "{{baseUrl}}/u/:id".to_string(),
+        ..Request::default()
+    };
+    request.path_params = vec![kv("id", "{{apikey}}")];
+    let runtime = RuntimeVars::default();
+    let at = RelPath::from("users/x.toml");
+    let mask = SentMask::compute(&c, &at, &request, Some("local"), &runtime);
+    // `s3 cr+t` as one encoded path segment.
+    let shown = mask.text("http://h/u/s3%20cr+t");
+    assert_eq!(shown, format!("http://h/u/{MASK}"));
+}

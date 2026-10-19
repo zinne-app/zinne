@@ -338,3 +338,43 @@ fn global_skip_verify_default() {
     assert!(!go(Some(false)));
     assert!(go(Some(true)));
 }
+
+#[test]
+fn path_params_are_substituted_and_encoded() {
+    let mut r = req("{{baseUrl}}/users/:id/files/:name.json");
+    r.path_params = vec![kv("id", "{{userId}}", true), kv("name", "a b/c", true)];
+    let p = run(r, &[("baseUrl", "http://h:8080"), ("userId", "7")]).unwrap();
+    assert_eq!(p.request.url, "http://h:8080/users/7/files/a%20b%2Fc.json");
+}
+
+#[test]
+fn path_param_value_is_not_interpolated_twice() {
+    let mut r = req("http://h/:a");
+    r.path_params = vec![kv("a", "{{b}}", true)];
+    // Variables expand recursively, so `{{b}}` gives `x`; an unresolved name stays
+    // literal text, which is encoded into the segment and not interpolated again.
+    let p = run(r.clone(), &[("b", "{{c}}"), ("c", "x")]).unwrap();
+    assert_eq!(p.request.url, "http://h/x");
+    let p = run(r, &[]).unwrap();
+    assert_eq!(p.request.url, "http://h/%7B%7Bb%7D%7D");
+}
+
+#[test]
+fn missing_or_empty_path_param_sends_empty_segment() {
+    let mut r = req("http://h/u/:id/p");
+    r.path_params = vec![kv("other", "1", true)];
+    assert_eq!(run(r, &[]).unwrap().request.url, "http://h/u//p");
+}
+
+#[test]
+fn unresolved_var_in_path_param_is_reported() {
+    let mut r = req("http://h/:id");
+    r.path_params = vec![kv("id", "{{nope}}", true)];
+    assert_eq!(run(r, &[]).unwrap().unresolved, ["nope"]);
+}
+
+#[test]
+fn port_colon_is_not_a_path_param() {
+    let p = run(req("{{baseUrl}}/a"), &[("baseUrl", "http://h:8080")]).unwrap();
+    assert_eq!(p.request.url, "http://h:8080/a");
+}
