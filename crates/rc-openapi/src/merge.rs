@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 
 use rc_core::model::{ApiKeyLocation, Auth, Body, KeyValue, PartValue, Request};
-use rc_core::path_params::path_param_rows;
+use rc_core::path_params::{path_param_names, path_param_rows};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Field {
@@ -330,6 +330,21 @@ pub fn merge(
     );
     // A picked URL and its list always agree.
     merged.path_params = path_param_rows(&merged.url, &merged.path_params);
+    // A path param the picked URL can't contain is neither a conflict nor shown.
+    let url_conflict = diffs
+        .iter()
+        .any(|d| d.field == Field::Url && d.outcome == FieldOutcome::Conflict);
+    let allowed: Vec<String> = if url_conflict {
+        let mut names = path_param_names(&ours.url);
+        names.extend(path_param_names(&theirs.url));
+        names
+    } else {
+        path_param_names(&merged.url)
+    };
+    diffs.retain(|d| match &d.field {
+        Field::PathParam(name, _) => allowed.contains(name),
+        _ => true,
+    });
     merged.headers = merge_list(
         base.map(|b| b.headers.as_slice()),
         &ours.headers,

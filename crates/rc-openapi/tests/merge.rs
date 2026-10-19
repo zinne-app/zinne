@@ -330,3 +330,46 @@ fn picked_url_reshapes_path_params() {
     assert_eq!(m.merged.url, "/p/:id");
     assert_eq!(m.merged.path_params, [kv("id", "")]);
 }
+
+#[test]
+fn renamed_param_has_no_stale_path_diff() {
+    let mut base = req();
+    base.url = "/p/:petId".into();
+    base.path_params = vec![kv("petId", "")];
+    let mut ours = base.clone();
+    ours.path_params = vec![kv("petId", "42")];
+    let mut theirs = base.clone();
+    theirs.url = "/p/:id".into();
+    theirs.path_params = vec![kv("id", "")];
+    let m = merge(Some(&base), &ours, &theirs, &mine);
+    assert_eq!(m.merged.url, "/p/:id");
+    assert_eq!(m.merged.path_params, [kv("id", "")]);
+    assert!(
+        m.diffs
+            .iter()
+            .all(|d| d.field != Field::PathParam("petId".into(), 0)),
+        "{:?}",
+        m.diffs
+    );
+    assert!(m.diffs.iter().all(|d| d.outcome != FieldOutcome::Conflict));
+}
+
+#[test]
+fn url_conflict_keeps_path_diffs_of_either_url() {
+    let mut ours = req();
+    ours.url = "{{baseUrl}}/p/{{petId}}".into();
+    let mut theirs = req();
+    theirs.url = "{{baseUrl}}/p/:petId".into();
+    theirs.path_params = vec![kv("petId", "x")];
+    let m = merge(None, &ours, &theirs, &spec);
+    assert_eq!(outcome(&m, &Field::Url), Some(FieldOutcome::Conflict));
+    assert_eq!(
+        outcome(&m, &Field::PathParam("petId".into(), 0)),
+        Some(FieldOutcome::Conflict)
+    );
+    assert_eq!(m.merged.path_params, [kv("petId", "x")]);
+    // Picking mine for the URL leaves no path param behind.
+    let m = merge(None, &ours, &theirs, &mine);
+    assert_eq!(m.merged.url, ours.url);
+    assert!(m.merged.path_params.is_empty());
+}

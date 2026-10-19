@@ -10,7 +10,8 @@ use std::path::{Path, PathBuf};
 use pretty_assertions::assert_eq;
 use rc_core::collection::{Collection, RelPath};
 use rc_openapi::{
-    ApplyError, Choices, Field, ImportPlan, Pick, RemovedChoice, apply_sync, plan_sync,
+    ApplyError, Choices, Field, FieldOutcome, ImportPlan, Pick, RemovedChoice, apply_sync,
+    plan_sync,
 };
 use tempfile::TempDir;
 
@@ -631,4 +632,24 @@ fn unrecorded_environment_conflicts() {
         r => panic!("expected Conflict, got {r:?}"),
     }
     assert_eq!(read_tree(tmp.path(), &[]), before);
+}
+
+/// R4 / Review Focus #4: an old `{{petId}}` collection syncs with no
+/// conflict; the URL diff is only an informational KeepOurs, never a rewrite.
+#[test]
+fn old_path_vars_plan_has_no_conflict_or_url_rewrite() {
+    let (_tmp, col, v2) = setup("old_path_vars");
+    let plan = plan_sync(&col, SOURCE, &v2).unwrap();
+    assert_eq!(plan.conflicts().count(), 0);
+    assert_eq!(plan.changed.len(), 1);
+    let op = &plan.changed[0];
+    let url: Vec<_> = op.diffs.iter().filter(|d| d.field == Field::Url).collect();
+    assert!(
+        url.iter().all(|d| d.outcome == FieldOutcome::KeepOurs),
+        "{url:?}"
+    );
+    assert_eq!(
+        plan.changed[0].resolved(&Choices::default()).url,
+        "{{baseUrl}}/pets/{{petId}}"
+    );
 }
