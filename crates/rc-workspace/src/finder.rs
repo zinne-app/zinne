@@ -18,24 +18,40 @@ pub struct FinderHit {
     pub indices: Vec<usize>,
 }
 
+/// A request collected for matching, with its stem text (`users/get-by-id`).
+struct Candidate {
+    hit: FinderHit,
+    stem: String,
+}
+
 /// Requests matching `query`, best first (ties by label). An empty query lists
 /// every request in tree order.
 pub fn find_requests(ws: &Workspace, query: &str, limit: usize) -> Vec<FinderHit> {
-    let mut hits = Vec::new();
+    let mut cands = Vec::new();
     for open in ws.collections() {
-        collect(open.id, &open.collection.tree, &mut hits);
+        collect(open.id, &open.collection.tree, &mut cands);
     }
     if query.is_empty() {
-        hits.truncate(limit);
-        return hits;
+        cands.truncate(limit);
+        return cands.into_iter().map(|c| c.hit).collect();
     }
     let matcher = SkimMatcherV2::default();
-    let mut matched: Vec<FinderHit> = hits
+    let mut matched: Vec<FinderHit> = cands
         .into_iter()
-        .filter_map(|mut hit| {
-            let (score, indices) = matcher.fuzzy_indices(&hit.label, query)?;
-            hit.score = score;
-            hit.indices = indices;
+        .filter_map(|Candidate { mut hit, stem }| {
+            let label = matcher.fuzzy_indices(&hit.label, query);
+            let stem = matcher.fuzzy_match(&stem, query);
+            match (label, stem) {
+                (Some((ls, indices)), s) if s.is_none_or(|s| ls >= s) => {
+                    hit.score = ls;
+                    hit.indices = indices;
+                }
+                (_, Some(s)) => {
+                    hit.score = s;
+                    hit.indices = Vec::new();
+                }
+                _ => return None,
+            }
             Some(hit)
         })
         .collect();
@@ -44,7 +60,7 @@ pub fn find_requests(ws: &Workspace, query: &str, limit: usize) -> Vec<FinderHit
     matched
 }
 
-fn collect(id: CollectionId, folder: &Folder, out: &mut Vec<FinderHit>) {
+fn collect(id: CollectionId, folder: &Folder, out: &mut Vec<Candidate>) {
     for node in &folder.children {
         match node {
             Node::Folder(f) => collect(id, f, out),
@@ -54,13 +70,18 @@ fn collect(id: CollectionId, folder: &Folder, out: &mut Vec<FinderHit>) {
                     Some(dir) => format!("{dir} · {}", entry.request.name),
                     None => entry.request.name.clone(),
                 };
-                out.push(FinderHit {
-                    collection: id,
-                    path: entry.path.clone(),
-                    label,
-                    method: entry.request.method.as_str().to_string(),
-                    score: 0,
-                    indices: Vec::new(),
+                let stem = entry.path.as_str();
+                let stem = stem.strip_suffix(".toml").unwrap_or(stem).to_string();
+                out.push(Candidate {
+                    hit: FinderHit {
+                        collection: id,
+                        path: entry.path.clone(),
+                        label,
+                        method: entry.request.method.as_str().to_string(),
+                        score: 0,
+                        indices: Vec::new(),
+                    },
+                    stem,
                 });
             }
         }

@@ -73,3 +73,44 @@ fn command_keys_and_match() {
     assert_eq!(hits[0].0, CommandId::ToggleSidebar);
     assert_eq!(match_commands("").len(), COMMANDS.len());
 }
+
+/// The fixture as shipped: `users/get-by-id.toml` is named "Get user".
+fn setup_raw() -> (TempDir, Workspace) {
+    let dir = TempDir::new().unwrap();
+    common::copy_fixture(dir.path());
+    let mut ws = Workspace::new(Settings::default());
+    ws.open_collection(dir.path()).unwrap();
+    (dir, ws)
+}
+
+#[test]
+fn finder_matches_file_stem() {
+    let (_dir, ws) = setup_raw();
+    let hits = find_requests(&ws, "getbyid", 10);
+    assert_eq!(hits[0].path.as_str(), "users/get-by-id.toml");
+    assert_eq!(hits[0].label, "users · Get user");
+    assert!(hits[0].indices.is_empty());
+}
+
+#[test]
+fn finder_label_match_keeps_indices() {
+    let (_dir, ws) = setup_raw();
+    let hits = find_requests(&ws, "get user", 10);
+    let first = &hits[0];
+    assert_eq!(first.path.as_str(), "users/get-by-id.toml");
+    let chars: Vec<char> = first.label.chars().collect();
+    let picked: String = first.indices.iter().map(|&i| chars[i]).collect();
+    assert_eq!(picked, "Get user");
+}
+
+#[test]
+fn finder_no_duplicate_hits() {
+    let (_dir, ws) = setup_raw();
+    // "get" matches both the label and the stem of users/get-by-id.toml.
+    let hits = find_requests(&ws, "get", 100);
+    let mut paths: Vec<&str> = hits.iter().map(|h| h.path.as_str()).collect();
+    let n = paths.len();
+    paths.sort();
+    paths.dedup();
+    assert_eq!(paths.len(), n, "{paths:?}");
+}
