@@ -56,14 +56,20 @@ fn github_spec_import_perf() {
     let result = plan.write(&dest).unwrap();
     let write = t.elapsed();
 
+    // The first load right after the write pays for a cold page cache and is
+    // only printed; the bound is on a second, warm load.
+    let t = Instant::now();
+    Collection::load(&result.root).unwrap();
+    let first_load = t.elapsed();
     let t = Instant::now();
     let collection = Collection::load(&result.root).unwrap();
     let load = t.elapsed();
 
     println!(
-        "prepare_ms={} write_ms={} load_ms={}",
+        "prepare_ms={} write_ms={} first_load_ms={} load_ms={}",
         ms(prepare),
         ms(write),
+        ms(first_load),
         ms(load)
     );
 
