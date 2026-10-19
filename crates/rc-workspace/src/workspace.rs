@@ -117,10 +117,10 @@ pub enum WorkspaceError {
     /// written. The app reloads the collection.
     #[error("{} file(s) couldn't be read safely; fix them, then preview again; nothing was written: {}", .0.len(), list(.0))]
     ApplyUnreadable(Vec<RelPath>),
-    /// The writes landed (R14), but the collection changed meanwhile, so the
-    /// app reloads it from disk.
+    /// Apply succeeded and its writes landed (R14), but the collection
+    /// changed meanwhile, so the app reports the summary and reloads.
     #[error("the collection changed while applying; reloading it from disk")]
-    StaleApply,
+    StaleApply(rc_openapi::ApplySummary),
 }
 
 /// `a, b, c`: paths relative to the collection root.

@@ -92,10 +92,14 @@ impl Workspace {
     ///
     /// A conflicting or unreadable pre-check wrote nothing, so it installs
     /// nothing and the caller reloads. An I/O error partway is installed like
-    /// a success: the job's collection records what was written. Stale means
-    /// the workspace wrote files of the collection since the job began; the
-    /// writes landed (R14) but the job's collection predates that write, so
-    /// the app reloads instead. Touches no files.
+    /// a success: the job's collection records what was written.
+    ///
+    /// Stale means the workspace wrote files of the collection since the job
+    /// began, so the job's collection predates that write and is never
+    /// installed; the app reloads. A stale success returns
+    /// [`WorkspaceError::StaleApply`] with its summary (the writes landed,
+    /// R14); a stale failure returns its own error, so a partial write is
+    /// never reported as success (T15a). Touches no files.
     pub fn finish_openapi_apply(
         &mut self,
         done: ApplyDone,
@@ -105,17 +109,15 @@ impl Workspace {
         let stale = open.write_generation != done.generation;
         // A reload that read the disk while the job ran must not apply.
         open.write_generation += 1;
-        let result = match done.result {
-            Err(e @ (ApplyError::Conflict(_) | ApplyError::Unreadable(_))) => {
-                return Err(e.into());
+        match done.result {
+            Err(e @ (ApplyError::Conflict(_) | ApplyError::Unreadable(_))) => Err(e.into()),
+            Err(e) if stale => Err(e.into()),
+            Ok(summary) if stale => Err(WorkspaceError::StaleApply(summary)),
+            result => {
+                self.apply_reload(c, done.collection)?;
+                result.map_err(WorkspaceError::from)
             }
-            result => result,
-        };
-        if stale {
-            return Err(WorkspaceError::StaleApply);
         }
-        self.apply_reload(c, done.collection)?;
-        result.map_err(WorkspaceError::from)
     }
 
     /// Paths of `paths` that have an open tab with unsaved edits (R13).
@@ -189,5 +191,86 @@ impl ApplyJob {
 impl ApplyDone {
     pub fn collection_id(&self) -> CollectionId {
         self.c
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use rc_openapi::ImportPlan;
+
+    use super::*;
+    use crate::settings::Settings;
+
+    const SPEC: &str = "openapi: 3.0.3\ninfo: {title: Shop, version: '1'}\npaths: {}\n";
+
+    fn open() -> (tempfile::TempDir, Workspace, CollectionId) {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let spec = tmp.path().join("v1.yaml");
+        fs::write(&spec, SPEC).unwrap();
+        let root = tmp.path().join("c");
+        ImportPlan::prepare(&spec).unwrap().write(&root).unwrap();
+        let mut ws = Workspace::new(Settings::default());
+        let c = ws.open_collection(&root).unwrap();
+        (tmp, ws, c)
+    }
+
+    /// A finished job of collection `c` that began before the latest write.
+    fn stale_done(
+        ws: &Workspace,
+        c: CollectionId,
+        result: Result<ApplySummary, ApplyError>,
+    ) -> ApplyDone {
+        let open = ws.collection(c).unwrap();
+        ApplyDone {
+            c,
+            generation: open.write_generation - 1,
+            collection: Collection::clone(&open.collection),
+            result,
+        }
+    }
+
+    #[test]
+    fn stale_io_error_is_reported_not_stale() {
+        let (_tmp, mut ws, c) = open();
+        ws.note_write(c);
+        let done = stale_done(
+            &ws,
+            c,
+            Err(ApplyError::Io(std::io::Error::other("disk full"))),
+        );
+        let generation = ws.write_generation(c);
+        let err = ws.finish_openapi_apply(done).unwrap_err();
+        assert!(matches!(err, WorkspaceError::Io(ref e) if e.to_string() == "disk full"));
+        assert_eq!(ws.write_generation(c), generation + 1);
+    }
+
+    #[test]
+    fn stale_conflict_is_reported_as_conflict() {
+        let (_tmp, mut ws, c) = open();
+        ws.note_write(c);
+        let paths = vec![RelPath::from("collection.toml")];
+        let done = stale_done(&ws, c, Err(ApplyError::Conflict(paths.clone())));
+        assert!(matches!(
+            ws.finish_openapi_apply(done),
+            Err(WorkspaceError::ApplyConflict(p)) if p == paths
+        ));
+    }
+
+    #[test]
+    fn stale_success_carries_the_summary() {
+        let (_tmp, mut ws, c) = open();
+        ws.note_write(c);
+        let summary = ApplySummary {
+            written: vec![RelPath::from("items/a.toml")],
+            deleted: vec![RelPath::from("items/b.toml")],
+            environments: vec![],
+        };
+        let done = stale_done(&ws, c, Ok(summary.clone()));
+        assert!(matches!(
+            ws.finish_openapi_apply(done),
+            Err(WorkspaceError::StaleApply(s)) if s == summary
+        ));
     }
 }

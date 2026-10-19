@@ -4,7 +4,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use rc_core::collection::RelPath;
+use rc_core::collection::{ChangedOnDisk, RelPath};
 use rc_openapi::{ApplyError, Choices, ImportPlan, RemovedChoice, SyncPlan};
 use rc_workspace::settings::Settings;
 use rc_workspace::workspace::{CollectionId, Conflict, FileOp, Workspace, WorkspaceError};
@@ -229,10 +229,14 @@ fn stale_apply_reports_stale() {
     .unwrap();
     let generation = ws.write_generation(c);
 
-    assert!(matches!(
-        ws.finish_openapi_apply(done),
-        Err(WorkspaceError::StaleApply)
-    ));
+    // The summary still reaches the app (T15a).
+    match ws.finish_openapi_apply(done) {
+        Err(WorkspaceError::StaleApply(summary)) => {
+            assert!(summary.written.contains(&p(LIST)));
+            assert_eq!(summary.deleted, Vec::<RelPath>::new());
+        }
+        other => panic!("expected StaleApply, got {other:?}"),
+    }
     assert_eq!(ws.write_generation(c), generation + 1);
     // R14: the writes landed.
     assert!(read(&root, LIST).contains("20"));
@@ -329,4 +333,8 @@ fn apply_errors_map_to_workspace_errors() {
     assert!(matches!(conflict, WorkspaceError::ApplyConflict(_)));
     let io = WorkspaceError::from(ApplyError::Io(std::io::Error::other("boom")));
     assert!(matches!(io, WorkspaceError::Io(_)));
+    let changed = WorkspaceError::from(ApplyError::Io(std::io::Error::other(ChangedOnDisk(p(
+        LIST,
+    )))));
+    assert!(matches!(changed, WorkspaceError::ChangedOnDisk(ref path) if *path == p(LIST)));
 }
