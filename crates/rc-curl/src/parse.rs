@@ -90,6 +90,10 @@ const FLAGS: &[Flag] = &[
     f(Option::None, "no-progress-meter", N),
     f(Some('o'), "output", V),
     f(Some('w'), "write-out", V),
+    f(Some('D'), "dump-header", V),
+    f(Option::None, "trace", V),
+    f(Option::None, "trace-ascii", V),
+    f(Option::None, "stderr", V),
     // Mapped, with a value.
     f(Some('X'), "request", V),
     f(Some('H'), "header", V),
@@ -224,7 +228,7 @@ impl State {
                 _ => self.unsupported(typed, &format!("invalid duration {value}")),
             },
             "url" => self.set_url(value),
-            "output" | "write-out" => {}
+            "output" | "write-out" | "dump-header" | "trace" | "trace-ascii" | "stderr" => {}
             other if UNSUPPORTED_VALUE_FLAGS.contains(&other) => {
                 self.unsupported(typed, "not mapped to a request setting");
             }
@@ -482,7 +486,9 @@ fn finish(mut st: State, raw_url: &str, trailing: Option<String>) -> Result<Curl
         && let Some(pos) = st.headers.iter().position(|h| {
             h.name.eq_ignore_ascii_case("authorization")
                 && h.value.len() > 7
-                && h.value[..7].eq_ignore_ascii_case("bearer ")
+                && h.value
+                    .get(..7)
+                    .is_some_and(|p| p.eq_ignore_ascii_case("bearer "))
         })
     {
         let h = st.headers.remove(pos);
@@ -533,7 +539,8 @@ fn data_body(st: &mut State) -> Body {
             Data::File(_) => st.unsupported("-d", "a file cannot be combined with other data"),
         }
     }
-    let text = texts.join("&");
+    // curl concatenates --json values as is, and joins -d values with `&`.
+    let text = texts.join(if st.json { "" } else { "&" });
     let ct = st
         .header("content-type")
         .map(|h| h.value.to_ascii_lowercase());
@@ -543,7 +550,7 @@ fn data_body(st: &mut State) -> Body {
         .is_ok_and(|v| v.is_object() || v.is_array());
     if st.json || ct_has("json") || is_json_container {
         Body::Json(text)
-    } else if ct_has("x-www-form-urlencoded") || (ct.is_none() && looks_like_form(&text)) {
+    } else if looks_like_form(&text) && (ct.is_none() || ct_has("x-www-form-urlencoded")) {
         Body::FormUrlEncoded(decode_pairs(&text))
     } else if ct_has("xml") || text.trim_start().starts_with('<') {
         Body::Xml(text)
@@ -552,9 +559,10 @@ fn data_body(st: &mut State) -> Body {
     }
 }
 
-/// `k=v(&k=v)*` with every key non-empty.
+/// `k=v(&k=v)*` with every key non-empty and no whitespace, `<`, `>` or `"`.
 fn looks_like_form(text: &str) -> bool {
     !text.is_empty()
+        && !text.contains(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"'))
         && text
             .split('&')
             .all(|seg| seg.split_once('=').is_some_and(|(k, _)| !k.is_empty()))

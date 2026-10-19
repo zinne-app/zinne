@@ -368,3 +368,51 @@ fn notice_display() {
         "Replaced https://api.example.com with {{baseUrl}}"
     );
 }
+
+#[test]
+fn non_ascii_authorization_does_not_panic() {
+    let r = parse("curl -H 'Authorization: Токен abc' https://x").request;
+    assert_eq!(r.auth, Auth::Inherit);
+    assert_eq!(r.headers, vec![kv("Authorization", "Токен abc")]);
+    let r = parse("curl -H 'Authorization: bearer tok' https://x").request;
+    assert_eq!(
+        r.auth,
+        Auth::Bearer {
+            token: "tok".into()
+        }
+    );
+}
+
+#[test]
+fn form_shape_guards_body_type() {
+    let b = |s: &str| parse(s).request.body;
+    assert_eq!(
+        b("curl -d '<user id=\"1\"><n>a+b</n></user>' https://x"),
+        Body::Xml("<user id=\"1\"><n>a+b</n></user>".into())
+    );
+    assert_eq!(
+        b("curl -d 'SELECT * FROM t WHERE a=1' https://x"),
+        Body::Text("SELECT * FROM t WHERE a=1".into())
+    );
+    let r = parse("curl -H 'Content-Type: application/x-www-form-urlencoded' -d hello https://x")
+        .request;
+    assert_eq!(r.body, Body::Text("hello".into()));
+    assert_eq!(
+        r.headers,
+        vec![kv("Content-Type", "application/x-www-form-urlencoded")]
+    );
+}
+
+#[test]
+fn dump_header_consumes_value_and_json_concatenates() {
+    let got = parse("curl -D - https://x");
+    assert_eq!(got.request.url, "https://x");
+    assert!(got.notices.is_empty());
+    assert!(
+        parse("curl --trace t --trace-ascii u --stderr e https://x")
+            .notices
+            .is_empty()
+    );
+    let r = parse("curl --json '{\"a\":' --json '1}' https://x").request;
+    assert_eq!(r.body, Body::Json("{\"a\":1}".into()));
+}
