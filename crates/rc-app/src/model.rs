@@ -41,6 +41,9 @@ pub struct WorkspaceModel {
     runtime_saves_running: usize,
     quitting: bool,
     exit: Exit,
+    /// "Copy as cURL" was allowed to copy secret values. Session-only, so
+    /// the prompt comes back at the next launch (R19).
+    pub secret_copy_confirmed: bool,
 }
 
 /// How far quitting got.
@@ -210,6 +213,7 @@ impl WorkspaceModel {
             runtime_saves_running: 0,
             quitting: false,
             exit: Exit::Running,
+            secret_copy_confirmed: false,
         }
     }
 

@@ -1,5 +1,6 @@
 //! The URL bar of the active tab: method select, URL input, Send/Cancel, and
-//! the variables strip with one chip per `{{var}}` in the URL.
+//! the variables strip with one chip per `{{var}}` in the URL. A cURL command
+//! pasted into the URL field replaces the tab's draft (see `curl.rs`).
 
 use std::collections::HashSet;
 
@@ -25,6 +26,7 @@ use rc_workspace::env_edit::VarChip;
 use rc_workspace::sent_mask::MASK;
 use rc_workspace::workspace::{RunState, TabId};
 
+use crate::curl::paste_into_tab;
 use crate::model::WorkspaceModel;
 
 /// The method choices: the known methods, any custom one in use, and while
@@ -381,6 +383,10 @@ impl Render for UrlBar {
             .and_then(|t| ws.tab(t))
             .is_some_and(|t| matches!(t.run, RunState::Running { .. }));
         let model = self.model.clone();
+        let paste_model = self.model.clone();
+        let url = Input::new(&self.url).on_paste(move |item, window, cx| {
+            tab.is_some_and(|tab| paste_into_tab(&paste_model, tab, item, window, cx))
+        });
         let action = if running {
             div().id("cancel").test_support().child(
                 Button::new("cancel-button")
@@ -422,7 +428,7 @@ impl Render for UrlBar {
                             .flex_none()
                             .child(Select::new(&self.method).menu_width(px(160.))),
                     )
-                    .child(div().id("url").flex_1().child(Input::new(&self.url)))
+                    .child(div().id("url").flex_1().child(url))
                     .child(action),
             )
             .when(!self.chips.is_empty(), |el| el.child(self.render_chips(cx)))

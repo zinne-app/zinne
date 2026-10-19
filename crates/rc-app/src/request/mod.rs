@@ -13,17 +13,20 @@ use std::collections::HashSet;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
+use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::component::tab::{Tab as SubTabItem, TabBar as SubTabBar};
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    MouseButton, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, TestSupportExt as _, Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
+    IntoElement, MouseButton, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use rc_core::inherit::{InheritedHeader, inherited_auth, inherited_headers};
 use rc_core::model::{KeyValue, Request};
 use rc_workspace::workspace::{CloseOutcome, Tab, TabId, Workspace};
 
+use crate::actions::{CloseTab, CopyAsCurl};
 use crate::dialogs::error_note;
 use crate::model::{ModelEvent, WorkspaceModel};
 use crate::sidebar::message_element;
@@ -64,13 +67,20 @@ pub fn cycle_tab(ws: &mut Workspace, delta: isize) {
 /// notifications.
 pub struct TabBar {
     model: Entity<WorkspaceModel>,
+    /// Where the tab menu's actions go: the shell.
+    action_context: FocusHandle,
     /// Tabs to close once their save lands.
     closing: HashSet<TabId>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl TabBar {
-    pub fn new(model: Entity<WorkspaceModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        model: Entity<WorkspaceModel>,
+        action_context: FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let subscriptions = vec![
             cx.observe(&model, |this, model, cx| {
                 // A tab closed some other way no longer waits for its save.
@@ -84,6 +94,7 @@ impl TabBar {
         ];
         TabBar {
             model,
+            action_context,
             closing: HashSet::new(),
             _subscriptions: subscriptions,
         }
@@ -229,6 +240,25 @@ impl Render for TabBar {
                         MouseButton::Middle,
                         cx.listener(move |this, _, window, cx| this.close_tab(id, window, cx)),
                     )
+                    // The menu acts on the active tab, so right-click
+                    // activates it first (R21).
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, _, _, cx| {
+                            this.model.update(cx, |m, cx| {
+                                m.ws.activate_tab(id);
+                                cx.notify();
+                            });
+                        }),
+                    )
+                    .context_menu({
+                        let focus = self.action_context.clone();
+                        move |menu, _, _| {
+                            menu.action_context(focus.clone())
+                                .menu("Copy as cURL", Box::new(CopyAsCurl))
+                                .menu("Close Tab", Box::new(CloseTab))
+                        }
+                    })
             })
             .collect();
         h_flex()

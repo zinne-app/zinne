@@ -39,6 +39,8 @@ actions!(
         FindInBody,
         MoveItemUp,
         MoveItemDown,
+        NewRequestFromCurl,
+        CopyAsCurl,
         Quit,
     ]
 );
@@ -78,6 +80,8 @@ pub fn action_for(id: CommandId) -> Box<dyn Action> {
         CommandId::FindInBody => Box::new(FindInBody),
         CommandId::MoveItemUp => Box::new(MoveItemUp),
         CommandId::MoveItemDown => Box::new(MoveItemDown),
+        CommandId::NewRequestFromCurl => Box::new(NewRequestFromCurl),
+        CommandId::CopyAsCurl => Box::new(CopyAsCurl),
         CommandId::Quit => Box::new(Quit),
     }
 }

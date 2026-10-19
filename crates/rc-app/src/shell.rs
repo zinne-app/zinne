@@ -24,12 +24,14 @@ use rc_workspace::settings::{DockSide, Settings, ThemeChoice};
 use rc_workspace::workspace::{Conflict, RunState, TabId, WorkspaceError};
 
 use crate::actions::{
-    Cancel, ClearCookies, ClearRuntimeValues, CloseTab, CommandPalette, EditEnvironment,
-    FindRequest, FocusUrl, NewRequest, NextTab, OpenCollection, PrevTab, Quit, ReloadFromDisk,
-    Save, SaveAs, Send, ShowCookies, SwitchEnvironment, ThemeFrappe, ThemeLatte, ThemeMacchiato,
-    ThemeMocha, ThemeSystem, ToggleDockSide, ToggleSidebar, key_label,
+    Cancel, ClearCookies, ClearRuntimeValues, CloseTab, CommandPalette, CopyAsCurl,
+    EditEnvironment, FindRequest, FocusUrl, NewRequest, NewRequestFromCurl, NextTab,
+    OpenCollection, PrevTab, Quit, ReloadFromDisk, Save, SaveAs, Send, ShowCookies,
+    SwitchEnvironment, ThemeFrappe, ThemeLatte, ThemeMacchiato, ThemeMocha, ThemeSystem,
+    ToggleDockSide, ToggleSidebar, key_label,
 };
 use crate::cookies::{CookiesView, clear_cookies};
+use crate::curl::{CurlDialog, copy_as_curl};
 use crate::dialogs::{PendingQuit, SaveAsDialog, error_note, finish_quit, open_quit_dialog};
 use crate::env::current_collection;
 use crate::env::editor::EnvEditor;
@@ -61,6 +63,7 @@ pub struct Shell {
     env_editor: Option<WeakEntity<EnvEditor>>,
     cookies: Option<WeakEntity<CookiesView>>,
     save_as: Option<WeakEntity<SaveAsDialog>>,
+    curl_dialog: Option<WeakEntity<CurlDialog>>,
     /// Save All was picked on quit: the saves still running.
     pending_quit: Option<PendingQuit>,
     /// The unsaved-changes prompt is showing.
@@ -77,7 +80,7 @@ impl Shell {
         focus.focus(window, cx);
         apply_theme(model.read(cx).ws.settings().theme, window, cx);
         let sidebar = cx.new(|cx| Sidebar::new(model.clone(), window, cx));
-        let tab_bar = cx.new(|cx| TabBar::new(model.clone(), window, cx));
+        let tab_bar = cx.new(|cx| TabBar::new(model.clone(), focus.clone(), window, cx));
         let url_bar = cx.new(|cx| UrlBar::new(model.clone(), window, cx));
         let request_editor = cx.new(|cx| RequestEditor::new(model.clone(), window, cx));
         let response_dock = cx.new(|cx| ResponseDock::new(model.clone(), window, cx));
@@ -132,6 +135,7 @@ impl Shell {
             env_editor: None,
             cookies: None,
             save_as: None,
+            curl_dialog: None,
             pending_quit: None,
             quit_prompt_open: false,
             focus,
@@ -172,6 +176,11 @@ impl Shell {
     /// The open Save As dialog, if any.
     pub fn save_as_dialog(&self) -> Option<Entity<SaveAsDialog>> {
         self.save_as.as_ref()?.upgrade()
+    }
+
+    /// The open "New Request from cURL…" dialog, if any.
+    pub fn curl_dialog(&self) -> Option<Entity<CurlDialog>> {
+        self.curl_dialog.as_ref()?.upgrade()
     }
 
     /// The open request finder, if any.
@@ -265,6 +274,27 @@ impl Shell {
         });
         if opened.is_none() {
             cx.propagate();
+        }
+    }
+
+    fn new_request_from_curl(
+        &mut self,
+        _: &NewRequestFromCurl,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match CurlDialog::open(self.model.clone(), window, cx) {
+            Some(dialog) => self.curl_dialog = Some(dialog.downgrade()),
+            None => cx.propagate(),
+        }
+    }
+
+    /// Copy the active tab's request as a cURL command, asking once per
+    /// session before copying secret values.
+    fn copy_as_curl(&mut self, _: &CopyAsCurl, window: &mut Window, cx: &mut Context<Self>) {
+        match self.active_tab(cx) {
+            Some(tab) => copy_as_curl(&self.model, tab, window, cx),
+            None => cx.propagate(),
         }
     }
 
@@ -759,6 +789,8 @@ impl Render for Shell {
             .on_action(cx.listener(Self::show_cookies))
             .on_action(cx.listener(Self::clear_cookies))
             .on_action(cx.listener(Self::new_request))
+            .on_action(cx.listener(Self::new_request_from_curl))
+            .on_action(cx.listener(Self::copy_as_curl))
             .on_action(cx.listener(Self::save))
             .on_action(cx.listener(Self::save_as))
             .on_action(cx.listener(Self::open_collection))

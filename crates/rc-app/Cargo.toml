@@ -9,6 +9,7 @@ rc-core = { workspace = true }
 rc-workspace = { workspace = true }
 rc-runner = { workspace = true }
 rc-http = { workspace = true }
+rc-curl = { workspace = true }
 bytes = { workspace = true }
 dirs = { workspace = true }
 serde_json = { workspace = true }

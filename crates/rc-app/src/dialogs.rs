@@ -26,18 +26,24 @@ use crate::sidebar::message_element;
 /// An error notification. Its message is an element with the id
 /// `notification-message` and the message as its label.
 pub fn error_note(message: impl Into<SharedString>) -> Notification {
-    let message: SharedString = message.into();
-    Notification::new()
-        .with_type(NotificationType::Error)
-        .content(move |_, _, _| {
-            div()
-                .id("notification-message")
-                .aria_label(message.clone())
-                .test_support()
-                .text_sm()
-                .child(message.clone())
-                .into_any_element()
-        })
+    note(NotificationType::Error, message.into())
+}
+
+fn note(kind: NotificationType, message: SharedString) -> Notification {
+    Notification::new().with_type(kind).content(move |_, _, _| {
+        div()
+            .id("notification-message")
+            .aria_label(message.clone())
+            .test_support()
+            .text_sm()
+            .child(message.clone())
+            .into_any_element()
+    })
+}
+
+/// An info notification, its message shown like [`error_note`]'s.
+pub fn info_note(message: impl Into<SharedString>) -> Notification {
+    note(NotificationType::Info, message.into())
 }
 
 /// Every folder of the tree, depth first in tree order, the root first.

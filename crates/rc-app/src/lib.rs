@@ -2,6 +2,7 @@
 
 pub mod actions;
 pub mod cookies;
+pub mod curl;
 pub mod dialogs;
 pub mod env;
 pub mod finder;

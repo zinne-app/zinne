@@ -74,10 +74,11 @@ impl Situation {
 pub fn applies(id: CommandId, s: Situation) -> bool {
     use CommandId::*;
     match id {
-        Send | Save | SaveAs | CloseTab | NextTab | PrevTab | FocusUrl | FindInBody => s.has_tab,
+        Send | Save | SaveAs | CloseTab | NextTab | PrevTab | FocusUrl | FindInBody
+        | CopyAsCurl => s.has_tab,
         Cancel => s.running,
         SwitchEnvironment | EditEnvironment | ClearRuntimeValues | ShowCookies | ClearCookies
-        | ReloadFromDisk => s.has_collection,
+        | ReloadFromDisk | NewRequestFromCurl => s.has_collection,
         // Outside the sidebar, an unsaved draft in the current collection.
         NewRequest => s.has_collection,
         // The sidebar acts on its selection; see `routes_to_sidebar`.

@@ -38,11 +38,13 @@ pub enum CommandId {
     FindInBody,
     MoveItemUp,
     MoveItemDown,
+    NewRequestFromCurl,
+    CopyAsCurl,
     Quit,
 }
 
 impl CommandId {
-    pub const ALL: [CommandId; 34] = [
+    pub const ALL: [CommandId; 36] = [
         CommandId::Send,
         CommandId::Cancel,
         CommandId::Save,
@@ -76,6 +78,8 @@ impl CommandId {
         CommandId::FindInBody,
         CommandId::MoveItemUp,
         CommandId::MoveItemDown,
+        CommandId::NewRequestFromCurl,
+        CommandId::CopyAsCurl,
         CommandId::Quit,
     ];
 }
@@ -252,6 +256,8 @@ pub const COMMANDS: &[CommandInfo] = &[
         Some("alt-down"),
         Some("Sidebar"),
     ),
+    plain(CommandId::NewRequestFromCurl, "New Request from cURL…"),
+    plain(CommandId::CopyAsCurl, "Copy as cURL"),
     cmd(CommandId::Quit, "Quit", Some("cmd-q"), Some("ctrl-q"), None),
 ];
 
