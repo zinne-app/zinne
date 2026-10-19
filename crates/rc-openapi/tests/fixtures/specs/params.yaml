@@ -1,0 +1,102 @@
+openapi: 3.0.3
+info:
+  title: Params API
+  version: "1"
+servers:
+  - url: https://api.example.com
+paths:
+  /items/{itemId}:
+    parameters:
+      - name: itemId
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: verbose
+        in: query
+        schema:
+          type: boolean
+          default: false
+      - $ref: '#/components/parameters/TraceId'
+    get:
+      summary: Get an item
+      operationId: getItem
+      tags:
+        - items
+      parameters:
+        - name: verbose
+          in: query
+          required: true
+          example: true
+        - name: fields
+          in: query
+          schema:
+            type: array
+            items:
+              type: string
+            example:
+              - id
+              - name
+        - name: filter
+          in: query
+          example:
+            a: 1
+            b: x
+        - name: X-Mode
+          in: header
+          required: true
+          examples:
+            first:
+              $ref: '#/components/examples/ModeFast'
+            second:
+              value: slow
+        - name: limit
+          in: query
+          schema:
+            $ref: '#/components/schemas/Limit'
+        - name: page
+          in: query
+          required: true
+          schema:
+            type: integer
+        - name: session
+          in: cookie
+          schema:
+            type: string
+  /items:
+    post:
+      summary: Create Item!
+    get:
+      operationId: listItems
+      tags:
+        - items
+    put: {}
+  /items/all:
+    get:
+      summary: All items
+      operationId: ListItems
+      tags:
+        - items
+  /meta:
+    get:
+      operationId: collection
+    post:
+      operationId: makeEnv
+      tags:
+        - Environments
+components:
+  parameters:
+    TraceId:
+      name: X-Trace-Id
+      in: header
+      required: false
+      schema:
+        type: string
+        example: abc-123
+  examples:
+    ModeFast:
+      value: fast
+  schemas:
+    Limit:
+      type: integer
+      default: 20

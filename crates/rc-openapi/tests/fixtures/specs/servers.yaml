@@ -1,0 +1,25 @@
+openapi: 3.0.3
+info:
+  title: Servers API
+  version: "1"
+servers:
+  - url: https://{region}.example.com:{port}/v1
+    description: Production
+    variables:
+      region:
+        default: eu
+        enum:
+          - us
+          - eu
+      port:
+        default: "8443"
+  - url: http://localhost:8080
+  - url: /relative/v1
+  - url: https://backup.example.com
+    description: Production
+  - url: https://x.example.com
+    description: "!!!"
+paths:
+  /ping:
+    get:
+      operationId: ping

@@ -1,0 +1,141 @@
+openapi: 3.0.3
+info:
+  title: Bodies API
+  version: "1"
+servers:
+  - url: https://api.example.com
+paths:
+  /json:
+    post:
+      operationId: json
+      requestBody:
+        content:
+          text/plain:
+            example: not chosen
+          application/json:
+            example:
+              name: Rex
+              tags:
+                - a
+  /vendor:
+    post:
+      operationId: vendor
+      requestBody:
+        content:
+          text/plain:
+            example: not chosen
+          application/vnd.api+json:
+            schema:
+              type: object
+              required:
+                - id
+              properties:
+                id:
+                  type: integer
+  /form:
+    post:
+      operationId: form
+      requestBody:
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required:
+                - user
+              properties:
+                user:
+                  type: string
+                  example: alice
+                role:
+                  type: string
+                  enum:
+                    - admin
+                    - guest
+                age:
+                  type: integer
+                  default: 30
+                note:
+                  type: string
+  /multipart:
+    post:
+      operationId: multipart
+      requestBody:
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/Upload'
+  /xml:
+    post:
+      operationId: xml
+      requestBody:
+        content:
+          application/xml:
+            example: <pet><name>Rex</name></pet>
+  /text-xml:
+    post:
+      operationId: textXml
+      requestBody:
+        content:
+          text/xml:
+            schema:
+              type: string
+  /text:
+    post:
+      operationId: text
+      requestBody:
+        content:
+          text/plain:
+            examples:
+              first:
+                value: hello
+  /csv:
+    post:
+      operationId: csv
+      requestBody:
+        content:
+          text/csv:
+            schema:
+              type: string
+  /octet:
+    put:
+      operationId: octet
+      requestBody:
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+  /ref-body:
+    post:
+      operationId: refBody
+      requestBody:
+        $ref: '#/components/requestBodies/PetBody'
+components:
+  requestBodies:
+    PetBody:
+      required: true
+      content:
+        application/json:
+          examples:
+            cat:
+              $ref: '#/components/examples/Cat'
+            dog:
+              value:
+                name: Dog
+  examples:
+    Cat:
+      summary: A cat
+      value:
+        name: Tom
+  schemas:
+    Upload:
+      type: object
+      required:
+        - file
+      properties:
+        file:
+          type: string
+          format: binary
+        caption:
+          type: string
+          example: holiday

@@ -1,0 +1,94 @@
+openapi: 3.0.3
+info:
+  title: Security API
+  version: "1"
+servers:
+  - url: https://api.example.com
+security:
+  - oauth:
+      - read
+    bearerAuth: []
+  - basicAuth: []
+paths:
+  /inherits:
+    get:
+      operationId: inherits
+  /same:
+    get:
+      operationId: same
+      security:
+        - oauth:
+            - read
+          bearerAuth: []
+        - basicAuth: []
+  /public:
+    get:
+      operationId: public
+      security: []
+  /basic:
+    get:
+      operationId: basic
+      security:
+        - basicAuth: []
+  /query-key:
+    get:
+      operationId: queryKey
+      security:
+        - apiKeyQuery: []
+  /header-key:
+    get:
+      operationId: headerKey
+      security:
+        - cookieKey: []
+          apiKeyHeader: []
+  /bearer-again:
+    get:
+      operationId: bearerAgain
+      security:
+        - bearerAuth: []
+  /cookie-only:
+    get:
+      operationId: cookieOnly
+      security:
+        - cookieKey: []
+  /oauth-only:
+    get:
+      operationId: oauthOnly
+      security:
+        - oauth:
+            - write
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+    basicAuth:
+      type: http
+      scheme: Basic
+    apiKeyHeader:
+      type: apiKey
+      in: header
+      name: X-API-Key
+    apiKeyQuery:
+      $ref: '#/components/x-schemes/QueryKey'
+    cookieKey:
+      type: apiKey
+      in: cookie
+      name: session
+    oauth:
+      type: oauth2
+      flows:
+        implicit:
+          authorizationUrl: https://auth.example.com/authorize
+          scopes:
+            read: read things
+            write: write things
+    oidc:
+      type: openIdConnect
+      openIdConnectUrl: https://auth.example.com/.well-known/openid-configuration
+  x-schemes:
+    QueryKey:
+      type: apiKey
+      in: query
+      name: api_key
