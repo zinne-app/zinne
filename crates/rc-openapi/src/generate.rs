@@ -151,8 +151,12 @@ impl<'a> Gen<'a> {
             let Some(written) = server.get("url").and_then(Value::as_str) else {
                 continue;
             };
-            let url = substitute(written, server.get("variables"));
+            let mut url = substitute(written, server.get("variables"));
             let parsed = Url::parse(&url);
+            // T10d: `{{baseUrl}}` is followed by a `/`-led path.
+            if parsed.is_ok() && url.ends_with('/') {
+                url.pop();
+            }
             if parsed == Err(url::ParseError::RelativeUrlWithoutBase) {
                 self.note(
                     ReportKind::RelativeServer,
@@ -314,6 +318,8 @@ impl<'a> Gen<'a> {
         schemes: &[(&str, Option<Mapped>)],
     ) -> Vec<GenOperation> {
         let mut out = Vec::new();
+        // operationIds already used as keys (T10e).
+        let mut ids: Vec<&str> = Vec::new();
         // Stems taken so far, per folder.
         let mut taken: BTreeMap<String, Vec<String>> = BTreeMap::new();
         taken.insert(
@@ -339,7 +345,14 @@ impl<'a> Gen<'a> {
                         .filter(|s| !s.trim().is_empty())
                 };
                 let operation_id = text("operationId");
-                let key = operation_id.map_or_else(|| fallback.clone(), str::to_string);
+                // A repeated operationId (invalid, but seen) keys by method and path.
+                let key = match operation_id.filter(|id| !ids.contains(id)) {
+                    Some(id) => {
+                        ids.push(id);
+                        id.to_string()
+                    }
+                    None => fallback.clone(),
+                };
                 let name = text("summary")
                     .or(operation_id)
                     .map_or(fallback, str::to_string);
@@ -591,6 +604,14 @@ impl<'a> Gen<'a> {
                 },
             };
             let json = value
+                .map(|v| match v {
+                    // JSON text written as a string example.
+                    Value::String(s) => match serde_json::from_str::<Value>(&s) {
+                        Ok(parsed) if parsed.is_object() || parsed.is_array() => parsed,
+                        _ => Value::String(s),
+                    },
+                    v => v,
+                })
                 .map(|v| serde_json::to_string_pretty(&v).expect("a Value always serializes"))
                 .unwrap_or_default();
             (Body::Json(json), Some("application/json"))
@@ -607,7 +628,14 @@ impl<'a> Gen<'a> {
         } else {
             (Body::File(PathBuf::new()), None)
         };
-        if default_type != Some(media_type.trim().to_ascii_lowercase().as_str()) {
+        // Form and multipart send their own type (multipart needs its
+        // boundary), whatever parameters the media key has; a wildcard
+        // isn't a type to send.
+        let sends_own = matches!(body, Body::FormUrlEncoded(_) | Body::Multipart(_));
+        if !sends_own
+            && !kind.contains('*')
+            && default_type != Some(media_type.trim().to_ascii_lowercase().as_str())
+        {
             headers.push(KeyValue {
                 name: "Content-Type".to_string(),
                 value: media_type.clone(),

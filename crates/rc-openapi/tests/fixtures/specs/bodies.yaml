@@ -105,6 +105,36 @@ paths:
             schema:
               type: string
               format: binary
+  /multipart-charset:
+    post:
+      operationId: multipartCharset
+      requestBody:
+        content:
+          multipart/form-data; charset=utf-8:
+            schema:
+              $ref: '#/components/schemas/Upload'
+  /wildcard:
+    post:
+      operationId: wildcard
+      requestBody:
+        content:
+          '*/*':
+            schema:
+              type: string
+  /json-string:
+    post:
+      operationId: jsonString
+      requestBody:
+        content:
+          application/json:
+            example: '{"a": [1, 2]}'
+  /json-plain-string:
+    post:
+      operationId: jsonPlainString
+      requestBody:
+        content:
+          application/json:
+            example: just text
   /ref-body:
     post:
       operationId: refBody

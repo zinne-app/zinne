@@ -59,6 +59,23 @@ paths:
           required: true
           schema:
             type: integer
+        - name: ext
+          in: query
+          examples:
+            remote:
+              externalValue: https://example.com/ext.txt
+          schema:
+            type: string
+            default: d
+        - name: Accept
+          in: header
+          example: text/html
+        - name: content-type
+          in: header
+          example: text/plain
+        - name: Authorization
+          in: header
+          example: Bearer x
         - name: session
           in: cookie
           schema:
@@ -75,6 +92,12 @@ paths:
     get:
       summary: All items
       operationId: ListItems
+      tags:
+        - items
+  /items/copy:
+    get:
+      summary: Copy an item
+      operationId: getItem
       tags:
         - items
   /meta:

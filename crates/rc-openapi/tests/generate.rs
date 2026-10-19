@@ -159,6 +159,13 @@ fn names_and_stems_fallbacks() {
                 "items/listitems-2.toml".to_string(),
                 "GET"
             ),
+            // T10e: a repeated operationId keys by method and path
+            (
+                "GET /items/copy",
+                "Copy an item",
+                "items/getitem-2.toml".to_string(),
+                "GET"
+            ),
             // names reserved at the collection root are suffixed too
             (
                 "collection",
@@ -194,6 +201,8 @@ fn optional_params_disabled_required_enabled() {
             kv("filter", r#"{"a":1,"b":"x"}"#, false),
             kv("limit", "20", false),
             kv("page", "", true),
+            // an `externalValue` example falls through to the schema
+            kv("ext", "d", false),
         ]
     );
     assert_eq!(
@@ -203,11 +212,15 @@ fn optional_params_disabled_required_enabled() {
             kv("X-Trace-Id", "abc-123", false),
             // the first `examples` entry is itself a `$ref`
             kv("X-Mode", "fast", true),
+            // Accept, Content-Type and Authorization params are ignored
         ]
     );
     assert_eq!(
         kinds(&g),
-        [(ReportKind::CookieParam, Some("getItem"))],
+        [
+            (ReportKind::ExternalExample, Some("getItem")),
+            (ReportKind::CookieParam, Some("getItem")),
+        ],
         "{:?}",
         g.report
     );
@@ -267,6 +280,36 @@ fn body_media_types_table() {
             "octet",
             Body::File(PathBuf::new()),
             ct("application/octet-stream"),
+        ),
+        // parameters on a form/multipart type don't add a header (boundary)
+        (
+            "multipartCharset",
+            Body::Multipart(vec![
+                Part {
+                    name: "file".to_string(),
+                    value: PartValue::File(PathBuf::new()),
+                    enabled: true,
+                },
+                Part {
+                    name: "caption".to_string(),
+                    value: PartValue::Text("holiday".to_string()),
+                    enabled: false,
+                },
+            ]),
+            none.clone(),
+        ),
+        // a wildcard is no type to send
+        ("wildcard", Body::File(PathBuf::new()), none.clone()),
+        // JSON text in a string example is pretty-printed as JSON
+        (
+            "jsonString",
+            Body::Json("{\n  \"a\": [\n    1,\n    2\n  ]\n}".to_string()),
+            none.clone(),
+        ),
+        (
+            "jsonPlainString",
+            Body::Json("\"just text\"".to_string()),
+            none.clone(),
         ),
         // a `$ref` requestBody whose first `examples` entry is a `$ref`
         (
@@ -357,7 +400,7 @@ fn servers_become_environments() {
         name: name.to_string(),
         base_url: base_url.to_string(),
     };
-    // variable defaults, not the first `enum` value
+    // variable defaults, not the first `enum` value; one trailing `/` dropped (T10d)
     assert_eq!(g.base_url, "https://eu.example.com:8443/v1");
     assert_eq!(
         g.environments,
@@ -367,9 +410,18 @@ fn servers_become_environments() {
             env("relative-v1", "/relative/v1"),
             env("production-2", "https://backup.example.com"),
             env("x-example-com", "https://x.example.com"),
+            env("api-example-com", "https://api.example.com/v2"),
+            // host-less and symbol-only: relative, kept as written
+            env("server", "/"),
         ]
     );
-    assert_eq!(kinds(&g), [(ReportKind::RelativeServer, None)]);
+    assert_eq!(
+        kinds(&g),
+        [
+            (ReportKind::RelativeServer, None),
+            (ReportKind::RelativeServer, None),
+        ]
+    );
     assert!(g.report[0].message.contains("/relative/v1"));
 }
 

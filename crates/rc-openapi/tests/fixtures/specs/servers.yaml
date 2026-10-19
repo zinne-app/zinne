@@ -3,7 +3,7 @@ info:
   title: Servers API
   version: "1"
 servers:
-  - url: https://{region}.example.com:{port}/v1
+  - url: https://{region}.example.com:{port}/v1/
     description: Production
     variables:
       region:
@@ -19,6 +19,9 @@ servers:
     description: Production
   - url: https://x.example.com
     description: "!!!"
+  - url: https://api.example.com/v2/
+  - url: /
+    description: "--"
 paths:
   /ping:
     get:
