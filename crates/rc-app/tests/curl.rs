@@ -315,6 +315,44 @@ fn palette_new_request_from_curl_opens_dialog_and_creates_draft(cx: &mut TestApp
 }
 
 #[gpui_kit::test]
+fn curl_dialog_enter_creates_shift_enter_adds_line(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    let before = open_tab(&mut s, "users/list.toml");
+    run_from_palette(
+        &mut s,
+        "New Request from cURL",
+        CommandId::NewRequestFromCurl,
+    );
+    settle(&mut s);
+    assert!(dialog_open(&mut s));
+
+    s.vcx.simulate_input("curl https://api.example.com/users/7");
+    s.vcx.simulate_keystrokes("shift-enter");
+    s.vcx.simulate_input("-X DELETE");
+    s.vcx.run_until_parked();
+    // Shift-Enter added a line; the dialog is still open.
+    assert!(dialog_open(&mut s));
+    let value = s.vcx.update(|_, cx| {
+        let dialog = s.shell.read(cx).curl_dialog().unwrap();
+        dialog.read(cx).value(cx)
+    });
+    assert_eq!(value, "curl https://api.example.com/users/7\n-X DELETE");
+
+    // Enter creates the draft from the whole command.
+    s.vcx.simulate_keystrokes("enter");
+    s.vcx.run_until_parked();
+    settle(&mut s);
+    assert!(!dialog_open(&mut s));
+    let t = active(&mut s).unwrap();
+    assert_ne!(t, before);
+    let draft = s
+        .model
+        .read_with(s.vcx, |m, _| m.ws.tab(t).unwrap().draft.clone());
+    assert_eq!(draft.method, Method::Delete);
+    assert_eq!(draft.url, "{{baseUrl}}/users/7");
+}
+
+#[gpui_kit::test]
 fn curl_dialog_shows_parse_error(cx: &mut TestAppContext) {
     let mut s = open(cx);
     run_from_palette(

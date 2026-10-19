@@ -46,8 +46,10 @@ impl CurlDialog {
         let view = cx.new(|cx| CurlDialog {
             model,
             input: cx.new(|cx| {
+                // Enter creates (the dialog's confirm); Shift-Enter adds a line.
                 TextareaState::new(window, cx)
                     .rows(8)
+                    .submit_on_enter(true)
                     .placeholder("Paste a cURL command")
             }),
             error: None,
@@ -78,6 +80,11 @@ impl CurlDialog {
                 .on_ok(move |_, window, cx| on_ok.update(cx, |d, cx| d.create(window, cx)))
         });
         Some(view)
+    }
+
+    /// The command typed so far.
+    pub fn value(&self, cx: &App) -> String {
+        self.input.read(cx).value().to_string()
     }
 
     /// Open the command as a new draft tab; a parse error keeps the dialog
