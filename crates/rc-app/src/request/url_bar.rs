@@ -20,7 +20,8 @@ use gpui_kit::{
     Styled as _, Subscription, Task, TestSupportExt as _, Window, div, prelude::FluentBuilder as _,
     px,
 };
-use rc_core::model::Method;
+use rc_core::model::{KeyValue, Method};
+use rc_core::path_params::path_param_rows;
 use rc_core::vars::VarSource;
 use rc_workspace::env_edit::VarChip;
 use rc_workspace::sent_mask::MASK;
@@ -173,6 +174,22 @@ pub fn chip_view(chip: &VarChip, env: Option<&str>, revealed: bool) -> ChipView 
     }
 }
 
+/// `:name = <raw value>`, or `:name (empty)` in the danger colour (R3).
+pub fn path_chip_view(row: &KeyValue) -> ChipView {
+    let empty = row.value.is_empty();
+    let label = if empty {
+        format!(":{} (empty)", row.name)
+    } else {
+        format!(":{} = {}", row.name, row.value)
+    };
+    ChipView {
+        label: label.into(),
+        tooltip: "path param".into(),
+        unresolved: empty,
+        secret: false,
+    }
+}
+
 /// The chip's text colour: the theme's danger colour when unresolved.
 pub fn chip_color(view: &ChipView, cx: &App) -> Hsla {
     if view.unresolved {
@@ -263,6 +280,19 @@ impl UrlBar {
             .collect()
     }
 
+    /// One chip per path param of the URL, after the variable chips: its
+    /// raw value, never interpolated, so a `{{secret}}` stays a name.
+    pub fn path_chip_views(&self, cx: &App) -> Vec<ChipView> {
+        let ws = &self.model.read(cx).ws;
+        let Some(draft) = self.shown.and_then(|t| ws.tab(t)).map(|t| &t.draft) else {
+            return Vec::new();
+        };
+        path_param_rows(&draft.url, &draft.path_params)
+            .iter()
+            .map(path_chip_view)
+            .collect()
+    }
+
     pub fn focus_url(&self, window: &mut Window, cx: &mut App) {
         self.url.focus_handle(cx).focus(window, cx);
     }
@@ -305,7 +335,7 @@ impl UrlBar {
         };
         let url = self.url_text(cx);
         self.model.update(cx, |m, cx| {
-            m.ws.update_draft(tab, |r| r.url = url);
+            m.ws.set_draft_url(tab, url);
             cx.notify();
         });
     }
@@ -366,12 +396,33 @@ impl UrlBar {
                         })
                 })
                 .collect::<Vec<_>>();
+        let path_chips = self
+            .path_chip_views(cx)
+            .into_iter()
+            .enumerate()
+            .map(|(ix, view)| {
+                let color = chip_color(&view, cx);
+                let tooltip = view.tooltip.clone();
+                h_flex()
+                    .id(("path-chip", ix))
+                    .aria_label(view.label.clone())
+                    .test_support()
+                    .px_1p5()
+                    .rounded_sm()
+                    .bg(bg)
+                    .text_xs()
+                    .text_color(color)
+                    .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+                    .child(view.label)
+            })
+            .collect::<Vec<_>>();
         h_flex()
             .id("var-chips")
             .flex_wrap()
             .gap_1()
             .px_2()
             .children(chips)
+            .children(path_chips)
     }
 }
 
@@ -382,6 +433,7 @@ impl Render for UrlBar {
         let running = tab
             .and_then(|t| ws.tab(t))
             .is_some_and(|t| matches!(t.run, RunState::Running { .. }));
+        let has_chips = !self.chips.is_empty() || !self.path_chip_views(cx).is_empty();
         let model = self.model.clone();
         let paste_model = self.model.clone();
         let url = Input::new(&self.url).on_paste(move |item, window, cx| {
@@ -431,6 +483,6 @@ impl Render for UrlBar {
                     .child(div().id("url").flex_1().child(url))
                     .child(action),
             )
-            .when(!self.chips.is_empty(), |el| el.child(self.render_chips(cx)))
+            .when(has_chips, |el| el.child(self.render_chips(cx)))
     }
 }

@@ -6,7 +6,7 @@ use std::rc::Rc;
 use gpui_kit::base::Root;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
-use rc_app::actions::keymap;
+use rc_app::actions::{default_key, keymap};
 use rc_app::model::{ModelEvent, WorkspaceModel};
 use rc_app::request::asserts::parse_assert_value;
 use rc_app::request::body::collection_relative;
@@ -15,6 +15,7 @@ use rc_app::shell::Shell;
 use rc_app::theme::load_themes;
 use rc_core::collection::RelPath;
 use rc_core::model::{Assert, AssertOp, Auth, Body, KeyValue, Part, PartValue, Request, Scripts};
+use rc_workspace::commands::{COMMANDS, CommandId};
 use rc_workspace::settings::Settings;
 use rc_workspace::workspace::{CollectionId, TabId, Workspace};
 use serde_json::json;
@@ -583,4 +584,121 @@ fn picked_body_file_is_collection_relative(cx: &mut TestAppContext) {
             enabled: true,
         }])
     );
+}
+
+/// Set the tab's URL as the URL bar would, and let the editor sync.
+fn set_url(s: &mut Setup, t: TabId, url: &str) {
+    let url = url.to_string();
+    s.model.update(s.vcx, |m, cx| {
+        m.ws.set_draft_url(t, url);
+        cx.notify();
+    });
+    s.vcx.run_until_parked();
+}
+
+fn path_rows(s: &mut Setup) -> Vec<KeyValue> {
+    let table = s
+        .vcx
+        .update(|_, cx| s.editor.read(cx).path_params().clone());
+    table.read_with(s.vcx, |t, _| t.rows().to_vec())
+}
+
+fn empty_path_names(s: &mut Setup) -> Vec<String> {
+    let table = s
+        .vcx
+        .update(|_, cx| s.editor.read(cx).path_params().clone());
+    s.vcx.update(|_, cx| table.read(cx).empty_names(cx))
+}
+
+fn focus_path_value(s: &mut Setup, row: usize) {
+    let table = s
+        .vcx
+        .update(|_, cx| s.editor.read(cx).path_params().clone());
+    s.vcx
+        .update(|window, cx| table.update(cx, |t, cx| t.focus_value(row, window, cx)));
+    s.vcx.run_until_parked();
+}
+
+/// Open `users/get-by-id.toml`, point it at `/users/:id` and type `42` as
+/// the id.
+fn path_param_42(s: &mut Setup) -> TabId {
+    let t = open_tab(s, "users/get-by-id.toml");
+    set_url(s, t, "{{baseUrl}}/users/:id");
+    select(s, SubTab::Params);
+    focus_path_value(s, 0);
+    input(s, "42");
+    t
+}
+
+#[gpui_kit::test]
+fn path_section_follows_url(cx: &mut TestAppContext) {
+    let mut s = open(cx, |_| {});
+    let t = open_tab(&mut s, "users/get-by-id.toml");
+    set_url(&mut s, t, "{{baseUrl}}/users/:id");
+    select(&mut s, SubTab::Params);
+
+    assert_eq!(path_rows(&mut s), [kv("id", "", true)]);
+    assert_eq!(empty_path_names(&mut s), ["id"]);
+    assert!(subtabs(&mut s).contains(&"Params (1)".to_string()));
+    assert_eq!(label(&mut s, "path-heading").as_deref(), Some("Path"));
+    assert_eq!(label(&mut s, "query-heading").as_deref(), Some("Query"));
+
+    focus_path_value(&mut s, 0);
+    input(&mut s, "42");
+    assert_eq!(draft(&mut s, t).path_params, [kv("id", "42", true)]);
+    assert!(empty_path_names(&mut s).is_empty());
+
+    let text = save(&mut s, t, "users/get-by-id.toml");
+    assert!(
+        text.contains("[path_params]\nid = \"42\""),
+        "saved file:\n{text}"
+    );
+}
+
+#[gpui_kit::test]
+fn renaming_in_url_keeps_value(cx: &mut TestAppContext) {
+    let mut s = open(cx, |_| {});
+    let t = path_param_42(&mut s);
+
+    set_url(&mut s, t, "{{baseUrl}}/users/:userId");
+    assert_eq!(path_rows(&mut s), [kv("userId", "42", true)]);
+    assert_eq!(draft(&mut s, t).path_params, [kv("userId", "42", true)]);
+
+    set_url(&mut s, t, "{{baseUrl}}/users");
+    assert!(path_rows(&mut s).is_empty());
+    assert_eq!(label(&mut s, "path-heading"), None);
+    assert_eq!(label(&mut s, "query-heading"), None);
+    assert_eq!(subtabs(&mut s)[0], "Params");
+}
+
+#[gpui_kit::test]
+fn path_value_reachable_by_keyboard(cx: &mut TestAppContext) {
+    let mut s = open(cx, |_| {});
+    let t = open_tab(&mut s, "users/get-by-id.toml");
+    set_url(&mut s, t, "{{baseUrl}}/users/:id");
+    select(&mut s, SubTab::Params);
+    let info = COMMANDS
+        .iter()
+        .find(|c| c.id == CommandId::FocusUrl)
+        .unwrap();
+    s.vcx.simulate_keystrokes(default_key(info).unwrap());
+    s.vcx.run_until_parked();
+
+    let table = s
+        .vcx
+        .update(|_, cx| s.editor.read(cx).path_params().clone());
+    let focused = |s: &mut Setup| {
+        s.vcx
+            .update(|window, cx| table.read(cx).value_focused(0, window, cx))
+    };
+    assert!(!focused(&mut s));
+    let mut presses = 0;
+    while !focused(&mut s) {
+        assert!(presses < 10, "Tab never reached the path value");
+        s.vcx.simulate_keystrokes("tab");
+        s.vcx.run_until_parked();
+        presses += 1;
+    }
+    input(&mut s, "7");
+    assert_eq!(draft(&mut s, t).path_params, [kv("id", "7", true)]);
 }

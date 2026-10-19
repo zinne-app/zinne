@@ -694,3 +694,46 @@ fn send_without_a_runtime_is_reported(cx: &mut TestAppContext) {
     );
     assert!(matches!(run_state(&mut s, t), RunState::Idle));
 }
+
+#[gpui_kit::test]
+fn path_chips_show_raw_values(cx: &mut TestAppContext) {
+    let mut s = open(cx, false);
+    let t = open_tab(&mut s, "users/list.toml");
+    type_url(&mut s, "/u/:id/:k");
+    // Typing goes through `set_draft_url`, which keeps the list in step.
+    let names: Vec<String> = s.model.read_with(s.vcx, |m, _| {
+        let d = &m.ws.tab(t).unwrap().draft;
+        d.path_params.iter().map(|kv| kv.name.clone()).collect()
+    });
+    assert_eq!(names, ["id", "k"]);
+    // `password` is a secret of `local`; its chip must not show its value.
+    s.model.update(s.vcx, |m, cx| {
+        m.ws.update_draft(t, |r| {
+            r.path_params = vec![rc_core::model::KeyValue {
+                name: "id".into(),
+                value: "{{password}}".into(),
+                enabled: true,
+            }]
+        });
+        cx.notify();
+    });
+    s.vcx.run_until_parked();
+
+    let views = s.vcx.update(|_, cx| s.url_bar.read(cx).path_chip_views(cx));
+    let labels: Vec<&str> = views.iter().map(|v| v.label.as_ref()).collect();
+    assert_eq!(labels, [":id = {{password}}", ":k (empty)"]);
+    assert!(!views[0].unresolved && views[1].unresolved);
+    assert!(views.iter().all(|v| v.tooltip.as_ref() == "path param"));
+    s.vcx.update(|_, cx| {
+        assert_eq!(chip_color(&views[1], cx), cx.theme().danger);
+    });
+    // Drawn after the variable chips, and never interpolated.
+    assert_eq!(
+        label(&mut s, ("path-chip", 0usize)).as_deref(),
+        Some(":id = {{password}}")
+    );
+    assert_eq!(
+        label(&mut s, ("path-chip", 1usize)).as_deref(),
+        Some(":k (empty)")
+    );
+}

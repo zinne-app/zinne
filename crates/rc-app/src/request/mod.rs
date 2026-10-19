@@ -6,6 +6,7 @@ pub mod asserts;
 pub mod auth;
 pub mod body;
 pub mod kv_table;
+pub mod path_params;
 pub mod scripts;
 pub mod url_bar;
 
@@ -24,6 +25,7 @@ use gpui_kit::{
 };
 use rc_core::inherit::{InheritedHeader, inherited_auth, inherited_headers};
 use rc_core::model::{KeyValue, Request};
+use rc_core::path_params::{path_param_names, path_param_rows};
 use rc_workspace::workspace::{CloseOutcome, Tab, TabId, Workspace};
 
 use crate::actions::{CloseTab, CopyAsCurl};
@@ -34,6 +36,7 @@ use asserts::{AssertsEditor, AssertsEvent};
 use auth::AuthEditor;
 use body::BodyEditor;
 use kv_table::KvTable;
+use path_params::PathParamsTable;
 use scripts::ScriptsEditor;
 
 /// The tab's strip label: its title, `●` when it has unsaved edits, `⚠` when
@@ -291,11 +294,14 @@ impl SubTab {
     ];
 
     /// The sub-tab's label, with the count of enabled entries when there are
-    /// any, e.g. `Headers (3)`.
+    /// any, e.g. `Headers (3)`. Params counts the URL's path params too (R8).
     pub fn label(self, request: &Request) -> String {
         let enabled = |kvs: &[KeyValue]| kvs.iter().filter(|kv| kv.enabled).count();
         let (name, count) = match self {
-            SubTab::Params => ("Params", enabled(&request.params)),
+            SubTab::Params => (
+                "Params",
+                enabled(&request.params) + path_param_names(&request.url).len(),
+            ),
             SubTab::Headers => ("Headers", enabled(&request.headers)),
             SubTab::Body => ("Body", 0),
             SubTab::Auth => ("Auth", 0),
@@ -333,6 +339,7 @@ pub struct RequestEditor {
     inherited_at: Option<(TabId, u64)>,
     inherited: Vec<InheritedHeader>,
     params: Entity<KvTable>,
+    path_params: Entity<PathParamsTable>,
     headers: Entity<KvTable>,
     body: Entity<BodyEditor>,
     auth: Entity<AuthEditor>,
@@ -344,6 +351,7 @@ pub struct RequestEditor {
 impl RequestEditor {
     pub fn new(model: Entity<WorkspaceModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let params = cx.new(|cx| KvTable::new("params-table", ("Name", "Value"), window, cx));
+        let path_params = cx.new(|_| PathParamsTable::new());
         let headers = cx.new(|cx| KvTable::new("headers-table", ("Name", "Value"), window, cx));
         let body = cx.new(|cx| BodyEditor::new(window, cx));
         let auth = cx.new(|cx| AuthEditor::new(window, cx));
@@ -354,6 +362,11 @@ impl RequestEditor {
             cx.subscribe(&params, |this, _, v: &Vec<KeyValue>, cx| {
                 let v = v.clone();
                 this.edit(cx, |r| r.params = v)
+            }),
+            // The table holds the URL's rows, so stale names are dropped (P2).
+            cx.subscribe(&path_params, |this, _, v: &Vec<KeyValue>, cx| {
+                let v = v.clone();
+                this.edit(cx, |r| r.path_params = v)
             }),
             cx.subscribe(&headers, |this, _, v: &Vec<KeyValue>, cx| {
                 let v = v.clone();
@@ -389,6 +402,7 @@ impl RequestEditor {
             inherited_at: None,
             inherited: Vec::new(),
             params,
+            path_params,
             headers,
             body,
             auth,
@@ -402,6 +416,10 @@ impl RequestEditor {
 
     pub fn params(&self) -> &Entity<KvTable> {
         &self.params
+    }
+
+    pub fn path_params(&self) -> &Entity<PathParamsTable> {
+        &self.path_params
     }
 
     pub fn headers(&self) -> &Entity<KvTable> {
@@ -476,6 +494,9 @@ impl RequestEditor {
         let d = &tab.draft;
         let differs = |same: bool| (switched || !same).then_some(());
         let params = differs(self.params.read(cx).entries() == d.params).map(|_| d.params.clone());
+        // The URL decides which path params exist (R5).
+        let path_rows = path_param_rows(&d.url, &d.path_params);
+        let path_params = differs(self.path_params.read(cx).rows() == path_rows).map(|_| path_rows);
         let headers =
             differs(self.headers.read(cx).entries() == d.headers).map(|_| d.headers.clone());
         let body = differs(*self.body.read(cx).body() == d.body).map(|_| d.body.clone());
@@ -505,6 +526,10 @@ impl RequestEditor {
         if let Some(v) = params {
             self.params
                 .update(cx, |t, cx| t.set_entries(&v, window, cx));
+        }
+        if let Some(v) = path_params {
+            self.path_params
+                .update(cx, |t, cx| t.set_rows(&v, window, cx));
         }
         if let Some(v) = headers {
             self.headers
@@ -555,9 +580,32 @@ impl RequestEditor {
         v_flex().id("inherited-headers").gap_1().children(rows)
     }
 
+    /// The query table, below a Path section when the URL has path params.
+    fn render_params(&self, cx: &App) -> AnyElement {
+        if self.path_params.read(cx).rows().is_empty() {
+            return self.params.clone().into_any_element();
+        }
+        let heading = |id: &'static str, text: &'static str| {
+            div()
+                .id(id)
+                .aria_label(text)
+                .test_support()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(text)
+        };
+        v_flex()
+            .gap_2()
+            .child(heading("path-heading", "Path"))
+            .child(self.path_params.clone())
+            .child(heading("query-heading", "Query"))
+            .child(self.params.clone())
+            .into_any_element()
+    }
+
     fn render_content(&self, cx: &App) -> AnyElement {
         match self.active {
-            SubTab::Params => self.params.clone().into_any_element(),
+            SubTab::Params => self.render_params(cx),
             SubTab::Headers => v_flex()
                 .gap_2()
                 .child(self.render_inherited(cx))
