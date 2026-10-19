@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use gpui_kit::{AppContext as _, Context, EventEmitter, Global, Task};
 use rc_core::collection::{Collection, Folder, LoadError, Node, RelPath};
+use rc_openapi::{ApplySummary, Choices, SyncPlan};
 use rc_workspace::disk::DiskSnapshot;
 use rc_workspace::env_edit::EnvEdit;
 use rc_workspace::runs::{RunTicket, Runner, RuntimeSave};
@@ -27,7 +28,7 @@ pub struct WorkspaceModel {
     pub settings_path: Option<PathBuf>,
     saves: Arc<SaveOrder>,
     runtime_saves: Arc<SaveOrder>,
-    /// File operations, saves, variable edits and reloads wait here and run one at a time,
+    /// File operations, saves, variable edits, OpenAPI Applies and reloads wait here and run one at a time,
     /// so each starts from the collection the previous one left, and a
     /// reload never reads the disk while a write is under way.
     disk_ops: VecDeque<DiskOp>,
@@ -73,6 +74,8 @@ enum DiskOp {
     /// Save the tab's draft to a new file.
     SaveAs(TabId, RelPath),
     Env(CollectionId, EnvEdit),
+    /// Apply an OpenAPI sync plan with the user's picks (D1).
+    OpenApiApply(CollectionId, Box<SyncPlan>, Choices),
     /// Load the collection again and apply it, then open `open` in tabs.
     Reload {
         c: CollectionId,
@@ -109,6 +112,13 @@ pub enum ModelEvent {
     /// A run could not start (no HTTP runtime), or its task died without a
     /// result; the tab is idle.
     RunFailed { tab: TabId, message: String },
+    /// A queued OpenAPI Apply finished. Every result but `Ok` reloads the
+    /// collection (T15a); `Err(StaleApply)` carries the summary of writes
+    /// that did land (R14).
+    OpenApiApplied {
+        collection: CollectionId,
+        result: Result<ApplySummary, WorkspaceError>,
+    },
     /// Runtime values changed (a run's captures, an edit dropping
     /// overrides), but `.local/state.toml` could not be written.
     RuntimeSaveFailed {
@@ -345,6 +355,24 @@ impl WorkspaceModel {
         self.next_disk_op(cx);
     }
 
+    /// Queue applying an OpenAPI sync `plan` to collection `c` with the
+    /// user's `choices`. Its files are written off the UI thread, in turn
+    /// with the other disk operations, after checking every target against
+    /// the preview (D1); [`ModelEvent::OpenApiApplied`] reports it. Any
+    /// result but success reloads the collection (T15a). An Apply on a
+    /// collection closed in the meantime is dropped silently.
+    pub fn queue_openapi_apply(
+        &mut self,
+        c: CollectionId,
+        plan: SyncPlan,
+        choices: Choices,
+        cx: &mut Context<Self>,
+    ) {
+        self.disk_ops
+            .push_back(DiskOp::OpenApiApply(c, Box::new(plan), choices));
+        self.next_disk_op(cx);
+    }
+
     fn next_disk_op(&mut self, cx: &mut Context<Self>) {
         if self.disk_op_running {
             return;
@@ -365,6 +393,9 @@ impl WorkspaceModel {
                 self.start_save(tab, job, cx)
             }
             Some(DiskOp::Env(c, edit)) => self.start_env_edit(c, edit, cx),
+            Some(DiskOp::OpenApiApply(c, plan, choices)) => {
+                self.start_openapi_apply(c, *plan, choices, cx)
+            }
             Some(DiskOp::Reload { c, open, retries }) => self.start_reload(c, open, retries, cx),
         }
     }
@@ -437,6 +468,43 @@ impl WorkspaceModel {
                         m.save_runtime(c, save, cx);
                     }
                     cx.emit(ModelEvent::EnvEditFinished {
+                        collection: c,
+                        result,
+                    });
+                    cx.notify();
+                }
+                m.next_disk_op(cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn start_openapi_apply(
+        &mut self,
+        c: CollectionId,
+        plan: SyncPlan,
+        choices: Choices,
+        cx: &mut Context<Self>,
+    ) {
+        // Fails only when the collection was closed: nothing to report.
+        let Ok(job) = self.ws.begin_openapi_apply(c, plan, choices) else {
+            return self.next_disk_op(cx);
+        };
+        self.disk_op_running = true;
+        let run = cx.background_spawn(async move { job.run() });
+        cx.spawn(async move |this, cx| {
+            let done = run.await;
+            this.update(cx, |m, cx| {
+                m.disk_op_running = false;
+                if m.ws.collection(c).is_some() {
+                    let result = m.ws.finish_openapi_apply(done);
+                    // Nothing installed, a stale install skipped, or a
+                    // partial write: the disk is the truth (T15a).
+                    if result.is_err() {
+                        m.reload_next(c, Vec::new());
+                    }
+                    cx.emit(ModelEvent::OpenApiApplied {
                         collection: c,
                         result,
                     });
@@ -762,15 +830,19 @@ impl WorkspaceModel {
     }
 }
 
-/// Whether a finished file operation or variable edit leaves the collection
-/// behind the disk: it was raced by another write, or refused because a file
-/// it would write changed on disk.
+/// Whether a finished file operation, variable edit or OpenAPI Apply leaves
+/// the collection behind the disk: it was raced by another write, or refused
+/// because a file it would write changed on disk. (An Apply reloads after
+/// any failure, these included.)
 fn needs_reload<T>(result: &Result<T, WorkspaceError>) -> bool {
     matches!(
         result,
         Err(WorkspaceError::StaleFileOp
             | WorkspaceError::StaleEnvEdit
-            | WorkspaceError::ChangedOnDisk(_))
+            | WorkspaceError::ChangedOnDisk(_)
+            | WorkspaceError::ApplyConflict(_)
+            | WorkspaceError::ApplyUnreadable(_)
+            | WorkspaceError::StaleApply(_))
     )
 }
 

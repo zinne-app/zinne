@@ -42,6 +42,7 @@ actions!(
         NewRequestFromCurl,
         CopyAsCurl,
         ImportOpenApi,
+        UpdateFromOpenApi,
         Quit,
     ]
 );
@@ -84,6 +85,7 @@ pub fn action_for(id: CommandId) -> Box<dyn Action> {
         CommandId::NewRequestFromCurl => Box::new(NewRequestFromCurl),
         CommandId::CopyAsCurl => Box::new(CopyAsCurl),
         CommandId::ImportOpenApi => Box::new(ImportOpenApi),
+        CommandId::UpdateFromOpenApi => Box::new(UpdateFromOpenApi),
         CommandId::Quit => Box::new(Quit),
     }
 }

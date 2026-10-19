@@ -251,6 +251,7 @@ fn applicability_rule() {
         has_tab: true,
         running: false,
         selected: Selected::Nothing,
+        has_openapi: false,
     };
     let running = Situation {
         running: true,

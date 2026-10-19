@@ -17,28 +17,31 @@ use gpui_kit::{
     SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _,
     WeakEntity, Window, div, px,
 };
+use rc_openapi::ApplySummary;
 use rc_workspace::commands::CommandId;
 use rc_workspace::disk::Resolution;
 use rc_workspace::env_edit::EnvEdit;
 use rc_workspace::settings::{DockSide, Settings, ThemeChoice};
-use rc_workspace::workspace::{Conflict, RunState, TabId, WorkspaceError};
+use rc_workspace::workspace::{CollectionId, Conflict, RunState, TabId, WorkspaceError};
 
 use crate::actions::{
     Cancel, ClearCookies, ClearRuntimeValues, CloseTab, CommandPalette, CopyAsCurl,
     EditEnvironment, FindRequest, FocusUrl, ImportOpenApi, NewRequest, NewRequestFromCurl, NextTab,
     OpenCollection, PrevTab, Quit, ReloadFromDisk, Save, SaveAs, Send, ShowCookies,
     SwitchEnvironment, ThemeFrappe, ThemeLatte, ThemeMacchiato, ThemeMocha, ThemeSystem,
-    ToggleDockSide, ToggleSidebar, key_label,
+    ToggleDockSide, ToggleSidebar, UpdateFromOpenApi, key_label,
 };
 use crate::cookies::{CookiesView, clear_cookies};
 use crate::curl::{CurlDialog, copy_as_curl};
-use crate::dialogs::{PendingQuit, SaveAsDialog, error_note, finish_quit, open_quit_dialog};
+use crate::dialogs::{
+    PendingQuit, SaveAsDialog, error_note, finish_quit, info_note, open_quit_dialog,
+};
 use crate::env::current_collection;
 use crate::env::editor::EnvEditor;
 use crate::env::switcher::EnvSwitcher;
 use crate::finder::Finder;
 use crate::model::{ModelEvent, WorkspaceModel};
-use crate::openapi::{ImportDialog, ReadingSpec, ReportView, prepare};
+use crate::openapi::{ImportDialog, ReadingSpec, ReportView, SyncView, prepare, updated_message};
 use crate::palette::Palette;
 use crate::request::url_bar::UrlBar;
 use crate::request::{RequestEditor, TabBar, cycle_tab};
@@ -67,6 +70,7 @@ pub struct Shell {
     curl_dialog: Option<WeakEntity<CurlDialog>>,
     import_dialog: Option<WeakEntity<ImportDialog>>,
     report_view: Option<WeakEntity<ReportView>>,
+    sync_view: Option<WeakEntity<SyncView>>,
     /// Save All was picked on quit: the saves still running.
     pending_quit: Option<PendingQuit>,
     /// The unsaved-changes prompt is showing.
@@ -90,10 +94,14 @@ impl Shell {
         let env_switcher = cx.new(|cx| EnvSwitcher::new(model.clone(), window, cx));
         let subscriptions = vec![
             cx.observe(&model, |_, _, cx| cx.notify()),
-            cx.subscribe_in(&model, window, |this, _, event, window, cx| {
-                if let ModelEvent::SaveFinished { tab, result } = event {
-                    this.save_finished(*tab, result, window, cx);
+            cx.subscribe_in(&model, window, |this, _, event, window, cx| match event {
+                ModelEvent::SaveFinished { tab, result } => {
+                    this.save_finished(*tab, result, window, cx)
                 }
+                ModelEvent::OpenApiApplied { collection, result } => {
+                    this.openapi_applied(*collection, result, window, cx)
+                }
+                _ => {}
             }),
             // A tab awaited by Save All that closes before its save starts
             // never reports one.
@@ -141,6 +149,7 @@ impl Shell {
             curl_dialog: None,
             import_dialog: None,
             report_view: None,
+            sync_view: None,
             pending_quit: None,
             quit_prompt_open: false,
             focus,
@@ -196,6 +205,11 @@ impl Shell {
     /// The open import report, if any.
     pub fn report_view(&self) -> Option<Entity<ReportView>> {
         self.report_view.as_ref()?.upgrade()
+    }
+
+    /// The open "Update from OpenAPI…" screen, if any.
+    pub fn sync_view(&self) -> Option<Entity<SyncView>> {
+        self.sync_view.as_ref()?.upgrade()
     }
 
     pub(crate) fn set_report_view(&mut self, view: &Entity<ReportView>) {
@@ -434,6 +448,76 @@ impl Shell {
             .ok();
         })
         .detach();
+    }
+
+    /// Open the sync screen of the current collection at its source step.
+    fn update_from_openapi(
+        &mut self,
+        _: &UpdateFromOpenApi,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ws = &self.model.read(cx).ws;
+        let Some(c) = current_collection(ws).filter(|c| !ws.openapi_sources(*c).is_empty()) else {
+            return cx.propagate();
+        };
+        let view = SyncView::open(self.model.clone(), c, window, cx);
+        self.sync_view = Some(view.downgrade());
+    }
+
+    /// Preview syncing collection `c`'s source `name` against `spec`, as the
+    /// source step's Preview does, opening the sync screen when it isn't
+    /// open for `c`.
+    pub fn preview_openapi(
+        &mut self,
+        c: CollectionId,
+        name: &str,
+        spec: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let view = match self.sync_view().filter(|v| v.read(cx).collection() == c) {
+            Some(view) => view,
+            None => {
+                let view = SyncView::open(self.model.clone(), c, window, cx);
+                self.sync_view = Some(view.downgrade());
+                view
+            }
+        };
+        view.update(cx, |v, cx| {
+            v.set_source_and_spec(name, spec, window, cx);
+            v.preview(cx);
+        });
+    }
+
+    /// An Apply finished. Success (stale included: its writes landed, R14)
+    /// closes the sync screen that started it and says what was written;
+    /// a failure shows in that screen, or as a notification without one.
+    fn openapi_applied(
+        &mut self,
+        collection: CollectionId,
+        result: &Result<ApplySummary, WorkspaceError>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let view = self
+            .sync_view()
+            .filter(|v| v.read(cx).is_applying(collection));
+        match result {
+            Ok(summary) | Err(WorkspaceError::StaleApply(summary)) => {
+                if view.is_some() {
+                    window.close_dialog(cx);
+                }
+                window.push_notification(info_note(updated_message(summary)), cx);
+            }
+            Err(e) => match view {
+                Some(view) => view.update(cx, |v, cx| v.apply_failed(e, cx)),
+                None => {
+                    let note = error_note(format!("Could not update from OpenAPI: {e}"));
+                    window.push_notification(note, cx);
+                }
+            },
+        }
     }
 
     /// Open the collection at `root` off the UI thread; failures become
@@ -869,6 +953,7 @@ impl Render for Shell {
             .on_action(cx.listener(Self::save_as))
             .on_action(cx.listener(Self::open_collection))
             .on_action(cx.listener(Self::import_openapi))
+            .on_action(cx.listener(Self::update_from_openapi))
             .on_action(cx.listener(Self::reload_from_disk))
             .on_action(cx.listener(Self::quit))
             .on_action(cx.listener(|this, _: &ThemeSystem, window, cx| {

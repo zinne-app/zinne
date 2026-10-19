@@ -17,6 +17,7 @@ use rc_workspace::commands::{COMMANDS, CommandId, CommandInfo, match_commands};
 use rc_workspace::workspace::{RunState, Workspace};
 
 use crate::actions::{action_for, default_key};
+use crate::env::current_collection;
 use crate::finder::bold_text;
 use crate::model::WorkspaceModel;
 use crate::sidebar::{RowKey, RowKind, Sidebar};
@@ -41,6 +42,9 @@ pub struct Situation {
     /// The active tab's request is running.
     pub running: bool,
     pub selected: Selected,
+    /// The current collection (the active tab's, else the first open one)
+    /// has an `[[openapi]]` source.
+    pub has_openapi: bool,
 }
 
 impl Situation {
@@ -65,6 +69,7 @@ impl Situation {
             has_tab: active.is_some(),
             running: active.is_some_and(|t| matches!(t.run, RunState::Running { .. })),
             selected,
+            has_openapi: current_collection(ws).is_some_and(|c| !ws.openapi_sources(c).is_empty()),
         }
     }
 }
@@ -87,6 +92,7 @@ pub fn applies(id: CommandId, s: Situation) -> bool {
             matches!(s.selected, Selected::Folder | Selected::Request)
         }
         DuplicateItem => s.selected == Selected::Request,
+        UpdateFromOpenApi => s.has_openapi,
         FindRequest | CommandPalette | ToggleSidebar | ToggleDockSide | OpenCollection
         | ThemeSystem | ThemeLatte | ThemeFrappe | ThemeMacchiato | ThemeMocha | ImportOpenApi
         | Quit => true,
