@@ -1,8 +1,10 @@
 //! Headless cURL command parsing (no GPUI).
 
+mod emit;
 mod parse;
 mod split;
 
+pub use emit::{notice_summary, substitute_base_url, to_curl};
 pub use parse::{CurlImport, CurlNotice, looks_like_curl, parse_curl};
 pub use split::{Split, split_command};
 
