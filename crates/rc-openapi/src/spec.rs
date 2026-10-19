@@ -161,8 +161,14 @@ impl Spec {
     }
 
     /// R6: the source bytes for a single-file spec; a bundled JSON otherwise.
+    /// A single file that names itself in a `$ref` (`openapi.yaml#/…`) is
+    /// bundled too: a copy stored under another name couldn't resolve it.
     pub fn snapshot(&self) -> Snapshot {
-        if self.docs.len() == 1 {
+        let names_a_file = self.docs[0]
+            .links
+            .values()
+            .any(|l| matches!(l, Link::Doc(_)));
+        if self.docs.len() == 1 && !names_a_file {
             return Snapshot {
                 bytes: self.source.clone(),
                 ext: self.format.ext(),
@@ -172,7 +178,9 @@ impl Spec {
         let files: Map<String, Value> = (1..self.docs.len())
             .map(|n| (n.to_string(), self.rewrite_for_bundle(DocId(n))))
             .collect();
-        if let Value::Object(m) = &mut root {
+        if let Value::Object(m) = &mut root
+            && !files.is_empty()
+        {
             m.insert(BUNDLE_KEY.to_string(), Value::Object(files));
         }
         let mut bytes = serde_json::to_vec_pretty(&root).expect("a Value always serializes");

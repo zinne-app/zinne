@@ -505,3 +505,44 @@ fn invalid_snapshot_path_refused() {
         other => panic!("{other:?}"),
     }
 }
+
+#[test]
+fn self_referencing_spec_keeps_a_working_base() {
+    const SPEC: &str = r#"openapi: 3.0.3
+info: {title: Shop, version: '1'}
+paths:
+  /items:
+    get:
+      operationId: listItems
+      parameters:
+        - $ref: 'openapi.yaml#/components/parameters/Limit'
+      responses: {'200': {description: ok}}
+components:
+  parameters:
+    Limit: {name: limit, in: query, schema: {type: integer}, example: 10}
+"#;
+    let tmp = TempDir::new().unwrap();
+    let specs = tmp.path().join("specs");
+    fs::create_dir_all(&specs).unwrap();
+    let spec = specs.join("openapi.yaml");
+    fs::write(&spec, SPEC).unwrap();
+    let dest = tmp.path().join("shop");
+    ImportPlan::prepare(&spec).unwrap().write(&dest).unwrap();
+    let col = Collection::load(&dest).unwrap();
+
+    fs::write(&spec, SPEC.replace("example: 10", "example: 20")).unwrap();
+    let p = plan(&col, &spec);
+    assert_eq!(p.conflicts().count(), 0, "{p:#?}");
+    let op = p.changed.iter().find(|c| c.key == "listItems").unwrap();
+    let limit: Vec<_> = op
+        .diffs
+        .iter()
+        .filter(|d| d.field == Field::Param("limit".into(), 0))
+        .map(|d| (d.base.as_deref(), d.outcome))
+        .collect();
+    assert_eq!(
+        limit,
+        vec![(Some("10 (disabled)"), FieldOutcome::TakeTheirs)]
+    );
+    assert_eq!(p.snapshot.ext, "json");
+}

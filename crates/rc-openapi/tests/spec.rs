@@ -324,3 +324,44 @@ fn single_file_snapshot_is_source_bytes() {
         std::fs::read(fixture("broken-ref.yaml")).unwrap()
     );
 }
+
+#[test]
+fn self_referencing_single_file_is_bundled() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("openapi.yaml");
+    std::fs::write(&path, SELF_REF).unwrap();
+    let spec = load_spec(&path).unwrap();
+    assert_eq!(spec.problems(), &[]);
+    let snapshot = spec.snapshot();
+    assert_eq!(snapshot.ext, "json");
+
+    // Stored elsewhere (as `.openapi/<name>.json`), every ref still resolves.
+    let other = tempfile::tempdir().unwrap();
+    let stored = other.path().join("shop.json");
+    std::fs::write(&stored, &snapshot.bytes).unwrap();
+    let bundled = load_spec(&stored).unwrap();
+    assert_eq!(bundled.problems(), &[]);
+    let root = bundled.root();
+    assert_eq!(
+        root.pointer("/paths/~1items/get/parameters/0/$ref"),
+        Some(&json!("#/components/parameters/Limit"))
+    );
+    assert_eq!(
+        deref(&bundled, DocId(0), root, 8),
+        deref(&spec, DocId(0), spec.root(), 8)
+    );
+}
+
+const SELF_REF: &str = r#"openapi: 3.0.3
+info: {title: Shop, version: '1'}
+paths:
+  /items:
+    get:
+      operationId: listItems
+      parameters:
+        - $ref: 'openapi.yaml#/components/parameters/Limit'
+      responses: {'200': {description: ok}}
+components:
+  parameters:
+    Limit: {name: limit, in: query, schema: {type: integer}, example: 10}
+"#;
