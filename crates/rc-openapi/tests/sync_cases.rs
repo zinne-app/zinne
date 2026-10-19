@@ -80,7 +80,7 @@ fn setup(case: &str) -> (TempDir, Collection, PathBuf) {
     (tmp, col, v2)
 }
 
-/// `name`, `method`, `url`, `body`, `auth`, `param:<name>:<n>` or
+/// `name`, `method`, `url`, `body`, `auth`, `param:<name>:<n>`, `path:<name>:<n>` or
 /// `header:<lower-cased name>:<n>`.
 fn field(s: &str) -> Field {
     let nth = |rest: &str| {
@@ -97,6 +97,10 @@ fn field(s: &str) -> Field {
             Some(("param", rest)) => {
                 let (n, i) = nth(rest);
                 Field::Param(n, i)
+            }
+            Some(("path", rest)) => {
+                let (n, i) = nth(rest);
+                Field::PathParam(n, i)
             }
             Some(("header", rest)) => {
                 let (n, i) = nth(rest);
@@ -230,6 +234,7 @@ sync_cases!(
     param_removed_by_spec,
     new_server_and_scheme,
     hand_made_untouched,
+    old_path_vars,
 );
 
 #[test]

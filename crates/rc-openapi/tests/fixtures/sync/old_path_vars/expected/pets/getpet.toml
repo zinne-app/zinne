@@ -1,0 +1,10 @@
+name = "Get pet"
+method = "GET"
+url = "{{baseUrl}}/pets/{{petId}}"
+
+[source]
+openapi = "shop"
+operation = "getPet"
+
+[params_disabled]
+verbose = "false"

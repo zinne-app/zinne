@@ -100,7 +100,8 @@ fn petstore_shapes() {
         Request {
             name: "Delete a pet".to_string(),
             method: Method::Delete,
-            url: "{{baseUrl}}/pets/{{petId}}".to_string(),
+            url: "{{baseUrl}}/pets/:petId".to_string(),
+            path_params: vec![kv("petId", "", true)],
             source: source("deletePet"),
             ..Request::default()
         }
@@ -191,7 +192,8 @@ fn names_and_stems_fallbacks() {
 fn optional_params_disabled_required_enabled() {
     let g = gen_from("params.yaml");
     let get = &op(&g, "getItem").request;
-    assert_eq!(get.url, "{{baseUrl}}/items/{{itemId}}");
+    assert_eq!(get.url, "{{baseUrl}}/items/:itemId");
+    assert_eq!(get.path_params, [kv("itemId", "", true)]);
     assert_eq!(
         get.params,
         [
@@ -496,5 +498,22 @@ fn generation_is_deterministic() {
         "no-servers.yaml",
     ] {
         assert_eq!(gen_from(name), gen_from(name), "{name}");
+    }
+}
+
+#[test]
+fn path_template_table() {
+    let g = gen_from("path-templates.yaml");
+    let cases = [
+        ("getItem", "/items/:itemId", vec![kv("itemId", "abc", true)]),
+        ("getFile", "/files/:name.json", vec![kv("name", "", true)]),
+        ("getPetDash", "/pets-{{id}}", vec![]),
+        ("getX", "/x/{{pet-id}}", vec![]),
+        ("batch", "/v1/:name:batch", vec![kv("name", "", true)]),
+    ];
+    for (key, suffix, rows) in cases {
+        let r = &op(&g, key).request;
+        assert_eq!(r.url, format!("{{{{baseUrl}}}}{suffix}"), "{key}");
+        assert_eq!(r.path_params, rows, "{key}");
     }
 }

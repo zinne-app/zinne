@@ -10,6 +10,7 @@ use rc_core::fsops::slugify;
 use rc_core::model::{
     ApiKeyLocation, Auth, Body, KeyValue, Method, Part, PartValue, Request, Source,
 };
+use rc_core::path_params::path_param_rows;
 use serde_json::{Map, Value};
 use url::Url;
 
@@ -377,7 +378,7 @@ impl<'a> Gen<'a> {
                 });
                 stems.push(stem.clone());
 
-                let (params, mut headers) = self.parameters(&key, doc, item, op);
+                let (params, mut headers, path_vals) = self.parameters(&key, doc, item, op);
                 let body = match op.get("requestBody") {
                     Some(rb) => self.body(&key, doc, rb, &mut headers),
                     None => Body::None,
@@ -398,10 +399,12 @@ impl<'a> Gen<'a> {
                         "callbacks aren't imported".to_string(),
                     );
                 }
+                let url = format!("{{{{baseUrl}}}}{}", template(path));
                 let request = Request {
                     name,
                     method: Method::from_name(&upper),
-                    url: format!("{{{{baseUrl}}}}{}", template(path)),
+                    path_params: path_param_rows(&url, &path_vals),
+                    url,
                     params,
                     headers,
                     auth,
@@ -424,7 +427,7 @@ impl<'a> Gen<'a> {
         out
     }
 
-    /// Query params and headers. Path-item parameters come first, each
+    /// Query params, headers and path params, in that order. Path-item parameters come first, each
     /// replaced in place by an operation parameter with the same
     /// `(name, in)`; the operation's other parameters follow.
     fn parameters(
@@ -433,7 +436,7 @@ impl<'a> Gen<'a> {
         doc: DocId,
         item: &'a Value,
         op: &'a Value,
-    ) -> (Vec<KeyValue>, Vec<KeyValue>) {
+    ) -> (Vec<KeyValue>, Vec<KeyValue>, Vec<KeyValue>) {
         let resolved = |v: Option<&'a Value>| -> Vec<(DocId, &'a Value)> {
             v.and_then(Value::as_array)
                 .into_iter()
@@ -455,13 +458,14 @@ impl<'a> Gen<'a> {
             }
         }
 
-        let (mut params, mut headers) = (Vec::new(), Vec::new());
+        let (mut params, mut headers, mut path) = (Vec::new(), Vec::new(), Vec::new());
         for (pdoc, p) in merged {
             let (Some(name), Some(location)) = id(p) else {
                 continue;
             };
             let target = match location.as_str() {
                 "query" => &mut params,
+                "path" => &mut path,
                 // OpenAPI: these header parameters are ignored.
                 "header"
                     if ["accept", "content-type", "authorization"]
@@ -487,7 +491,7 @@ impl<'a> Gen<'a> {
                 enabled: p.get("required").and_then(Value::as_bool) == Some(true),
             });
         }
-        (params, headers)
+        (params, headers, path)
     }
 
     /// `example`, then the first `examples` value, then the schema's
@@ -730,7 +734,9 @@ pub(crate) fn unique(base: &str, taken: impl Fn(&str) -> bool) -> String {
         .expect("an unbounded range always finds a free name")
 }
 
-/// `/pets/{petId}` → `/pets/{{petId}}`.
+/// `/pets/{petId}` → `/pets/:petId` when the name starts a segment, is a
+/// valid path-param name and isn't followed by more name characters;
+/// otherwise `{name}` → `{{name}}` (a variable).
 fn template(path: &str) -> String {
     let mut out = String::with_capacity(path.len() + 8);
     let mut rest = path;
@@ -740,8 +746,15 @@ fn template(path: &str) -> String {
         };
         let name = &rest[open + 1..close];
         out.push_str(&rest[..open]);
+        let after = rest[close + 1..].chars().next();
         if name.is_empty() || name.contains('{') {
             out.push_str(&rest[open..=close]);
+        } else if out.ends_with('/')
+            && is_param_name(name)
+            && !after.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+        {
+            out.push(':');
+            out.push_str(name);
         } else {
             out.push_str("{{");
             out.push_str(name);
@@ -751,6 +764,15 @@ fn template(path: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+/// `[A-Za-z_][A-Za-z0-9_]*`, the path-param name grammar.
+fn is_param_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// Server variables replaced by their `default` (else the first `enum`

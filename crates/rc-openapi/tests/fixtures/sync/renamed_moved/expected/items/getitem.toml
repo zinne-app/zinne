@@ -1,6 +1,9 @@
 name = "Get item"
 method = "GET"
-url = "{{baseUrl}}/items/{{id}}"
+url = "{{baseUrl}}/items/:id"
+
+[path_params]
+id = ""
 
 [source]
 openapi = "shop"

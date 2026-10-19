@@ -1,0 +1,17 @@
+openapi: 3.0.3
+info:
+  title: Shop
+  version: '1'
+servers:
+  - url: https://api.shop.test
+    description: Production
+paths:
+  /pets/{petId}:
+    get:
+      operationId: getPet
+      summary: Get pet
+      tags: [pets]
+      parameters:
+        - {name: petId, in: path, required: true, schema: {type: string}}
+        - {name: verbose, in: query, schema: {type: boolean, default: false}}
+      responses: {'200': {description: ok}}

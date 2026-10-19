@@ -1,0 +1,7 @@
+name = "Get pet"
+method = "GET"
+url = "{{baseUrl}}/pets/{{petId}}"
+
+[source]
+openapi = "shop"
+operation = "getPet"

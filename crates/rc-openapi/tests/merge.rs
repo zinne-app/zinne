@@ -301,3 +301,32 @@ fn diff_display_strings() {
     );
     assert_eq!(Field::Header("accept".into(), 0).label(), "Header `accept`");
 }
+
+#[test]
+fn path_param_value_kept_across_sync() {
+    let mut base = req();
+    base.url = "{{baseUrl}}/p/:petId".into();
+    base.path_params = vec![kv("petId", "")];
+    let mut ours = base.clone();
+    ours.path_params = vec![kv("petId", "42")];
+    let m = merge(Some(&base), &ours, &base, &spec);
+    assert_eq!(m.merged.path_params, [kv("petId", "42")]);
+    assert_eq!(m.diffs.len(), 1);
+    assert_eq!(m.diffs[0].field, Field::PathParam("petId".into(), 0));
+    assert_eq!(m.diffs[0].outcome, FieldOutcome::KeepOurs);
+    assert_eq!(m.diffs[0].field.label(), "Path param `petId`");
+}
+
+#[test]
+fn picked_url_reshapes_path_params() {
+    let mut base = req();
+    base.url = "/p/:petId".into();
+    base.path_params = vec![kv("petId", "42")];
+    let ours = base.clone();
+    let mut theirs = base.clone();
+    theirs.url = "/p/:id".into();
+    theirs.path_params = vec![kv("id", "")];
+    let m = merge(Some(&base), &ours, &theirs, &spec);
+    assert_eq!(m.merged.url, "/p/:id");
+    assert_eq!(m.merged.path_params, [kv("id", "")]);
+}

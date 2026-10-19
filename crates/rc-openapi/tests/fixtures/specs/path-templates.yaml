@@ -1,0 +1,29 @@
+openapi: 3.0.3
+info:
+  title: Path templates
+  version: '1'
+servers:
+  - url: https://api.example.com
+paths:
+  /items/{itemId}:
+    get:
+      operationId: getItem
+      parameters:
+        - {name: itemId, in: path, required: true, example: abc, schema: {type: string}}
+      responses: {'200': {description: ok}}
+  /files/{name}.json:
+    get:
+      operationId: getFile
+      responses: {'200': {description: ok}}
+  /pets-{id}:
+    get:
+      operationId: getPetDash
+      responses: {'200': {description: ok}}
+  /x/{pet-id}:
+    get:
+      operationId: getX
+      responses: {'200': {description: ok}}
+  /v1/{name}:batch:
+    get:
+      operationId: batch
+      responses: {'200': {description: ok}}

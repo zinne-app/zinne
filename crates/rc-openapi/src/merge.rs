@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 
 use rc_core::model::{ApiKeyLocation, Auth, Body, KeyValue, PartValue, Request};
+use rc_core::path_params::path_param_rows;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Field {
@@ -14,6 +15,8 @@ pub enum Field {
     Url,
     /// (name, nth occurrence of that name), case-sensitive.
     Param(String, usize),
+    /// (name, nth occurrence), case-sensitive.
+    PathParam(String, usize),
     /// (lower-cased name, nth occurrence); headers are case-insensitive.
     Header(String, usize),
     Body,
@@ -27,6 +30,7 @@ impl Field {
             Field::Method => "Method".into(),
             Field::Url => "URL".into(),
             Field::Param(n, i) => format!("Query param `{n}`{}", nth_suffix(*i)),
+            Field::PathParam(n, i) => format!("Path param `{n}`{}", nth_suffix(*i)),
             Field::Header(n, i) => format!("Header `{n}`{}", nth_suffix(*i)),
             Field::Body => "Body".into(),
             Field::Auth => "Auth".into(),
@@ -315,6 +319,17 @@ pub fn merge(
         pick,
         &mut diffs,
     );
+    merged.path_params = merge_list(
+        base.map(|b| b.path_params.as_slice()),
+        &ours.path_params,
+        &theirs.path_params,
+        false,
+        Field::PathParam,
+        pick,
+        &mut diffs,
+    );
+    // A picked URL and its list always agree.
+    merged.path_params = path_param_rows(&merged.url, &merged.path_params);
     merged.headers = merge_list(
         base.map(|b| b.headers.as_slice()),
         &ours.headers,

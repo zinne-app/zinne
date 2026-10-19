@@ -1,6 +1,9 @@
 name = "Delete a pet"
 method = "DELETE"
-url = "{{baseUrl}}/pets/{{petId}}"
+url = "{{baseUrl}}/pets/:petId"
+
+[path_params]
+petId = ""
 
 [source]
 openapi = "swagger-petstore"
