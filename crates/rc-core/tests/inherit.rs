@@ -42,6 +42,7 @@ fn build(cmeta: FolderMeta, fmeta: FolderMeta) -> Collection {
         headers: cmeta.headers.clone(),
         auth: cmeta.auth.clone(),
         scripts: cmeta.scripts.clone(),
+        openapi: Vec::new(),
     };
     let tree = folder(
         "",

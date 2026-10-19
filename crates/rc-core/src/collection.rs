@@ -141,7 +141,7 @@ pub struct LoadProblem {
 pub struct Fingerprint(u64);
 
 impl Fingerprint {
-    fn of(bytes: &[u8]) -> Self {
+    pub fn of(bytes: &[u8]) -> Self {
         let mut h = DefaultHasher::new();
         bytes.hash(&mut h);
         Fingerprint(h.finish())

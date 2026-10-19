@@ -20,6 +20,16 @@ pub struct CollectionMeta {
     /// Defaults to `Auth::None`: the collection is the end of the inherit chain.
     pub auth: Auth,
     pub scripts: Scripts,
+    /// `[[openapi]]` sources, in file order.
+    pub openapi: Vec<OpenApiSource>,
+}
+
+/// One `[[openapi]]` table: a spec the collection's requests were imported from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenApiSource {
+    pub name: String,
+    pub source: String,
+    pub snapshot: String,
 }
 
 /// `_folder.toml`.
@@ -74,6 +84,16 @@ struct FileCollection {
     auth: Option<FileAuth>,
     #[serde(skip_serializing_if = "FileScripts::is_empty")]
     script: FileScripts,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    openapi: Vec<FileOpenApi>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct FileOpenApi {
+    name: String,
+    source: String,
+    #[serde(default)]
+    snapshot: String,
 }
 
 impl Default for FileCollection {
@@ -86,6 +106,7 @@ impl Default for FileCollection {
             headers_disabled: KvTable::new(),
             auth: None,
             script: FileScripts::default(),
+            openapi: Vec::new(),
         }
     }
 }
@@ -170,6 +191,15 @@ pub fn parse_collection(text: &str) -> Result<CollectionMeta, FormatError> {
             .transpose()?
             .unwrap_or(Auth::None),
         scripts: f.script.into_model(),
+        openapi: f
+            .openapi
+            .into_iter()
+            .map(|o| OpenApiSource {
+                name: o.name,
+                source: o.source,
+                snapshot: o.snapshot,
+            })
+            .collect(),
     })
 }
 
@@ -224,6 +254,15 @@ pub fn write_collection(meta: &CollectionMeta, existing: Option<&str>) -> String
             a => FileAuth::from_model(a),
         },
         script: file_scripts(&meta.scripts),
+        openapi: meta
+            .openapi
+            .iter()
+            .map(|o| FileOpenApi {
+                name: o.name.clone(),
+                source: o.source.clone(),
+                snapshot: o.snapshot.clone(),
+            })
+            .collect(),
     });
     reconciled(
         fresh,
@@ -236,6 +275,7 @@ pub fn write_collection(meta: &CollectionMeta, existing: Option<&str>) -> String
                 "headers_disabled",
                 "auth",
                 "script",
+                "openapi",
             ],
             default_auth: "none",
         },
@@ -387,6 +427,7 @@ impl Schema for MetaSchema {
     fn owns(&self, path: &[&str], key: &str) -> bool {
         match path {
             [] => self.root_keys.contains(&key),
+            ["openapi"] => matches!(key, "name" | "source" | "snapshot"),
             _ => RequestSchema.owns(path, key),
         }
     }
@@ -404,6 +445,8 @@ impl Schema for MetaSchema {
             ([], "name") => item.as_str() == Some(""),
             ([], _) => is_empty_container(item),
             (["vars"], _) => false,
+            (["openapi"], "snapshot") => item.as_str() == Some(""),
+            (["openapi"], _) => false,
             (["auth"], "type") => item.as_str().is_some_and(|s| {
                 s == self.default_auth || (s.is_empty() && self.default_auth == "inherit")
             }),

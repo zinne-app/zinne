@@ -22,6 +22,7 @@ fn collection(vars: &[(&str, &str)]) -> Collection {
         headers: vec![],
         auth: Auth::None,
         scripts: Scripts::default(),
+        openapi: Vec::new(),
     };
     Collection {
         root: PathBuf::new(),
