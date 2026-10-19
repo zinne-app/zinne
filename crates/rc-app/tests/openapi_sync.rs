@@ -11,7 +11,9 @@ use std::time::{Duration, Instant};
 use gpui_kit::base::Root;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
+use gpui_kit::{
+    AppContext as _, Entity, KeyDownEvent, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext,
+};
 use rc_app::actions::{default_key, keymap};
 use rc_app::model::WorkspaceModel;
 use rc_app::openapi::SyncView;
@@ -19,7 +21,7 @@ use rc_app::palette::{PaletteRow, Situation, applies};
 use rc_app::shell::Shell;
 use rc_app::theme::load_themes;
 use rc_core::collection::RelPath;
-use rc_openapi::{Field, ImportPlan};
+use rc_openapi::{Field, ImportPlan, Pick, RemovedChoice};
 use rc_workspace::commands::{COMMANDS, CommandId};
 use rc_workspace::settings::Settings;
 use rc_workspace::workspace::{CollectionId, Workspace};
@@ -122,6 +124,7 @@ fn open(cx: &mut TestAppContext) -> Setup<'_> {
         gpui_kit::init(cx);
         load_themes(cx);
         cx.bind_keys(keymap());
+        cx.bind_keys(rc_app::openapi::sync_key_bindings());
     });
     let tmp = TempDir::new().unwrap();
     let v1 = tmp.path().join("v1.yaml");
@@ -295,6 +298,18 @@ fn limit_conflict(s: &mut Setup) -> (usize, usize) {
             .expect("limit diff")
     });
     (op, d)
+}
+
+/// Press and release Space, which clicks the focused button.
+fn press_space(s: &mut Setup) {
+    let keystroke = Keystroke::parse("space").unwrap();
+    s.vcx.simulate_event(KeyDownEvent {
+        keystroke: keystroke.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    s.vcx.simulate_event(KeyUpEvent { keystroke });
+    s.vcx.run_until_parked();
 }
 
 fn notification(s: &mut Setup) -> Option<String> {
@@ -661,4 +676,50 @@ fn global_auth_change_shows_note(cx: &mut TestAppContext) {
         label(&mut s, "sync-auth-note").as_deref(),
         Some("The spec now uses bearer token auth; set the collection's auth.")
     );
+}
+
+#[gpui_kit::test]
+fn op_list_and_picks_work_from_the_keyboard(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    let v2 = s.v2();
+    preview(&mut s, v2);
+    let view = sync_view(&mut s);
+    let (op, d) = limit_conflict(&mut s);
+    let list = RelPath::from(LIST);
+    let limit = Field::Param("limit".into(), 0);
+    let removed = RelPath::from(DELETE);
+    // The list has focus once the preview lands; the conflict is selected.
+    assert!(label(&mut s, format!("pick-{op}-{d}-spec")).is_some());
+    assert!(s.vcx.update(|window, cx| view.read(cx).ops_focused(window)));
+
+    // Tab to the conflict's "Take spec" and press it.
+    s.vcx.simulate_keystrokes("tab tab");
+    press_space(&mut s);
+    let pick = s.vcx.update(|_, cx| {
+        view.read(cx)
+            .choices()
+            .conflicts
+            .get(&(list.clone(), limit.clone()))
+            .copied()
+    });
+    assert_eq!(pick, Some(Pick::Spec));
+
+    // Back to the list, Up to the removed op, Tab to Delete and press it.
+    s.vcx.simulate_keystrokes("shift-tab shift-tab up");
+    s.vcx.run_until_parked();
+    assert!(label(&mut s, "removed-0-delete").is_some());
+    assert!(label(&mut s, format!("pick-{op}-{d}-spec")).is_none());
+    s.vcx.simulate_keystrokes("tab tab");
+    press_space(&mut s);
+    let choice = s
+        .vcx
+        .update(|_, cx| view.read(cx).choices().removed.get(&removed).copied());
+    assert_eq!(choice, Some(RemovedChoice::Delete));
+
+    // Down returns to the conflict; nothing was applied meanwhile.
+    s.vcx.simulate_keystrokes("shift-tab shift-tab down");
+    s.vcx.run_until_parked();
+    assert!(label(&mut s, format!("pick-{op}-{d}-spec")).is_some());
+    assert!(dialog_open(&mut s));
+    assert!(read(&s.root(), DELETE).contains("deleteItem"));
 }

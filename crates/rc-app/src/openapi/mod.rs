@@ -11,4 +11,4 @@ mod sync;
 pub use import::{ImportDialog, import_summary};
 pub(crate) use import::{ReadingSpec, prepare};
 pub use report::{ReportView, kind_label};
-pub use sync::{SyncView, updated_message};
+pub use sync::{SyncView, key_bindings as sync_key_bindings, updated_message};

@@ -6,6 +6,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use gpui_kit::base::actions::{SelectDown, SelectUp};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
@@ -14,9 +15,10 @@ use gpui_kit::component::{
     h_flex, v_flex,
 };
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, PathPromptOptions, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, TestSupportExt as _, Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
+    IntoElement, KeyBinding, ParentElement as _, PathPromptOptions, Render, ScrollHandle,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _,
+    Window, div, prelude::FluentBuilder as _, px,
 };
 use rc_core::collection::RelPath;
 use rc_openapi::{
@@ -28,6 +30,16 @@ use crate::dialogs::error_note;
 use crate::model::WorkspaceModel;
 use crate::openapi::kind_label;
 use crate::sidebar::message_element;
+
+const OPS_CONTEXT: &str = "SyncOps";
+
+/// Up / Down move through the operation list while it has focus.
+pub fn key_bindings() -> Vec<KeyBinding> {
+    vec![
+        KeyBinding::new("up", SelectUp, Some(OPS_CONTEXT)),
+        KeyBinding::new("down", SelectDown, Some(OPS_CONTEXT)),
+    ]
+}
 
 /// `Updated from OpenAPI: <w> written, <d> deleted`.
 pub fn updated_message(summary: &ApplySummary) -> String {
@@ -80,6 +92,23 @@ fn has_conflict(op: &ChangedOp) -> bool {
     op.diffs.iter().any(|d| d.outcome == FieldOutcome::Conflict)
 }
 
+/// The operation list's sections in display order: Added, Changed, Removed,
+/// Conflicts. A conflicting change is listed only under Conflicts.
+fn sections(plan: &SyncPlan) -> [Vec<OpRef>; 4] {
+    let changed = |conflict: bool| {
+        (0..plan.changed.len())
+            .filter(|&ix| has_conflict(&plan.changed[ix]) == conflict)
+            .map(OpRef::Changed)
+            .collect()
+    };
+    [
+        (0..plan.added.len()).map(OpRef::Added).collect(),
+        changed(false),
+        (0..plan.removed.len()).map(OpRef::Removed).collect(),
+        changed(true),
+    ]
+}
+
 /// The sync screen of one collection.
 pub struct SyncView {
     model: Entity<WorkspaceModel>,
@@ -96,6 +125,11 @@ pub struct SyncView {
     report_open: bool,
     /// An error from the source step or the preview.
     error: Option<SharedString>,
+    /// The operation list: a tab stop where Up / Down select.
+    ops_focus: FocusHandle,
+    ops_scroll: ScrollHandle,
+    /// Focus the list on the next render (a preview just landed).
+    focus_ops: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -137,6 +171,9 @@ impl SyncView {
                 choices: Choices::default(),
                 report_open: false,
                 error: None,
+                ops_focus: cx.focus_handle().tab_stop(true),
+                ops_scroll: ScrollHandle::new(),
+                focus_ops: false,
                 _subscriptions: subscriptions,
             }
         });
@@ -166,6 +203,11 @@ impl SyncView {
             Stage::Preview(p) => Some(&p.plan),
             _ => None,
         }
+    }
+
+    /// Whether the operation list has keyboard focus.
+    pub fn ops_focused(&self, window: &Window) -> bool {
+        self.ops_focus.is_focused(window)
     }
 
     /// The picks made so far.
@@ -313,6 +355,7 @@ impl SyncView {
                         applying: false,
                         failure: None,
                     }));
+                    self.focus_ops = true;
                 }
             }
         }
@@ -391,6 +434,43 @@ impl SyncView {
         }
     }
 
+    fn select_up(&mut self, _: &SelectUp, _: &mut Window, cx: &mut Context<Self>) {
+        self.step(-1, cx);
+    }
+
+    fn select_down(&mut self, _: &SelectDown, _: &mut Window, cx: &mut Context<Self>) {
+        self.step(1, cx);
+    }
+
+    /// Select the operation `delta` rows away in the list, and scroll to it.
+    fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let Some(p) = self.preview_mut() else {
+            return;
+        };
+        // (child index in the list, op): each section starts with its heading.
+        let mut rows = Vec::new();
+        let mut child = 0;
+        for section in sections(&p.plan) {
+            child += 1;
+            for op in section {
+                rows.push((child, op));
+                child += 1;
+            }
+        }
+        let current = rows.iter().position(|(_, op)| Some(*op) == p.selected);
+        let next = match current {
+            Some(ix) => ix
+                .saturating_add_signed(delta)
+                .min(rows.len().saturating_sub(1)),
+            None => 0,
+        };
+        if let Some(&(child, op)) = rows.get(next) {
+            p.selected = Some(op);
+            self.ops_scroll.scroll_to_item(child);
+            cx.notify();
+        }
+    }
+
     fn pick(&mut self, op: usize, field: Field, pick: Pick, cx: &mut Context<Self>) {
         let Some(path) = self
             .plan()
@@ -449,7 +529,8 @@ impl SyncView {
             )
     }
 
-    fn render_preview(&self, p: &Preview, cx: &mut Context<Self>) -> AnyElement {
+    fn render_preview(&self, p: &Preview, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let focused = self.ops_focus.is_focused(window);
         let theme = cx.theme();
         let (muted, border, danger) = (theme.muted_foreground, theme.border, theme.danger);
         let plan = &p.plan;
@@ -485,6 +566,11 @@ impl SyncView {
                     .child(
                         v_flex()
                             .id("sync-ops")
+                            .key_context(OPS_CONTEXT)
+                            .track_focus(&self.ops_focus)
+                            .on_action(cx.listener(Self::select_up))
+                            .on_action(cx.listener(Self::select_down))
+                            .track_scroll(&self.ops_scroll)
                             .w(px(320.))
                             .flex_none()
                             .h_full()
@@ -492,7 +578,7 @@ impl SyncView {
                             .pr_2()
                             .border_r_1()
                             .border_color(border)
-                            .children(self.render_sections(p, cx)),
+                            .children(self.render_sections(p, focused, cx)),
                     )
                     .child(
                         v_flex()
@@ -513,13 +599,19 @@ impl SyncView {
             .into_any_element()
     }
 
-    fn render_sections(&self, p: &Preview, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    /// The list's rows; with `focused`, the selected row is outlined too.
+    fn render_sections(
+        &self,
+        p: &Preview,
+        focused: bool,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
         let plan = &p.plan;
         let row = |id: String, op: OpRef, path: &RelPath, name: &str, cx: &mut Context<Self>| {
             let text: SharedString = format!("{} · {}", path.as_str(), name).into();
             let selected = p.selected == Some(op);
             let theme = cx.theme();
-            let (hover, active) = (theme.list_hover, theme.list_active);
+            let (hover, active, ring) = (theme.list_hover, theme.list_active, theme.ring);
             div()
                 .id(SharedString::from(id))
                 .aria_label(text.clone())
@@ -527,22 +619,18 @@ impl SyncView {
                 .px_2()
                 .py_1()
                 .rounded_md()
+                .border_1()
+                .border_color(gpui_kit::transparent_black())
                 .text_sm()
                 .truncate()
                 .cursor_pointer()
                 .when(selected, |el| el.bg(active))
+                .when(selected && focused, |el| el.border_color(ring))
                 .hover(move |s| s.bg(hover))
                 .on_click(cx.listener(move |v, _, _, cx| v.select(op, cx)))
                 .child(text)
                 .into_any_element()
         };
-        let changed: Vec<usize> = (0..plan.changed.len())
-            .filter(|&ix| !has_conflict(&plan.changed[ix]))
-            .collect();
-        let conflicts: Vec<usize> = (0..plan.changed.len())
-            .filter(|&ix| has_conflict(&plan.changed[ix]))
-            .collect();
-        let mut out = Vec::new();
         let heading = |id: &'static str, title: &str, n: usize| {
             div()
                 .pt_2()
@@ -550,55 +638,25 @@ impl SyncView {
                 .child(message_element(id, format!("{title} ({n})").into()))
                 .into_any_element()
         };
-        out.push(heading("sync-section-added", "Added", plan.added.len()));
-        for (ix, a) in plan.added.iter().enumerate() {
-            out.push(row(
-                format!("sync-op-added-{ix}"),
-                OpRef::Added(ix),
-                &a.path,
-                &a.request.name,
-                cx,
-            ));
-        }
-        out.push(heading("sync-section-changed", "Changed", changed.len()));
-        for &ix in &changed {
-            let c = &plan.changed[ix];
-            out.push(row(
-                format!("sync-op-changed-{ix}"),
-                OpRef::Changed(ix),
-                &c.path,
-                &c.ours.name,
-                cx,
-            ));
-        }
-        out.push(heading(
-            "sync-section-removed",
-            "Removed",
-            plan.removed.len(),
-        ));
-        for (ix, r) in plan.removed.iter().enumerate() {
-            out.push(row(
-                format!("sync-op-removed-{ix}"),
-                OpRef::Removed(ix),
-                &r.path,
-                &r.request.name,
-                cx,
-            ));
-        }
-        out.push(heading(
-            "sync-section-conflicts",
-            "Conflicts",
-            conflicts.len(),
-        ));
-        for &ix in &conflicts {
-            let c = &plan.changed[ix];
-            out.push(row(
-                format!("sync-op-conflict-{ix}"),
-                OpRef::Changed(ix),
-                &c.path,
-                &c.ours.name,
-                cx,
-            ));
+        let titles = [
+            ("sync-section-added", "Added", "added"),
+            ("sync-section-changed", "Changed", "changed"),
+            ("sync-section-removed", "Removed", "removed"),
+            ("sync-section-conflicts", "Conflicts", "conflict"),
+        ];
+        let mut out = Vec::new();
+        for ((id, title, kind), ops) in titles.into_iter().zip(sections(plan)) {
+            out.push(heading(id, title, ops.len()));
+            for op in ops {
+                let (ix, path, name) = match op {
+                    OpRef::Added(ix) => (ix, &plan.added[ix].path, &plan.added[ix].request.name),
+                    OpRef::Changed(ix) => (ix, &plan.changed[ix].path, &plan.changed[ix].ours.name),
+                    OpRef::Removed(ix) => {
+                        (ix, &plan.removed[ix].path, &plan.removed[ix].request.name)
+                    }
+                };
+                out.push(row(format!("sync-op-{kind}-{ix}"), op, path, name, cx));
+            }
         }
         out
     }
@@ -932,7 +990,10 @@ fn render_failure(f: &Failure, danger: gpui_kit::Hsla, cx: &mut Context<SyncView
 }
 
 impl Render for SyncView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.focus_ops) {
+            window.focus(&self.ops_focus, cx);
+        }
         let theme = cx.theme();
         let (danger, muted) = (theme.danger, theme.muted_foreground);
         let body = match &self.stage {
@@ -946,7 +1007,7 @@ impl Render for SyncView {
             Stage::UpToDate => Some(
                 message_element("sync-up-to-date", "Already up to date".into()).into_any_element(),
             ),
-            Stage::Preview(p) => Some(self.render_preview(p, cx)),
+            Stage::Preview(p) => Some(self.render_preview(p, window, cx)),
         };
         v_flex()
             .id("sync-view")
