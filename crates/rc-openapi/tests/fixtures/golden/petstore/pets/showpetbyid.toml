@@ -1,0 +1,7 @@
+name = "Info for a specific pet"
+method = "GET"
+url = "{{baseUrl}}/pets/{{petId}}"
+
+[source]
+openapi = "swagger-petstore"
+operation = "showPetById"

@@ -1,0 +1,10 @@
+name = "List all pets"
+method = "GET"
+url = "{{baseUrl}}/pets"
+
+[params_disabled]
+limit = ""
+
+[source]
+openapi = "swagger-petstore"
+operation = "listPets"

@@ -1,0 +1,15 @@
+name = "Create a pet"
+method = "POST"
+url = "{{baseUrl}}/pets"
+
+[body]
+type = "json"
+content = '''
+{
+  "id": 0,
+  "name": "string"
+}'''
+
+[source]
+openapi = "swagger-petstore"
+operation = "createPets"

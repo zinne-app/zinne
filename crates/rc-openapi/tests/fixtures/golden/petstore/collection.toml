@@ -1,0 +1,10 @@
+version = 1
+name = "Swagger Petstore"
+
+[vars]
+baseUrl = "http://petstore.swagger.io/v1"
+
+[[openapi]]
+name = "swagger-petstore"
+source = "../specs/petstore-3.0.yaml"
+snapshot = ".openapi/swagger-petstore.yaml"
