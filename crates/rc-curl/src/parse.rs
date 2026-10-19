@@ -46,12 +46,22 @@ impl fmt::Display for CurlNotice {
     }
 }
 
-/// True when the trimmed text is `curl`, or starts with `curl` and whitespace.
+/// True when the text's first word is `curl` or `curl.exe`, after one
+/// optional `$ ` shell prompt (as docs print commands).
 pub fn looks_like_curl(text: &str) -> bool {
-    let t = text.trim();
-    t == "curl"
-        || t.strip_prefix("curl")
-            .is_some_and(|rest| rest.starts_with(char::is_whitespace))
+    matches!(
+        strip_prompt(text).split_whitespace().next(),
+        Some("curl" | "curl.exe")
+    )
+}
+
+/// `text` without leading whitespace and one leading `$ ` prompt.
+fn strip_prompt(text: &str) -> &str {
+    let t = text.trim_start();
+    match t.strip_prefix('$') {
+        Some(rest) if rest.starts_with(char::is_whitespace) => rest.trim_start(),
+        _ => t,
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -363,7 +373,7 @@ fn is_curl_word(word: &str) -> bool {
 
 /// Parses a cURL command line into a request (R15-R17).
 pub fn parse_curl(command: &str) -> Result<CurlImport, CurlError> {
-    let split = split_command(command)?;
+    let split = split_command(strip_prompt(command))?;
     let mut words = split.words.iter();
     if !words.next().is_some_and(|w| is_curl_word(w)) {
         return Err(CurlError::NotCurl);

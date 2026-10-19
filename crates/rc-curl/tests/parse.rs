@@ -416,3 +416,22 @@ fn dump_header_consumes_value_and_json_concatenates() {
     let r = parse("curl --json '{\"a\":' --json '1}' https://x").request;
     assert_eq!(r.body, Body::Json("{\"a\":1}".into()));
 }
+
+#[test]
+fn curl_exe_and_shell_prompt_accepted() {
+    assert!(looks_like_curl("curl.exe https://x"));
+    assert!(looks_like_curl("$ curl https://x"));
+    assert!(looks_like_curl("  $  curl.exe\nhttps://x"));
+    assert!(!looks_like_curl("$curl https://x"));
+    assert!(!looks_like_curl("$ wget https://x"));
+    assert!(!looks_like_curl("$ $ curl https://x"));
+    assert_eq!(
+        parse("$ curl -X POST https://x/a").request,
+        parse("curl -X POST https://x/a").request
+    );
+    assert_eq!(
+        parse("  $ curl.exe https://x").request,
+        parse("curl https://x").request
+    );
+    assert_eq!(parse_curl("$ $ curl https://x"), Err(CurlError::NotCurl));
+}
