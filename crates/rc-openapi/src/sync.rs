@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use rc_core::collection::{Collection, Fingerprint, Folder, Node, RelPath, fingerprint_file};
 use rc_core::format::meta::OpenApiSource;
-use rc_core::model::Request;
+use rc_core::model::{ApiKeyLocation, Auth, Request};
 
 use crate::generate::unique;
 use crate::spec::load_spec_bytes;
@@ -79,6 +79,9 @@ pub struct SyncPlan {
     /// Every secret variable of the new spec (R9: a new environment declares all of them).
     pub secret_vars: Vec<String>,
     pub report: Vec<ReportItem>,
+    /// When the spec's global security differs from the base's: sync never
+    /// changes the collection's `[auth]` (T14b), so the preview says so.
+    pub auth_note: Option<String>,
     pub snapshot: Snapshot,
     /// Every file Apply may write or delete, with the fingerprint it must still have (None = must not exist).
     pub expected: Vec<(RelPath, Option<Fingerprint>)>,
@@ -300,6 +303,12 @@ pub fn plan_sync(
         new_secret_vars,
         secret_vars: theirs.secret_vars,
         report: theirs.report,
+        auth_note: (theirs.auth != base.auth).then(|| {
+            format!(
+                "The spec now uses {}; set the collection's auth.",
+                auth_description(&theirs.auth)
+            )
+        }),
         snapshot,
         expected,
     })
@@ -418,6 +427,22 @@ fn new_environments(
         });
     }
     out
+}
+
+/// How a generated collection auth reads in a sentence.
+fn auth_description(auth: &Auth) -> String {
+    match auth {
+        Auth::Inherit | Auth::None => "no authentication".into(),
+        Auth::Bearer { .. } => "bearer token auth".into(),
+        Auth::Basic { .. } => "basic auth".into(),
+        Auth::ApiKey { key, location, .. } => {
+            let place = match location {
+                ApiKeyLocation::Header => "header",
+                ApiKeyLocation::Query => "query parameter",
+            };
+            format!("an API key in the `{key}` {place}")
+        }
+    }
 }
 
 /// `environments/<name>.toml` and `.local/secrets/<name>.toml`.

@@ -546,3 +546,27 @@ components:
     );
     assert_eq!(p.snapshot.ext, "json");
 }
+
+#[test]
+fn global_auth_change_noted() {
+    let (tmp, col, v2) = setup();
+    assert_eq!(
+        plan(&col, &v2).auth_note.as_deref(),
+        Some("The spec now uses bearer token auth; set the collection's auth.")
+    );
+    let v1 = tmp.path().join("specs/v1.yaml");
+    assert_eq!(plan(&col, &v1).auth_note, None);
+
+    let key = tmp.path().join("specs/key.yaml");
+    let with_key = V1.replace(
+        "paths:\n",
+        "components:\n  securitySchemes:\n    k: {type: apiKey, in: query, name: api_key}\nsecurity:\n  - k: []\npaths:\n",
+    );
+    fs::write(&key, with_key).unwrap();
+    assert_eq!(
+        plan(&col, &key).auth_note.as_deref(),
+        Some(
+            "The spec now uses an API key in the `api_key` query parameter; set the collection's auth."
+        )
+    );
+}

@@ -643,3 +643,22 @@ fn preview_of_closed_collection_is_dropped(cx: &mut TestAppContext) {
     let view = sync_view(&mut s);
     assert!(s.vcx.update(|_, cx| view.read(cx).plan().is_none()));
 }
+
+#[gpui_kit::test]
+fn global_auth_change_shows_note(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    let v2 = s.v2();
+    preview(&mut s, v2.clone());
+    assert!(label(&mut s, "sync-auth-note").is_none());
+
+    let bearer = V2.replace(
+        "paths:\n",
+        "components:\n  securitySchemes:\n    b: {type: http, scheme: bearer}\nsecurity:\n  - b: []\npaths:\n",
+    );
+    fs::write(&v2, bearer).unwrap();
+    preview(&mut s, v2);
+    assert_eq!(
+        label(&mut s, "sync-auth-note").as_deref(),
+        Some("The spec now uses bearer token auth; set the collection's auth.")
+    );
+}

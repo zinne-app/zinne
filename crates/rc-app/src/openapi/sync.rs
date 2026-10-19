@@ -452,6 +452,9 @@ impl SyncView {
         let (muted, border, danger) = (theme.muted_foreground, theme.border, theme.danger);
         let plan = &p.plan;
         let mut header = v_flex().gap_1().text_sm();
+        if let Some(note) = &plan.auth_note {
+            header = header.child(message_element("sync-auth-note", note.clone().into()));
+        }
         if !plan.new_environments.is_empty() {
             let names: Vec<&str> = plan
                 .new_environments
