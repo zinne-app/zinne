@@ -6,6 +6,7 @@ pub mod curl;
 pub mod disk;
 pub mod env_edit;
 pub mod finder;
+pub mod openapi;
 pub mod runs;
 pub mod sent_mask;
 pub mod settings;

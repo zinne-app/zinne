@@ -107,6 +107,29 @@ pub enum WorkspaceError {
     StaleSave,
     #[error("the collection changed while editing variables; reloading it from disk")]
     StaleEnvEdit,
+    #[error(transparent)]
+    OpenApi(#[from] rc_openapi::OpenApiError),
+    /// Apply's pre-check found files that differ from the preview; nothing
+    /// was written. The app reloads the collection.
+    #[error("{} file(s) changed on disk since the preview; nothing was written: {}", .0.len(), list(.0))]
+    ApplyConflict(Vec<RelPath>),
+    /// Apply's pre-check found files it can't rewrite safely; nothing was
+    /// written. The app reloads the collection.
+    #[error("{} file(s) couldn't be read safely; fix them, then preview again; nothing was written: {}", .0.len(), list(.0))]
+    ApplyUnreadable(Vec<RelPath>),
+    /// The writes landed (R14), but the collection changed meanwhile, so the
+    /// app reloads it from disk.
+    #[error("the collection changed while applying; reloading it from disk")]
+    StaleApply,
+}
+
+/// `a, b, c`: paths relative to the collection root.
+fn list(paths: &[RelPath]) -> String {
+    paths
+        .iter()
+        .map(RelPath::as_str)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 impl From<io::Error> for WorkspaceError {
