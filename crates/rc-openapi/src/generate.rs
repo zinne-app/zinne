@@ -713,7 +713,7 @@ fn text(v: &Value) -> String {
 }
 
 /// `slugify(s)`, or `None` when `s` has nothing to slug.
-fn slug(s: &str) -> Option<String> {
+pub(crate) fn slug(s: &str) -> Option<String> {
     s.chars()
         .any(|c| c.is_ascii_alphanumeric())
         .then(|| slugify(s))

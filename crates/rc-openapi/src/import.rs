@@ -10,9 +10,9 @@ use rc_core::format::meta::{
     CollectionMeta, Environment, OpenApiSource, write_collection, write_environment, write_secrets,
 };
 use rc_core::format::write_request;
-use rc_core::fsops::slugify;
 use rc_core::model::Scripts;
 
+use crate::generate::slug;
 use crate::{Generated, OpenApiError, ReportItem, Snapshot, generate, load_spec};
 
 const DEFAULT_NAME: &str = "api";
@@ -45,13 +45,12 @@ impl ImportPlan {
     /// Read + generate; call off the UI thread.
     pub fn prepare(spec_path: &Path) -> Result<ImportPlan, OpenApiError> {
         let spec = load_spec(spec_path)?;
-        let title = spec
+        let name = spec
             .root()
             .pointer("/info/title")
             .and_then(|t| t.as_str())
-            .filter(|t| !t.trim().is_empty())
-            .unwrap_or(DEFAULT_NAME);
-        let name = slugify(title);
+            .and_then(slug)
+            .unwrap_or_else(|| DEFAULT_NAME.to_string());
         let generated = generate(&spec, &name);
         let spec_path = std::path::absolute(spec_path).map_err(|source| OpenApiError::Io {
             path: spec_path.to_path_buf(),

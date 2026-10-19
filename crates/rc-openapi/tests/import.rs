@@ -233,3 +233,21 @@ fn relative_source_cases() {
     );
     assert_eq!(relative_source(p("/a/b"), p("/spec.yaml")), "/spec.yaml");
 }
+
+#[test]
+fn title_without_letters_or_digits_names_folder_api() {
+    let tmp = TempDir::new().unwrap();
+    let spec = tmp.path().join("spec.yaml");
+    for title in ["'日本語'", "'!!!'"] {
+        fs::write(
+            &spec,
+            format!("openapi: 3.0.3\ninfo: {{title: {title}, version: '1'}}\npaths: {{}}\n"),
+        )
+        .unwrap();
+        assert_eq!(
+            ImportPlan::prepare(&spec).unwrap().folder_name(),
+            "api",
+            "{title}"
+        );
+    }
+}
