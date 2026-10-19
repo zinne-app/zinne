@@ -418,7 +418,7 @@ impl Workspace {
         }
     }
 
-    fn push_tab(
+    pub(crate) fn push_tab(
         &mut self,
         collection: CollectionId,
         location: Option<RelPath>,

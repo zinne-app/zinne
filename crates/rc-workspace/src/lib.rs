@@ -2,6 +2,7 @@
 
 pub mod body;
 pub mod commands;
+pub mod curl;
 pub mod disk;
 pub mod env_edit;
 pub mod finder;

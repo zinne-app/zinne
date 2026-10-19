@@ -1,0 +1,207 @@
+//! Workspace-level cURL operations: a new draft from a command, pasting a
+//! command over a tab's draft, and "Copy as cURL" with every variable resolved.
+
+use std::path::{Path, PathBuf};
+
+use rc_core::collection::{Collection, RelPath};
+use rc_core::inherit::resolve_effective;
+use rc_core::model::{Auth, Body, KeyValue, PartValue, Request};
+use rc_core::runtime::RuntimeVars;
+use rc_core::vars::VarContext;
+use rc_curl::{CurlError, CurlNotice, parse_curl, substitute_base_url, to_curl};
+use rc_http::HttpSettings;
+
+use crate::sent_mask::SentMask;
+use crate::workspace::{CollectionId, TabId, Workspace};
+
+/// The result of "Copy as cURL".
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CurlCopy {
+    pub text: String,
+    /// The command contains a secret value in plain text.
+    pub has_secret: bool,
+    /// Variables that could not be resolved, in first-seen order.
+    pub unresolved: Vec<String>,
+}
+
+/// The effective request of `request` at `location` with every variable
+/// resolved, file paths absolute against `collection.root` and the effective
+/// follow-redirects / skip-verify settings filled in from `defaults`.
+/// Also returns the unresolved variable names, in first-seen order.
+pub fn resolve_for_copy(
+    collection: &Collection,
+    location: &RelPath,
+    request: &Request,
+    env: Option<&str>,
+    runtime: &RuntimeVars,
+    defaults: &HttpSettings,
+) -> (Request, Vec<String>) {
+    let mut x = Resolver {
+        ctx: VarContext::new(collection, env, runtime),
+        root: &collection.root,
+        unresolved: Vec::new(),
+    };
+    // `Auth::Inherit` is resolved here.
+    let mut r = resolve_effective(collection, location, request).request;
+    r.name = x.text(&r.name);
+    r.url = x.text(&r.url);
+    x.pairs(&mut r.params);
+    x.pairs(&mut r.headers);
+    match &mut r.auth {
+        Auth::Inherit | Auth::None => {}
+        Auth::Bearer { token } => *token = x.text(token),
+        Auth::Basic { username, password } => {
+            *username = x.text(username);
+            *password = x.text(password);
+        }
+        Auth::ApiKey { key, value, .. } => {
+            *key = x.text(key);
+            *value = x.text(value);
+        }
+    }
+    match &mut r.body {
+        Body::None => {}
+        Body::Json(s) | Body::Text(s) | Body::Xml(s) => *s = x.text(s),
+        Body::FormUrlEncoded(list) => x.pairs(list),
+        Body::Multipart(parts) => {
+            for part in parts {
+                part.name = x.text(&part.name);
+                match &mut part.value {
+                    PartValue::Text(s) => *s = x.text(s),
+                    PartValue::File(p) => *p = x.path(p),
+                }
+            }
+        }
+        Body::File(p) => *p = x.path(p),
+    }
+    r.settings.follow_redirects = Some(r.settings.follow_redirects.unwrap_or(true));
+    r.settings.skip_tls_verify = Some(
+        r.settings
+            .skip_tls_verify
+            .unwrap_or(defaults.skip_tls_verify),
+    );
+    (r, x.unresolved)
+}
+
+struct Resolver<'a> {
+    ctx: VarContext<'a>,
+    root: &'a Path,
+    unresolved: Vec<String>,
+}
+
+impl Resolver<'_> {
+    fn text(&mut self, s: &str) -> String {
+        let done = self.ctx.interpolate(s);
+        for name in done.unresolved {
+            if !self.unresolved.contains(&name) {
+                self.unresolved.push(name);
+            }
+        }
+        done.text
+    }
+
+    fn pairs(&mut self, list: &mut [KeyValue]) {
+        for kv in list {
+            kv.name = self.text(&kv.name);
+            kv.value = self.text(&kv.value);
+        }
+    }
+
+    fn path(&mut self, p: &Path) -> PathBuf {
+        let resolved = PathBuf::from(self.text(&p.to_string_lossy()));
+        if resolved.is_absolute() {
+            resolved
+        } else {
+            self.root.join(resolved)
+        }
+    }
+}
+
+/// `"<METHOD> <url path>"`, or `"<METHOD> <host>"` when the path is `/`.
+fn request_name(request: &Request) -> String {
+    let method = request.method.as_str();
+    match url::Url::parse(&request.url) {
+        Ok(u) if u.path() == "/" || u.path().is_empty() => {
+            format!("{method} {}", u.host_str().unwrap_or(&request.url))
+        }
+        Ok(u) => format!("{method} {}", u.path()),
+        Err(_) => format!("{method} {}", request.url),
+    }
+}
+
+impl Workspace {
+    /// New unsaved draft tab in `c` from `command`, named per R18, with the
+    /// active environment's resolved `baseUrl` replaced by `{{baseUrl}}`. It
+    /// becomes the active tab.
+    pub fn new_draft_from_curl(
+        &mut self,
+        c: CollectionId,
+        command: &str,
+    ) -> Result<(TabId, Vec<CurlNotice>), CurlError> {
+        let mut import = parse_curl(command)?;
+        import.request.name = request_name(&import.request);
+        if let Some(open) = self.collection(c) {
+            let ctx = VarContext::new(&open.collection, open.active_env.as_deref(), &open.runtime);
+            if let Some((raw, _)) = ctx.lookup("baseUrl") {
+                let base = ctx.interpolate(&raw).text;
+                if let Some(notice) = substitute_base_url(&mut import.request, &base) {
+                    import.notices.push(notice);
+                }
+            }
+        }
+        let tab = self.push_tab(c, None, None, import.request);
+        Ok((tab, import.notices))
+    }
+
+    /// Replace the tab's method, url, params, headers, auth, body and settings
+    /// from `command` (R18); name, `source`, asserts, captures, scripts, the
+    /// location and `saved` stay, so the tab becomes dirty. A missing tab
+    /// gives `Ok(vec![])`.
+    pub fn replace_draft_from_curl(
+        &mut self,
+        tab: TabId,
+        command: &str,
+    ) -> Result<Vec<CurlNotice>, CurlError> {
+        if self.tab(tab).is_none() {
+            return Ok(Vec::new());
+        }
+        let import = parse_curl(command)?;
+        let parsed = import.request;
+        if let Some(t) = self.tab_mut(tab) {
+            let d = &mut t.draft;
+            d.method = parsed.method;
+            d.url = parsed.url;
+            d.params = parsed.params;
+            d.headers = parsed.headers;
+            d.auth = parsed.auth;
+            d.body = parsed.body;
+            d.settings = parsed.settings;
+        }
+        Ok(import.notices)
+    }
+
+    /// The tab's effective request as a cURL command with every variable
+    /// resolved. `None` for a missing tab or collection.
+    pub fn copy_as_curl(&self, tab: TabId) -> Option<CurlCopy> {
+        let t = self.tab(tab)?;
+        let open = self.collection(t.collection)?;
+        let location = t.effective_location();
+        let env = open.active_env.as_deref();
+        let (request, unresolved) = resolve_for_copy(
+            &open.collection,
+            &location,
+            &t.draft,
+            env,
+            &open.runtime,
+            &self.settings().http_settings(),
+        );
+        let has_secret =
+            !SentMask::compute(&open.collection, &location, &t.draft, env, &open.runtime)
+                .is_empty();
+        Some(CurlCopy {
+            text: to_curl(&request),
+            has_secret,
+            unresolved,
+        })
+    }
+}
