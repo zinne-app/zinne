@@ -810,3 +810,56 @@ fn stale_save_that_failed_reports_its_own_error() {
     assert!(matches!(ws.finish_save(done), Err(WorkspaceError::Save(_))));
     assert!(ws.tab(t).unwrap().is_dirty());
 }
+
+#[test]
+fn save_as_split_writes_off_thread_then_moves_the_tab() {
+    let (dir, mut ws) = setup();
+    let c = ws.open_collection(dir.path()).unwrap();
+    let t = ws.new_draft(c);
+    ws.update_draft(t, |r| r.url = "https://example.com/ping".into());
+    let before = ws.write_generation(c);
+    let job = ws.begin_save_as(t, p("users/ping.toml")).unwrap();
+    // `begin` records the write but touches no files.
+    assert_eq!(ws.write_generation(c), before + 1);
+    assert!(!p("users/ping.toml").to_path(dir.path()).exists());
+
+    let done = std::thread::spawn(move || job.run()).join().unwrap();
+    assert!(read(dir.path(), "users/ping.toml").contains("https://example.com/ping"));
+    assert!(ws.tab(t).unwrap().location.is_none());
+
+    ws.finish_save(done).unwrap();
+    let tab = ws.tab(t).unwrap();
+    assert_eq!(tab.location, Some(p("users/ping.toml")));
+    assert!(!tab.is_dirty());
+    let col = &ws.collection(c).unwrap().collection;
+    assert!(col.request(&p("users/ping.toml")).is_some());
+
+    // The next save goes through the fingerprint check.
+    ws.update_draft(t, |r| r.url = "https://example.com/pong".into());
+    ws.save_tab(t).unwrap();
+    assert!(read(dir.path(), "users/ping.toml").contains("https://example.com/pong"));
+}
+
+#[test]
+fn save_as_split_checks_before_and_never_overwrites() {
+    let (dir, mut ws) = setup();
+    let c = ws.open_collection(dir.path()).unwrap();
+    let t = ws.new_draft(c);
+    let before = ws.write_generation(c);
+    // A bad path is refused before anything is recorded.
+    let bad = ws.begin_save_as(t, p("users/.hidden.toml"));
+    assert!(
+        matches!(&bad, Err(WorkspaceError::Io(e)) if e.kind() == std::io::ErrorKind::InvalidInput)
+    );
+    assert_eq!(ws.write_generation(c), before);
+
+    // An existing file is found by the job, off the UI thread, and kept.
+    let job = ws.begin_save_as(t, p("users/list.toml")).unwrap();
+    let done = job.run();
+    let err = ws.finish_save(done).unwrap_err();
+    assert!(err.to_string().contains("already exists"), "{err}");
+    assert!(read(dir.path(), "users/list.toml").contains("List users"));
+    let tab = ws.tab(t).unwrap();
+    assert!(tab.location.is_none());
+    assert!(tab.is_dirty());
+}

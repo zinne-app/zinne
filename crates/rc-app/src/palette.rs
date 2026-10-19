@@ -78,8 +78,10 @@ pub fn applies(id: CommandId, s: Situation) -> bool {
         Cancel => s.running,
         SwitchEnvironment | EditEnvironment | ClearRuntimeValues | ShowCookies | ClearCookies
         | ReloadFromDisk => s.has_collection,
+        // Outside the sidebar, an unsaved draft in the current collection.
+        NewRequest => s.has_collection,
         // The sidebar acts on its selection; see `routes_to_sidebar`.
-        NewRequest | NewFolder | CloseCollection => s.selected != Selected::Nothing,
+        NewFolder | CloseCollection => s.selected != Selected::Nothing,
         RenameItem | DeleteItem | MoveItemUp | MoveItemDown => {
             matches!(s.selected, Selected::Folder | Selected::Request)
         }
@@ -94,8 +96,7 @@ pub fn routes_to_sidebar(id: CommandId) -> bool {
     use CommandId::*;
     matches!(
         id,
-        NewRequest
-            | NewFolder
+        NewFolder
             | CloseCollection
             | RenameItem
             | DuplicateItem

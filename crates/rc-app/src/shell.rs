@@ -1,33 +1,41 @@
 //! Layout C: a top bar (tab strip, environment slot), a hideable sidebar next
 //! to the main area, and the request editor with the response dock on the
-//! right or at the bottom.
+//! right or at the bottom. It also handles saving, opening collections and
+//! quitting (see `dialogs.rs`), and shows the conflict banner of a tab whose
+//! file changed on disk.
 
-use gpui_kit::component::notification::Notification;
+use std::path::PathBuf;
+
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{
-    ActiveTheme as _, WindowExt as _, h_flex, h_resizable, resizable_panel, v_flex, v_resizable,
+    ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, h_resizable, resizable_panel, v_flex,
+    v_resizable,
 };
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, WeakEntity,
-    Window, div, px,
+    InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _,
+    WeakEntity, Window, div, px,
 };
 use rc_workspace::commands::CommandId;
+use rc_workspace::disk::Resolution;
 use rc_workspace::env_edit::EnvEdit;
 use rc_workspace::settings::{DockSide, Settings, ThemeChoice};
-use rc_workspace::workspace::{RunState, TabId};
+use rc_workspace::workspace::{Conflict, RunState, TabId, WorkspaceError};
 
 use crate::actions::{
     Cancel, ClearCookies, ClearRuntimeValues, CloseTab, CommandPalette, EditEnvironment,
-    FindRequest, FocusUrl, NextTab, PrevTab, Send, ShowCookies, SwitchEnvironment, ThemeFrappe,
-    ThemeLatte, ThemeMacchiato, ThemeMocha, ThemeSystem, ToggleDockSide, ToggleSidebar, key_label,
+    FindRequest, FocusUrl, NewRequest, NextTab, OpenCollection, PrevTab, Quit, ReloadFromDisk,
+    Save, SaveAs, Send, ShowCookies, SwitchEnvironment, ThemeFrappe, ThemeLatte, ThemeMacchiato,
+    ThemeMocha, ThemeSystem, ToggleDockSide, ToggleSidebar, key_label,
 };
 use crate::cookies::{CookiesView, clear_cookies};
+use crate::dialogs::{PendingQuit, SaveAsDialog, error_note, finish_quit, open_quit_dialog};
 use crate::env::current_collection;
 use crate::env::editor::EnvEditor;
 use crate::env::switcher::EnvSwitcher;
 use crate::finder::Finder;
-use crate::model::WorkspaceModel;
+use crate::model::{ModelEvent, WorkspaceModel};
 use crate::palette::Palette;
 use crate::request::url_bar::UrlBar;
 use crate::request::{RequestEditor, TabBar, cycle_tab};
@@ -36,6 +44,8 @@ use crate::sidebar::Sidebar;
 use crate::theme::apply_theme;
 
 const SIDEBAR_WIDTH: f32 = 240.;
+/// How many recent collections the empty state lists.
+const RECENT_SHOWN: usize = 5;
 
 /// The window's root view, inside gpui-kit's `Root`.
 pub struct Shell {
@@ -50,6 +60,9 @@ pub struct Shell {
     palette: Option<WeakEntity<Palette>>,
     env_editor: Option<WeakEntity<EnvEditor>>,
     cookies: Option<WeakEntity<CookiesView>>,
+    save_as: Option<WeakEntity<SaveAsDialog>>,
+    /// Save All was picked on quit: the saves still running.
+    pending_quit: Option<PendingQuit>,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -69,11 +82,29 @@ impl Shell {
         let env_switcher = cx.new(|cx| EnvSwitcher::new(model.clone(), window, cx));
         let subscriptions = vec![
             cx.observe(&model, |_, _, cx| cx.notify()),
+            cx.subscribe(&model, |this, _, event, cx| {
+                if let ModelEvent::SaveFinished { tab, result } = event {
+                    this.save_finished(*tab, result, cx);
+                }
+            }),
             cx.observe_window_appearance(window, |this, window, cx| {
                 let choice = this.model.read(cx).ws.settings().theme;
                 apply_theme(choice, window, cx);
             }),
         ];
+        model.update(cx, |m, cx| m.watch_collections(cx));
+        // The close button asks about unsaved changes like Quit does.
+        let this = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |window, cx| {
+            this.update(cx, |shell, cx| {
+                if shell.model.read(cx).quitting() {
+                    return true;
+                }
+                shell.request_quit(window, cx);
+                false
+            })
+            .unwrap_or(true)
+        });
         Shell {
             model,
             sidebar,
@@ -86,6 +117,8 @@ impl Shell {
             palette: None,
             env_editor: None,
             cookies: None,
+            save_as: None,
+            pending_quit: None,
             focus,
             _subscriptions: subscriptions,
         }
@@ -119,6 +152,11 @@ impl Shell {
     /// The open cookies dialog, if any.
     pub fn cookies(&self) -> Option<Entity<CookiesView>> {
         self.cookies.as_ref()?.upgrade()
+    }
+
+    /// The open Save As dialog, if any.
+    pub fn save_as_dialog(&self) -> Option<Entity<SaveAsDialog>> {
+        self.save_as.as_ref()?.upgrade()
     }
 
     /// The open request finder, if any.
@@ -202,6 +240,182 @@ impl Shell {
         self.model.read(cx).ws.active_tab()
     }
 
+    /// ⌘N outside the sidebar: an unsaved draft in the current collection.
+    fn new_request(&mut self, _: &NewRequest, _: &mut Window, cx: &mut Context<Self>) {
+        let opened = self.model.update(cx, |m, cx| {
+            let c = current_collection(&m.ws)?;
+            m.ws.new_draft(c);
+            cx.notify();
+            Some(())
+        });
+        if opened.is_none() {
+            cx.propagate();
+        }
+    }
+
+    /// Save the active tab; a draft without a file asks where first.
+    fn save(&mut self, _: &Save, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.active_tab(cx) else {
+            return cx.propagate();
+        };
+        let ws = &self.model.read(cx).ws;
+        if ws.tab(tab).is_some_and(|t| t.location.is_none()) {
+            return self.open_save_as(tab, window, cx);
+        }
+        self.model.update(cx, |m, cx| m.queue_save(tab, cx));
+    }
+
+    fn save_as(&mut self, _: &SaveAs, window: &mut Window, cx: &mut Context<Self>) {
+        match self.active_tab(cx) {
+            Some(tab) => self.open_save_as(tab, window, cx),
+            None => cx.propagate(),
+        }
+    }
+
+    fn open_save_as(&mut self, tab: TabId, window: &mut Window, cx: &mut Context<Self>) {
+        let dialog = SaveAsDialog::open(self.model.clone(), tab, window, cx);
+        self.save_as = dialog.map(|d| d.downgrade());
+    }
+
+    fn resolve(&mut self, tab: TabId, how: Resolution, cx: &mut Context<Self>) {
+        self.model.update(cx, |m, cx| {
+            // Fails only for a tab that is gone.
+            m.ws.resolve_conflict(tab, how).ok();
+            cx.notify();
+        });
+    }
+
+    fn reload_from_disk(&mut self, _: &ReloadFromDisk, _: &mut Window, cx: &mut Context<Self>) {
+        self.model.update(cx, |m, cx| m.reload_all(cx));
+    }
+
+    /// Ask for a directory, then open it as a collection.
+    fn open_collection(&mut self, _: &OpenCollection, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Open Collection".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let root = match picked.await {
+                Ok(Ok(Some(paths))) => paths.into_iter().next(),
+                Ok(Err(e)) => {
+                    let note = error_note(format!("Could not ask for a folder: {e}"));
+                    cx.update(|window, cx| window.push_notification(note, cx))
+                        .ok();
+                    None
+                }
+                // Cancelled.
+                _ => None,
+            };
+            if let Some(root) = root {
+                this.update_in(cx, |shell, window, cx| shell.open_root(root, window, cx))
+                    .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Open the collection at `root` off the UI thread; failures become
+    /// notifications.
+    fn open_root(&mut self, root: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let shown = root.display().to_string();
+        let open = self
+            .model
+            .update(cx, |m, cx| m.open_in_background(root, cx));
+        cx.spawn_in(window, async move |_, cx| {
+            let message = match open.await {
+                Ok(Some(_)) => return,
+                Ok(None) => format!("Could not open {shown}: not a directory"),
+                Err(e) => e.to_string(),
+            };
+            cx.update(|window, cx| window.push_notification(error_note(message), cx))
+                .ok();
+        })
+        .detach();
+    }
+
+    fn quit(&mut self, _: &Quit, window: &mut Window, cx: &mut Context<Self>) {
+        self.request_quit(window, cx);
+    }
+
+    /// Quit, asking first when tabs have unsaved changes.
+    pub fn request_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let ws = &self.model.read(cx).ws;
+        if self.model.read(cx).quitting() {
+            return;
+        }
+        let dirty = ws.dirty_tabs().len();
+        if dirty == 0 {
+            return finish_quit(&self.model, cx);
+        }
+        let this = cx.entity().downgrade();
+        let model = self.model.clone();
+        open_quit_dialog(
+            dirty,
+            move |window, cx| {
+                this.update(cx, |shell, cx| shell.save_all_then_quit(window, cx))
+                    .ok();
+            },
+            move |_, cx| finish_quit(&model, cx),
+            window,
+            cx,
+        );
+    }
+
+    /// Save every tab with unsaved changes, then quit once all went through.
+    /// An unsaved draft has no file yet: Save As opens for it instead, and
+    /// the app stays open.
+    fn save_all_then_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let ws = &self.model.read(cx).ws;
+        let (located, drafts): (Vec<TabId>, Vec<TabId>) = ws
+            .dirty_tabs()
+            .into_iter()
+            .partition(|t| ws.tab(*t).is_some_and(|t| t.location.is_some()));
+        self.pending_quit = (drafts.is_empty() && !located.is_empty())
+            .then(|| PendingQuit::new(located.iter().copied()));
+        self.model.update(cx, |m, cx| {
+            for tab in &located {
+                m.queue_save(*tab, cx);
+            }
+        });
+        if let Some(&draft) = drafts.first() {
+            self.model.update(cx, |m, cx| {
+                m.ws.activate_tab(draft);
+                cx.notify();
+            });
+            // The quit prompt is still closing; open Save As after it.
+            let this = cx.entity().downgrade();
+            window.defer(cx, move |window, cx| {
+                this.update(cx, |shell, cx| shell.open_save_as(draft, window, cx))
+                    .ok();
+            });
+        } else if located.is_empty() {
+            finish_quit(&self.model, cx);
+        }
+    }
+
+    fn save_finished(
+        &mut self,
+        tab: TabId,
+        result: &Result<(), WorkspaceError>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(pending) = &mut self.pending_quit else {
+            return;
+        };
+        match pending.finished(tab, result) {
+            None => {}
+            Some(all_saved) => {
+                self.pending_quit = None;
+                if all_saved {
+                    finish_quit(&self.model, cx);
+                }
+            }
+        }
+    }
+
     fn send(&mut self, _: &Send, _: &mut Window, cx: &mut Context<Self>) {
         match self.active_tab(cx) {
             Some(tab) => self.model.update(cx, |m, cx| m.send(tab, cx)),
@@ -262,7 +476,7 @@ impl Shell {
         });
         cx.spawn_in(window, async move |_, cx| {
             if let Err(e) = save.await {
-                let note = Notification::error(format!("Could not save settings: {e}"));
+                let note = error_note(format!("Could not save settings: {e}"));
                 cx.update(|window, cx| window.push_notification(note, cx))
                     .ok();
             }
@@ -328,18 +542,21 @@ impl Shell {
 
     fn render_main(&self, cx: &mut Context<Self>) -> AnyElement {
         let ws = &self.model.read(cx).ws;
-        if ws.active_tab().is_none() {
-            return empty_state(
-                "empty-request",
-                format!("No request open ({})", hint(CommandId::NewRequest)),
-                cx,
-            );
-        }
+        let Some(active) = ws.active_tab() else {
+            return self.render_empty(cx);
+        };
+        let deleted = ws
+            .tab(active)
+            .and_then(|t| t.conflict.as_ref())
+            .map(|c| matches!(c, Conflict::Deleted));
+        let dock_side = ws.settings().dock;
+        let banner = deleted.map(|deleted| conflict_banner(active, deleted, cx));
         let editor = v_flex()
             .id("request-editor")
             .key_context("RequestTab")
             .test_support()
             .size_full()
+            .children(banner)
             .child(self.url_bar.clone())
             .child(div().flex_1().min_h_0().child(self.request_editor.clone()));
         let dock = div()
@@ -347,7 +564,7 @@ impl Shell {
             .test_support()
             .size_full()
             .child(self.response_dock.clone());
-        match ws.settings().dock {
+        match dock_side {
             DockSide::Right => h_resizable("editor-dock")
                 .child(resizable_panel().child(editor))
                 .child(resizable_panel().child(dock))
@@ -358,6 +575,107 @@ impl Shell {
                 .into_any_element(),
         }
     }
+}
+
+impl Shell {
+    /// No request open; with no collection open either, the recent
+    /// collections to reopen.
+    fn render_empty(&self, cx: &mut Context<Self>) -> AnyElement {
+        let text = format!("No request open ({})", hint(CommandId::NewRequest));
+        let ws = &self.model.read(cx).ws;
+        let recent: Vec<PathBuf> = if ws.collections().is_empty() {
+            let recent = &ws.settings().recent_collections;
+            recent.iter().take(RECENT_SHOWN).cloned().collect()
+        } else {
+            Vec::new()
+        };
+        if recent.is_empty() {
+            return empty_state("empty-request", text, cx);
+        }
+        let theme = cx.theme();
+        let (muted, hover) = (theme.muted_foreground, theme.list_hover);
+        let rows =
+            recent.into_iter().enumerate().map(|(ix, root)| {
+                let shown: SharedString = root.display().to_string().into();
+                div()
+                    .id(("recent", ix))
+                    .aria_label(shown.clone())
+                    .test_support()
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover))
+                    .child(shown)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_root(root.clone(), window, cx)
+                    }))
+            });
+        v_flex()
+            .size_full()
+            .items_center()
+            .justify_center()
+            .gap_4()
+            .child(
+                div()
+                    .id("empty-request")
+                    .aria_label(text.clone())
+                    .test_support()
+                    .text_color(muted)
+                    .child(text),
+            )
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(div().text_color(muted).child("Recent collections"))
+                    .children(rows),
+            )
+            .into_any_element()
+    }
+}
+
+/// Above the editor of a tab whose file changed or went away on disk.
+fn conflict_banner(tab: TabId, deleted: bool, cx: &mut Context<Shell>) -> impl IntoElement {
+    let (text, other_id, other_label) = if deleted {
+        ("This file was deleted on disk.", "conflict-close", "Close")
+    } else {
+        ("This file changed on disk.", "conflict-take", "Take disk")
+    };
+    let theme = cx.theme();
+    let button = |id: &'static str, label: &'static str, how: Resolution, primary: bool| {
+        let button = Button::new(SharedString::from(format!("{id}-button")))
+            .small()
+            .label(label)
+            .on_click(cx.listener(move |this, _, _, cx| this.resolve(tab, how, cx)));
+        div()
+            .id(id)
+            .aria_label(label)
+            .test_support()
+            .child(if primary { button.primary() } else { button })
+    };
+    h_flex()
+        .flex_none()
+        .gap_2()
+        .px_3()
+        .py_1()
+        .bg(theme.warning.opacity(0.15))
+        .border_b_1()
+        .border_color(theme.warning)
+        .child(
+            div()
+                .id("conflict-banner")
+                .aria_label(text)
+                .test_support()
+                .flex_1()
+                .child(text),
+        )
+        .child(button(
+            "conflict-keep",
+            "Keep mine",
+            Resolution::KeepMine,
+            true,
+        ))
+        .child(button(other_id, other_label, Resolution::TakeDisk, false))
 }
 
 pub(crate) fn hint(id: CommandId) -> String {
@@ -406,6 +724,12 @@ impl Render for Shell {
             .on_action(cx.listener(Self::clear_runtime_values))
             .on_action(cx.listener(Self::show_cookies))
             .on_action(cx.listener(Self::clear_cookies))
+            .on_action(cx.listener(Self::new_request))
+            .on_action(cx.listener(Self::save))
+            .on_action(cx.listener(Self::save_as))
+            .on_action(cx.listener(Self::open_collection))
+            .on_action(cx.listener(Self::reload_from_disk))
+            .on_action(cx.listener(Self::quit))
             .on_action(cx.listener(|this, _: &ThemeSystem, window, cx| {
                 this.set_theme(ThemeChoice::System, window, cx)
             }))

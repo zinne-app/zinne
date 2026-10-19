@@ -2,6 +2,7 @@
 
 pub mod actions;
 pub mod cookies;
+pub mod dialogs;
 pub mod env;
 pub mod finder;
 pub mod model;
@@ -11,3 +12,4 @@ pub mod response;
 pub mod shell;
 pub mod sidebar;
 pub mod theme;
+pub mod watch;

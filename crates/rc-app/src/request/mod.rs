@@ -13,7 +13,6 @@ use std::collections::HashSet;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::tab::{Tab as SubTabItem, TabBar as SubTabBar};
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
@@ -25,6 +24,7 @@ use rc_core::inherit::{InheritedHeader, inherited_auth, inherited_headers};
 use rc_core::model::{KeyValue, Request};
 use rc_workspace::workspace::{CloseOutcome, Tab, TabId, Workspace};
 
+use crate::dialogs::error_note;
 use crate::model::{ModelEvent, WorkspaceModel};
 use crate::sidebar::message_element;
 use asserts::{AssertsEditor, AssertsEvent};
@@ -114,9 +114,12 @@ impl TabBar {
             ModelEvent::RuntimeSaveFailed { error, .. } => {
                 format!("Could not save runtime values: {error}")
             }
+            ModelEvent::SettingsSaveFailed { error } => {
+                format!("Could not save settings: {error}")
+            }
             _ => return,
         };
-        window.push_notification(Notification::error(message), cx);
+        window.push_notification(error_note(message), cx);
     }
 
     /// Close the tab, asking first when it has unsaved edits: "Save" writes

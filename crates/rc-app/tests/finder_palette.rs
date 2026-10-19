@@ -279,12 +279,14 @@ fn applicability_rule() {
     assert!(!applies(CommandId::ReloadFromDisk, none));
     assert!(applies(CommandId::ReloadFromDisk, collection));
 
+    // R16b: New Request outside the sidebar opens a draft, so it only
+    // needs a collection.
+    assert!(!routes_to_sidebar(CommandId::NewRequest));
+    assert!(!applies(CommandId::NewRequest, none));
+    assert!(applies(CommandId::NewRequest, collection));
+
     // Sidebar commands act on its selection.
-    for id in [
-        CommandId::NewRequest,
-        CommandId::NewFolder,
-        CommandId::CloseCollection,
-    ] {
+    for id in [CommandId::NewFolder, CommandId::CloseCollection] {
         assert!(routes_to_sidebar(id), "{id:?}");
         assert!(!applies(id, collection), "{id:?}");
         for selected in [Selected::Collection, Selected::Folder, Selected::Request] {

@@ -25,7 +25,6 @@ fn main() {
             load_themes(cx);
             cx.bind_keys(keymap());
             cx.bind_keys(rc_app::sidebar::key_bindings());
-            cx.on_action(|_: &Quit, cx| cx.quit());
             cx.set_global(RunnerGlobal(app_runner));
 
             let recent = start.settings.recent_collections.first().cloned();
@@ -40,11 +39,20 @@ fn main() {
                 ..Default::default()
             };
             let shell_model = model.clone();
-            let (window, _shell) = gpui_kit::open_window(options, cx, |window, cx| {
+            let (window, shell) = gpui_kit::open_window(options, cx, |window, cx| {
                 cx.new(|cx| Shell::new(shell_model, window, cx))
             })
             .expect("failed to open the window");
             cx.activate(true);
+            // The shell handles Quit while it holds the focus; this catches it
+            // anywhere else. Either way unsaved changes are asked about first.
+            cx.on_action(move |_: &Quit, cx| {
+                window
+                    .update(cx, |_, window, cx| {
+                        shell.update(cx, |shell, cx| shell.request_quit(window, cx))
+                    })
+                    .ok();
+            });
 
             if let Some(message) = start.error {
                 window

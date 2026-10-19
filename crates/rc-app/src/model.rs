@@ -8,12 +8,15 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use gpui_kit::{AppContext as _, Context, EventEmitter, Global, Task};
 use rc_core::collection::{Collection, Folder, LoadError, Node, RelPath};
+use rc_workspace::disk::DiskSnapshot;
 use rc_workspace::env_edit::EnvEdit;
 use rc_workspace::runs::{RunTicket, Runner, RuntimeSave};
 use rc_workspace::settings::Settings;
 use rc_workspace::workspace::{
-    CollectionId, FileOp, LoadedCollection, TabId, Workspace, WorkspaceError,
+    CollectionId, FileOp, LoadedCollection, SaveJob, TabId, Workspace, WorkspaceError,
 };
+
+use crate::watch::Watch;
 
 /// The headless workspace plus where its settings are saved. `settings_path`
 /// is `None` when there is nowhere to save, or the settings file was
@@ -28,6 +31,9 @@ pub struct WorkspaceModel {
     /// reload never reads the disk while a write is under way.
     disk_ops: VecDeque<DiskOp>,
     disk_op_running: bool,
+    /// What the disk watcher knows per open collection (see `watch.rs`).
+    pub(crate) watches: HashMap<CollectionId, Watch>,
+    quitting: bool,
 }
 
 enum DiskOp {
@@ -40,6 +46,8 @@ enum DiskOp {
         delta: isize,
     },
     Save(TabId),
+    /// Save the tab's draft to a new file.
+    SaveAs(TabId, RelPath),
     Env(CollectionId, EnvEdit),
     /// Load the collection again and apply it, then open `open` in tabs.
     Reload {
@@ -83,6 +91,8 @@ pub enum ModelEvent {
         collection: CollectionId,
         error: String,
     },
+    /// The settings changed (a collection opened), but could not be saved.
+    SettingsSaveFailed { error: String },
 }
 
 impl EventEmitter<ModelEvent> for WorkspaceModel {}
@@ -174,7 +184,18 @@ impl WorkspaceModel {
             runtime_saves: Arc::default(),
             disk_ops: VecDeque::new(),
             disk_op_running: false,
+            watches: HashMap::new(),
+            quitting: false,
         }
+    }
+
+    /// The app decided to quit: the settings are being saved, then it exits.
+    pub fn quitting(&self) -> bool {
+        self.quitting
+    }
+
+    pub(crate) fn set_quitting(&mut self) {
+        self.quitting = true;
     }
 
     /// Queue a file operation on collection `c`. Each runs its disk work off
@@ -210,6 +231,14 @@ impl WorkspaceModel {
         self.next_disk_op(cx);
     }
 
+    /// Queue saving the tab's draft to a new file at `path` (never over an
+    /// existing one), like [`WorkspaceModel::queue_save`]; on success the tab
+    /// lives at `path`.
+    pub fn queue_save_as(&mut self, tab: TabId, path: RelPath, cx: &mut Context<Self>) {
+        self.disk_ops.push_back(DiskOp::SaveAs(tab, path));
+        self.next_disk_op(cx);
+    }
+
     /// Queue an edit of collection `c`'s variables. Its files are written off
     /// the UI thread, in turn with the other disk operations; runtime values
     /// it drops are then saved in order with every other runtime save.
@@ -232,14 +261,26 @@ impl WorkspaceModel {
                 let op = step_op(&self.ws, c, &path, delta);
                 self.start_file_op(c, op, cx)
             }
-            Some(DiskOp::Save(tab)) => self.start_save(tab, cx),
+            Some(DiskOp::Save(tab)) => {
+                let job = self.ws.begin_save(tab);
+                self.start_save(tab, job, cx)
+            }
+            Some(DiskOp::SaveAs(tab, path)) => {
+                let job = self.ws.begin_save_as(tab, path);
+                self.start_save(tab, job, cx)
+            }
             Some(DiskOp::Env(c, edit)) => self.start_env_edit(c, edit, cx),
             Some(DiskOp::Reload { c, open, retries }) => self.start_reload(c, open, retries, cx),
         }
     }
 
-    fn start_save(&mut self, tab: TabId, cx: &mut Context<Self>) {
-        let job = match self.ws.begin_save(tab) {
+    fn start_save(
+        &mut self,
+        tab: TabId,
+        job: Result<SaveJob, WorkspaceError>,
+        cx: &mut Context<Self>,
+    ) {
+        let job = match job {
             Ok(job) => job,
             Err(e) => {
                 if self.ws.tab(tab).is_some() {
@@ -412,7 +453,11 @@ impl WorkspaceModel {
         let root = collection.collection.root.clone();
         let generation = self.ws.write_generation(c);
         self.disk_op_running = true;
-        let load = cx.background_spawn(async move { Collection::load(&root) });
+        // Scanned first: a change made while loading shows up in the next poll.
+        let load = cx.background_spawn(async move {
+            let snapshot = DiskSnapshot::scan(&root);
+            (snapshot, Collection::load(&root))
+        });
         cx.spawn(async move |this, cx| {
             let loaded = load.await;
             this.update(cx, |m, cx| {
@@ -425,10 +470,14 @@ impl WorkspaceModel {
         .detach();
     }
 
+    /// Apply a reload that scanned the disk as `snapshot` before loading.
+    /// The watcher takes the snapshot as its baseline once the load is
+    /// applied, or failed to load (it is not reloaded again until the disk
+    /// changes again).
     fn apply_reload(
         &mut self,
         c: CollectionId,
-        loaded: Result<Collection, LoadError>,
+        (snapshot, loaded): (DiskSnapshot, Result<Collection, LoadError>),
         generation: u64,
         open: Vec<RelPath>,
         retries: u32,
@@ -437,6 +486,7 @@ impl WorkspaceModel {
         let fresh = match loaded {
             Ok(fresh) => fresh,
             Err(e) => {
+                self.reloaded(c, Some(snapshot));
                 if self.ws.collection(c).is_some() {
                     cx.emit(ModelEvent::ReloadFailed {
                         collection: c,
@@ -448,6 +498,7 @@ impl WorkspaceModel {
         };
         match self.ws.apply_reload_if_current(c, fresh, generation) {
             Ok(true) => {
+                self.reloaded(c, Some(snapshot));
                 for path in &open {
                     if self
                         .ws
@@ -465,11 +516,15 @@ impl WorkspaceModel {
                 open,
                 retries: retries - 1,
             }),
-            Ok(false) => cx.emit(ModelEvent::ReloadFailed {
-                collection: c,
-                error: io::Error::other("the collection kept changing while it was reloaded")
-                    .into(),
-            }),
+            Ok(false) => {
+                // The watcher tries again at its next poll.
+                self.reloaded(c, None);
+                cx.emit(ModelEvent::ReloadFailed {
+                    collection: c,
+                    error: io::Error::other("the collection kept changing while it was reloaded")
+                        .into(),
+                })
+            }
             // The collection was closed meanwhile.
             Err(_) => {}
         }
@@ -488,6 +543,23 @@ impl WorkspaceModel {
         cx.background_spawn(async move {
             saves.write_if_latest(&path, generation, || settings.save(&path))
         })
+    }
+
+    /// [`WorkspaceModel::save_settings`], emitting
+    /// [`ModelEvent::SettingsSaveFailed`] when it fails.
+    fn save_settings_reporting(&self, cx: &mut Context<Self>) {
+        let save = self.save_settings(cx);
+        cx.spawn(async move |this, cx| {
+            if let Err(e) = save.await {
+                this.update(cx, |_, cx| {
+                    cx.emit(ModelEvent::SettingsSaveFailed {
+                        error: e.to_string(),
+                    })
+                })
+                .ok();
+            }
+        })
+        .detach();
     }
 
     /// Send the tab's draft on the [`RunnerGlobal`] runtime. The result
@@ -543,8 +615,11 @@ impl WorkspaceModel {
         .detach();
     }
 
-    /// Load the collection at `root` off the UI thread, then open it.
-    /// Resolves to `None` when `root` is no longer a directory.
+    /// Load the collection at `root` off the UI thread, then open it, watch
+    /// it for changes on disk and save the settings with it first in the
+    /// recent list (a failed save emits [`ModelEvent::SettingsSaveFailed`]).
+    /// Resolves to `None` when `root` is no longer a directory, and fails for
+    /// a directory without `collection.toml`.
     pub fn open_in_background(
         &self,
         root: PathBuf,
@@ -555,6 +630,13 @@ impl WorkspaceModel {
             if !root.is_dir() {
                 return Ok(None);
             }
+            if !root.join("collection.toml").is_file() {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "Not a collection (no collection.toml)",
+                )
+                .into());
+            }
             LoadedCollection::load(&root, http).map(Some)
         });
         cx.spawn(async move |this, cx| {
@@ -564,6 +646,8 @@ impl WorkspaceModel {
             let id = this
                 .update(cx, |m, cx| {
                     let id = m.ws.open_loaded(loaded);
+                    m.watch_collections(cx);
+                    m.save_settings_reporting(cx);
                     cx.notify();
                     id
                 })

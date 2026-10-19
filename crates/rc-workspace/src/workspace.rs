@@ -472,21 +472,36 @@ impl Workspace {
         if self.collection(c).is_none() {
             return Err(no_collection(c));
         }
+        Ok(self.save_job(tab, c, Some(path.clone()), path, request, false))
+    }
+
+    /// Record the write and snapshot what a [`SaveJob`] needs. `c` must exist.
+    fn save_job(
+        &mut self,
+        tab: TabId,
+        c: CollectionId,
+        from: Option<RelPath>,
+        path: RelPath,
+        request: Request,
+        create: bool,
+    ) -> SaveJob {
         self.note_write(c);
-        let open = self.collection(c).expect("checked above");
-        Ok(SaveJob {
+        let open = self.collection(c).expect("checked by the caller");
+        SaveJob {
             tab,
             c,
             generation: open.write_generation,
             collection: Arc::clone(&open.collection),
+            from,
             path,
             request,
-        })
+            create,
+        }
     }
 
     /// Install the collection a [`SaveJob`] wrote through and record the
-    /// written request as the tab's saved version (edits made meanwhile stay
-    /// unsaved). Touches no files.
+    /// written request as the tab's saved version, at the written file (edits
+    /// made meanwhile stay unsaved). Touches no files.
     ///
     /// Refused with [`WorkspaceError::StaleSave`] when the workspace wrote
     /// files of the collection since the job began: the job's collection
@@ -506,10 +521,12 @@ impl Workspace {
         }
         // A reload that read the disk while the job ran must not apply.
         open.write_generation += 1;
+        // A tab moved meanwhile (renamed, saved elsewhere) keeps its place.
         if done.result.is_ok()
             && let Some(t) = self.tab_mut(done.tab)
-            && t.location.as_ref() == Some(&done.path)
+            && t.location == done.from
         {
+            t.location = Some(done.path);
             t.saved = Some(done.request);
         }
         match done.result {
@@ -521,30 +538,32 @@ impl Workspace {
 
     /// Write the tab's draft to a new file at `path` (never over an existing
     /// file); the tab then lives at `path`. The old file, if any, stays.
+    /// Touches the disk on the calling thread: the app runs the same three
+    /// steps split, [`Workspace::begin_save_as`], [`SaveJob::run`] off-thread,
+    /// then [`Workspace::finish_save`].
     pub fn save_tab_as(&mut self, tab: TabId, path: RelPath) -> Result<(), WorkspaceError> {
+        let done = self.begin_save_as(tab, path)?.run();
+        self.finish_save(done)
+    }
+
+    /// [`Workspace::begin_save`] for a new file at `path`: refuses a tab with
+    /// a pending conflict and a path that is not a valid request path. The
+    /// job refuses to overwrite an existing file. Saving as the tab's own
+    /// file is a plain save. Touches no files.
+    pub fn begin_save_as(&mut self, tab: TabId, path: RelPath) -> Result<SaveJob, WorkspaceError> {
         let t = self.tab(tab).ok_or_else(|| no_tab(tab))?;
         if t.conflict.is_some() {
             return Err(WorkspaceError::ConflictPending);
         }
         if t.location.as_ref() == Some(&path) {
-            return self.save_tab(tab);
+            return self.begin_save(tab);
         }
         path.validate_request_path()?;
-        let (c, draft) = (t.collection, t.draft.clone());
-        self.note_write(c);
-        let open = self.collection_mut(c).ok_or_else(|| no_collection(c))?;
-        if path
-            .to_path(&open.collection.root)
-            .symlink_metadata()
-            .is_ok()
-        {
-            return Err(already_exists(&path).into());
+        let (c, from, request) = (t.collection, t.location.clone(), t.draft.clone());
+        if self.collection(c).is_none() {
+            return Err(no_collection(c));
         }
-        Arc::make_mut(&mut open.collection).save_request_if_unchanged(&path, &draft)?;
-        let t = self.tab_mut(tab).expect("checked above");
-        t.location = Some(path);
-        t.saved = Some(draft);
-        Ok(())
+        Ok(self.save_job(tab, c, from, path, request, true))
     }
 
     pub fn close_tab(&mut self, tab: TabId) -> CloseOutcome {
@@ -705,8 +724,12 @@ pub struct SaveJob {
     c: CollectionId,
     generation: u64,
     collection: Arc<Collection>,
+    /// The tab's file when the save began.
+    from: Option<RelPath>,
     path: RelPath,
     request: Request,
+    /// A new file (save as): never written over an existing one.
+    create: bool,
 }
 
 /// What [`SaveJob::run`] did, for [`Workspace::finish_save`] to apply.
@@ -715,6 +738,7 @@ pub struct SaveDone {
     c: CollectionId,
     generation: u64,
     collection: Collection,
+    from: Option<RelPath>,
     path: RelPath,
     request: Request,
     result: Result<(), WorkspaceError>,
@@ -722,17 +746,29 @@ pub struct SaveDone {
 
 impl SaveJob {
     /// Write the request through an owned copy of the collection (copied
-    /// here, off the UI thread), refusing if the file changed on disk.
+    /// here, off the UI thread), refusing if the file changed on disk, or for
+    /// a save as, if the file exists.
     pub fn run(self) -> SaveDone {
         let mut collection = Arc::unwrap_or_clone(self.collection);
-        let result = collection
-            .save_request_if_unchanged(&self.path, &self.request)
-            .map_err(WorkspaceError::from);
+        let exists = self.create
+            && self
+                .path
+                .to_path(&collection.root)
+                .symlink_metadata()
+                .is_ok();
+        let result = if exists {
+            Err(already_exists(&self.path).into())
+        } else {
+            collection
+                .save_request_if_unchanged(&self.path, &self.request)
+                .map_err(WorkspaceError::from)
+        };
         SaveDone {
             tab: self.tab,
             c: self.c,
             generation: self.generation,
             collection,
+            from: self.from,
             path: self.path,
             request: self.request,
             result,
