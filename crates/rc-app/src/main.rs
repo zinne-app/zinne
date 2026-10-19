@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::time::Instant;
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::notification::Notification;
@@ -6,15 +7,18 @@ use gpui_kit::{
     App, AppContext as _, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size,
 };
 use rc_app::actions::{Quit, keymap};
-use rc_app::model::{RunnerGlobal, WorkspaceModel, load_settings};
+use rc_app::model::{RunnerGlobal, WorkspaceModel};
 use rc_app::shell::Shell;
+use rc_app::startup::{StartupEnv, StartupProbe, startup_settings};
 use rc_app::theme::load_themes;
 use rc_workspace::runs::Runner;
 use rc_workspace::settings::Settings;
 use rc_workspace::workspace::Workspace;
 
 fn main() {
-    let start = load_settings(Settings::default_path());
+    let started = Instant::now();
+    let env = StartupEnv::from_env();
+    let start = startup_settings(&env, Settings::default_path());
     let runner = Arc::new(Runner::new().expect("failed to start the HTTP runtime"));
     let app_runner = Arc::clone(&runner);
 
@@ -27,7 +31,12 @@ fn main() {
             cx.bind_keys(rc_app::sidebar::key_bindings());
             cx.set_global(RunnerGlobal(app_runner));
 
-            let recent = start.settings.recent_collections.first().cloned();
+            let recent = env.collection_to_open(&start.settings);
+            if env.measure {
+                // Only `RC_OPEN` is waited for: a remembered collection is
+                // not part of a cold start.
+                cx.set_global(StartupProbe::new(started, env.open.is_some()));
+            }
             let model = cx.new(|_| WorkspaceModel::new(Workspace::new(start.settings), start.path));
             let bounds = Bounds::centered(None, size(px(1200.), px(800.)), cx);
             let options = WindowOptions {
@@ -64,8 +73,16 @@ fn main() {
 
             if let Some(root) = recent {
                 let open = model.update(cx, |m, cx| m.open_in_background(root, cx));
+                let measured = env.measure && env.open.is_some();
                 cx.spawn(async move |cx| {
-                    if let Err(e) = open.await {
+                    let result = open.await;
+                    if measured && !matches!(result, Ok(Some(_))) {
+                        // Nothing will become interactive: say so and stop.
+                        println!("startup_error=could not open the collection");
+                        cx.update(|cx| cx.quit());
+                        return;
+                    }
+                    if let Err(e) = result {
                         let note = Notification::error(format!("Could not reopen collection: {e}"));
                         cx.update_window(window, |_, window, cx| {
                             window.push_notification(note, cx)

@@ -728,6 +728,8 @@ pub(crate) fn empty_state(id: &'static str, text: String, cx: &App) -> AnyElemen
 
 impl Render for Shell {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let has_collection = !self.model.read(cx).ws.collections().is_empty();
+        crate::startup::shell_rendered(has_collection, cx);
         let sidebar_visible = self.model.read(cx).ws.settings().sidebar_visible;
         let theme = cx.theme();
         let (background, foreground) = (theme.background, theme.foreground);

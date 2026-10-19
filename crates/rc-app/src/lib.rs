@@ -11,5 +11,6 @@ pub mod request;
 pub mod response;
 pub mod shell;
 pub mod sidebar;
+pub mod startup;
 pub mod theme;
 pub mod watch;
