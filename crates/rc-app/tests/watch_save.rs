@@ -723,3 +723,61 @@ fn save_all_ignores_tabs_closed_meanwhile(cx: &mut TestAppContext) {
     assert!(!read(&s, "auth/me.toml").contains("/me2"));
     assert!(quitting(&mut s));
 }
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn failed_reload_is_retried_and_reported_once(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let mut s = open(cx);
+    let t = open_tab(&mut s, "users/list.toml");
+    let text = read(&s, "users/list.toml").replace("/users", "/people");
+    fs::write(file(&s, "users/list.toml"), text).unwrap();
+    // The collection can't be read for a moment (a checkout, say). Changing
+    // permissions leaves the scanned modification times and sizes alone.
+    let collection = file(&s, "collection.toml");
+    fs::set_permissions(&collection, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read(&collection).is_ok() {
+        // Running as root: permissions don't stop the read.
+        fs::set_permissions(&collection, fs::Permissions::from_mode(0o644)).unwrap();
+        return;
+    }
+    let before = notifications(&mut s);
+    tick(&mut s);
+    assert_eq!(url(&mut s, t), "{{baseUrl}}/users");
+    assert_eq!(notifications(&mut s), before + 1);
+    // Still failing: tried again, not reported again.
+    tick(&mut s);
+    assert_eq!(notifications(&mut s), before + 1);
+
+    // Readable again without any other change: the next poll reloads.
+    fs::set_permissions(&collection, fs::Permissions::from_mode(0o644)).unwrap();
+    tick(&mut s);
+    assert_eq!(url(&mut s, t), "{{baseUrl}}/people");
+}
+
+#[gpui_kit::test]
+fn file_op_over_an_external_order_edit_is_refused_and_reloads(cx: &mut TestAppContext) {
+    let s = open(cx);
+    // Another editor reorders `auth`; the watcher hasn't polled yet.
+    let external = read(&s, "auth/_folder.toml").replace(
+        r#"order = ["login", "refresh"]"#,
+        r#"order = ["refresh", "login"]"#,
+    );
+    fs::write(file(&s, "auth/_folder.toml"), &external).unwrap();
+    let c = s.c;
+    s.model.update(s.vcx, |m, cx| {
+        let op = rc_workspace::workspace::FileOp::Reorder {
+            folder: p("auth"),
+            order: vec!["me".into()],
+        };
+        m.queue_file_op(c, op, cx);
+    });
+    s.vcx.run_until_parked();
+    assert_eq!(read(&s, "auth/_folder.toml"), external);
+    let order = s.model.read_with(s.vcx, |m, _| {
+        let col = &m.ws.collection(c).unwrap().collection;
+        col.folder_chain(&p("auth/x.toml"))[1].meta.order.clone()
+    });
+    assert_eq!(order, ["refresh", "login"]);
+}

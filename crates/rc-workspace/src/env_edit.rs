@@ -5,7 +5,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use indexmap::IndexMap;
-use rc_core::collection::Collection;
+use rc_core::collection::{Collection, RelPath};
 use rc_core::format::meta::{CollectionMeta, Environment};
 use rc_core::runtime::RuntimeVars;
 use rc_core::vars::{VarContext, VarSource, var_refs};
@@ -346,6 +346,15 @@ enum EnvWrite {
 }
 
 impl EnvWrite {
+    /// The file this write replaces.
+    fn file(&self) -> io::Result<RelPath> {
+        match self {
+            EnvWrite::Meta(_) => Ok(RelPath::from("collection.toml")),
+            EnvWrite::Env(env) => Collection::environment_file(&env.name),
+            EnvWrite::Secrets(env, _) => Collection::secrets_file(env),
+        }
+    }
+
     fn apply(&self, col: &mut Collection) -> io::Result<()> {
         match self {
             EnvWrite::Meta(meta) => col.save_collection_meta(meta),
@@ -400,14 +409,19 @@ pub struct EnvEditDone {
 
 impl EnvEditJob {
     /// Write the edit's files through an owned copy of the collection
-    /// (copied here, off the UI thread), stopping at the first failure.
+    /// (copied here, off the UI thread), stopping at the first failure. A
+    /// file changed on disk since it was loaded refuses the whole edit with
+    /// [`WorkspaceError::ChangedOnDisk`] before anything is written.
     pub fn run(self) -> EnvEditDone {
         let mut collection = self.collection.map(Arc::unwrap_or_clone);
         let result = match &mut collection {
+            // Every file is checked before the first is written, so an edit
+            // refused for a file changed on disk writes nothing at all.
             Some(col) => self
                 .writes
                 .iter()
-                .try_for_each(|w| w.apply(col))
+                .try_for_each(|w| col.ensure_unchanged(&w.file()?))
+                .and_then(|()| self.writes.iter().try_for_each(|w| w.apply(col)))
                 .map_err(WorkspaceError::from),
             None => Ok(()),
         };

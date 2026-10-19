@@ -33,6 +33,9 @@ pub struct WorkspaceModel {
     disk_op_running: bool,
     /// What the disk watcher knows per open collection (see `watch.rs`).
     pub(crate) watches: HashMap<CollectionId, Watch>,
+    /// The last reload failure reported per collection, so a load that keeps
+    /// failing at every poll is reported once.
+    reload_failures: HashMap<CollectionId, String>,
     quitting: bool,
 }
 
@@ -185,6 +188,7 @@ impl WorkspaceModel {
             disk_ops: VecDeque::new(),
             disk_op_running: false,
             watches: HashMap::new(),
+            reload_failures: HashMap::new(),
             quitting: false,
         }
     }
@@ -201,8 +205,9 @@ impl WorkspaceModel {
     /// Queue a file operation on collection `c`. Each runs its disk work off
     /// the UI thread, then applies to the workspace and emits
     /// [`ModelEvent::FileOpFinished`]. One refused because the collection
-    /// changed meanwhile triggers a reload. Operations on a collection closed
-    /// in the meantime are dropped silently.
+    /// changed meanwhile, or refused because a file it would write changed on
+    /// disk, triggers a reload. Operations on a collection closed in the
+    /// meantime are dropped silently.
     pub fn queue_file_op(&mut self, c: CollectionId, op: FileOp, cx: &mut Context<Self>) {
         self.disk_ops.push_back(DiskOp::File(c, op));
         self.next_disk_op(cx);
@@ -243,7 +248,8 @@ impl WorkspaceModel {
     /// the UI thread, in turn with the other disk operations; runtime values
     /// it drops are then saved in order with every other runtime save.
     /// [`ModelEvent::EnvEditFinished`] reports it. An edit refused because
-    /// the collection changed meanwhile triggers a reload. Edits of a
+    /// the collection changed meanwhile, or because a file it would write
+    /// changed on disk, triggers a reload. Edits of a
     /// collection closed in the meantime are dropped silently.
     pub fn queue_env_edit(&mut self, c: CollectionId, edit: EnvEdit, cx: &mut Context<Self>) {
         self.disk_ops.push_back(DiskOp::Env(c, edit));
@@ -335,7 +341,7 @@ impl WorkspaceModel {
                 m.disk_op_running = false;
                 if m.ws.collection(c).is_some() {
                     let (result, save) = m.ws.finish_env_edit(done);
-                    if matches!(result, Err(WorkspaceError::StaleEnvEdit)) {
+                    if needs_reload(&result) {
                         m.reload_next(c, Vec::new());
                     }
                     if let Some(save) = save {
@@ -395,7 +401,7 @@ impl WorkspaceModel {
                 if m.ws.collection(c).is_some() {
                     let opens = done.opens().cloned().into_iter().collect();
                     let result = m.ws.finish_file_op(done);
-                    if matches!(result, Err(WorkspaceError::StaleFileOp)) {
+                    if needs_reload(&result) {
                         m.reload_next(c, opens);
                     }
                     cx.emit(ModelEvent::FileOpFinished {
@@ -472,8 +478,8 @@ impl WorkspaceModel {
 
     /// Apply a reload that scanned the disk as `snapshot` before loading.
     /// The watcher takes the snapshot as its baseline once the load is
-    /// applied, or failed to load (it is not reloaded again until the disk
-    /// changes again).
+    /// applied. A failed load keeps the old baseline, so the watcher tries
+    /// again at its next poll; the same failure is reported once.
     fn apply_reload(
         &mut self,
         c: CollectionId,
@@ -486,8 +492,11 @@ impl WorkspaceModel {
         let fresh = match loaded {
             Ok(fresh) => fresh,
             Err(e) => {
-                self.reloaded(c, Some(snapshot));
-                if self.ws.collection(c).is_some() {
+                self.reloaded(c, None);
+                let message = e.to_string();
+                let repeated = self.reload_failures.get(&c) == Some(&message);
+                if self.ws.collection(c).is_some() && !repeated {
+                    self.reload_failures.insert(c, message);
                     cx.emit(ModelEvent::ReloadFailed {
                         collection: c,
                         error: e.into(),
@@ -499,6 +508,7 @@ impl WorkspaceModel {
         match self.ws.apply_reload_if_current(c, fresh, generation) {
             Ok(true) => {
                 self.reloaded(c, Some(snapshot));
+                self.reload_failures.remove(&c);
                 for path in &open {
                     if self
                         .ws
@@ -658,6 +668,18 @@ impl WorkspaceModel {
             Ok(Some(id))
         })
     }
+}
+
+/// Whether a finished file operation or variable edit leaves the collection
+/// behind the disk: it was raced by another write, or refused because a file
+/// it would write changed on disk.
+fn needs_reload<T>(result: &Result<T, WorkspaceError>) -> bool {
+    matches!(
+        result,
+        Err(WorkspaceError::StaleFileOp
+            | WorkspaceError::StaleEnvEdit
+            | WorkspaceError::ChangedOnDisk(_))
+    )
 }
 
 /// The reorder that moves `path` one place by `delta` among its siblings, or

@@ -602,3 +602,63 @@ fn stale_env_edit_reloads(cx: &mut TestAppContext) {
     assert!(other);
     assert!(!read(&s, ".local/state.toml").contains("runtime@x"));
 }
+
+#[gpui_kit::test]
+fn env_edit_over_an_external_edit_is_refused_and_reloads(cx: &mut TestAppContext) {
+    let s = open(cx, OVERRIDES, false);
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&events);
+    let _sub = s.vcx.update(|_, cx| {
+        cx.subscribe(&s.model, move |_, event: &ModelEvent, _| {
+            if let ModelEvent::EnvEditFinished { result, .. } = event {
+                sink.borrow_mut()
+                    .push(result.as_ref().map_err(|e| e.to_string()).err());
+            }
+        })
+    });
+    // Another editor changes the environment file; the watcher hasn't
+    // polled yet.
+    let env = s.dir.path().join("environments/local.toml");
+    let external =
+        read(&s, "environments/local.toml").replace("[vars]\n", "[vars]\nadded = \"elsewhere\"\n");
+    fs::write(&env, &external).unwrap();
+    let c = s.c;
+    s.model.update(s.vcx, |m, cx| {
+        let edit = EnvEdit::SetVar {
+            scope: VarScope::Environment("local".into()),
+            name: "email".into(),
+            value: "mine@x".into(),
+        };
+        m.queue_env_edit(c, edit, cx);
+    });
+    s.vcx.run_until_parked();
+    let message = "environments/local.toml changed on disk; reloaded — please redo the edit";
+    assert_eq!(*events.borrow(), [Some(message.to_string())]);
+    assert_eq!(read(&s, "environments/local.toml"), external);
+    // Reloaded: the external change shows, and the edit can be redone.
+    let added = s.model.read_with(s.vcx, |m, _| {
+        m.ws.env_rows(c, &VarScope::Environment("local".into()))
+            .into_iter()
+            .any(|r| r.name == "added")
+    });
+    assert!(added);
+    let mut s = s;
+    assert_eq!(
+        label(&mut s, "notification-message").as_deref(),
+        Some(format!("Could not change variables: {message}").as_str())
+    );
+    s.model.update(s.vcx, |m, cx| {
+        let edit = EnvEdit::SetVar {
+            scope: VarScope::Environment("local".into()),
+            name: "email".into(),
+            value: "mine@x".into(),
+        };
+        m.queue_env_edit(c, edit, cx);
+    });
+    s.vcx.run_until_parked();
+    let text = read(&s, "environments/local.toml");
+    assert!(
+        text.contains("mine@x") && text.contains("elsewhere"),
+        "{text}"
+    );
+}

@@ -6,7 +6,9 @@ use std::io;
 use std::path::Path;
 use std::sync::Arc;
 
-use rc_core::collection::{Collection, LoadError, LoadProblem, RelPath, SaveError};
+use rc_core::collection::{
+    Collection, LoadError, LoadProblem, RelPath, SaveError, changed_on_disk,
+};
 use rc_core::fsops::slugify;
 use rc_core::model::Request;
 use rc_core::runtime::RuntimeVars;
@@ -81,8 +83,15 @@ pub enum WorkspaceError {
     Load(#[from] LoadError),
     #[error(transparent)]
     Save(#[from] SaveError),
+    /// Any I/O error but [`WorkspaceError::ChangedOnDisk`]; `From<io::Error>`
+    /// sorts them.
     #[error(transparent)]
-    Io(#[from] io::Error),
+    Io(io::Error),
+    /// A collection, folder, environment or secrets file changed on disk
+    /// since it was loaded; nothing was written. The app reloads the
+    /// collection.
+    #[error("{} changed on disk; reloaded — please redo the edit", .0.as_str())]
+    ChangedOnDisk(RelPath),
     #[error(transparent)]
     Http(#[from] HttpError),
     #[error("unsaved draft needs a location")]
@@ -95,6 +104,15 @@ pub enum WorkspaceError {
     StaleSave,
     #[error("the collection changed while editing variables; reloading it from disk")]
     StaleEnvEdit,
+}
+
+impl From<io::Error> for WorkspaceError {
+    fn from(e: io::Error) -> Self {
+        match changed_on_disk(&e) {
+            Some(path) => WorkspaceError::ChangedOnDisk(path.clone()),
+            None => WorkspaceError::Io(e),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]

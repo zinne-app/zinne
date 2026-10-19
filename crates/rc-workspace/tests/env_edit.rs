@@ -374,3 +374,60 @@ fn set_secret_split_moves_the_value() {
     let rows = ws.env_rows(c, &local());
     assert!(rows.iter().find(|r| r.name == "email").unwrap().secret);
 }
+
+#[test]
+fn env_edit_refused_after_external_edit_writes_nothing() {
+    let (dir, mut ws, c) = setup();
+    let env = dir.path().join("environments/local.toml");
+    let external = fs::read_to_string(&env)
+        .unwrap()
+        .replace("[vars]\n", "[vars]\nadded = \"elsewhere\"\n");
+    fs::write(&env, &external).unwrap();
+    let secrets_before = read(dir.path(), ".local/secrets/local.toml");
+
+    // Making `email` secret writes the secrets file first: neither is written.
+    let err = ws.set_secret(c, "local", "email", true).unwrap_err();
+    assert!(
+        matches!(&err, WorkspaceError::ChangedOnDisk(p) if p.as_str() == "environments/local.toml"),
+        "{err:?}"
+    );
+    assert_eq!(
+        err.to_string(),
+        "environments/local.toml changed on disk; reloaded — please redo the edit"
+    );
+    assert_eq!(fs::read_to_string(&env).unwrap(), external);
+    assert_eq!(
+        read(dir.path(), ".local/secrets/local.toml"),
+        secrets_before
+    );
+    // The override stays: nothing changed.
+    assert_eq!(email_override(&ws, c).as_deref(), Some("runtime@x"));
+
+    // After a reload the edit goes through, keeping the external change.
+    ws.reload_collection(c).unwrap();
+    ws.set_var(c, &local(), "email", "new@x".into()).unwrap();
+    let text = fs::read_to_string(&env).unwrap();
+    assert!(
+        text.contains("added = \"elsewhere\"") && text.contains("new@x"),
+        "{text}"
+    );
+}
+
+#[test]
+fn file_op_refused_after_external_order_edit() {
+    let (dir, mut ws, c) = setup();
+    let file = dir.path().join("auth/_folder.toml");
+    let external = fs::read_to_string(&file).unwrap() + "# edited elsewhere\n";
+    fs::write(&file, &external).unwrap();
+    let err = ws
+        .file_op(
+            c,
+            rc_workspace::workspace::FileOp::Reorder {
+                folder: RelPath::from("auth"),
+                order: vec!["refresh".into(), "login".into()],
+            },
+        )
+        .unwrap_err();
+    assert!(matches!(err, WorkspaceError::ChangedOnDisk(_)), "{err:?}");
+    assert_eq!(fs::read_to_string(&file).unwrap(), external);
+}

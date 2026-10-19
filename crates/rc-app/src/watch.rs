@@ -2,7 +2,8 @@
 //! runs off the UI thread; a change queues a reload through the model's
 //! disk-op queue, so it never overlaps a write. Every reload scans before it
 //! loads, and that scan becomes the new baseline, so our own writes cause one
-//! reload (which changes nothing for clean tabs) and no more.
+//! reload (which changes nothing for clean tabs) and no more. A load that
+//! fails keeps the old baseline, so it is tried again at every poll.
 
 use std::time::Duration;
 
