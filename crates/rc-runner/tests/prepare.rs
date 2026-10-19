@@ -378,3 +378,25 @@ fn port_colon_is_not_a_path_param() {
     let p = run(req("{{baseUrl}}/a"), &[("baseUrl", "http://h:8080")]).unwrap();
     assert_eq!(p.request.url, "http://h:8080/a");
 }
+
+#[test]
+fn repeated_path_param_uses_one_value() {
+    let mut r = req("http://h/:id/x/:id");
+    r.path_params = vec![kv("id", "{{$guid}}", true)];
+    let url = run(r, &[]).unwrap().request.url;
+    let parts: Vec<&str> = url.split('/').collect();
+    assert_eq!(parts[3], parts[5], "{url}");
+    assert!(!parts[3].is_empty(), "{url}");
+}
+
+#[test]
+fn path_param_values_that_look_like_structure_stay_one_segment() {
+    let mut r = req("http://h/:a/:b/:c");
+    r.path_params = vec![
+        kv("a", "x?y", true),
+        kv("b", "50%", true),
+        kv("c", "{{other}}", true),
+    ];
+    let p = run(r, &[]).unwrap();
+    assert_eq!(p.request.url, "http://h/x%3Fy/50%25/%7B%7Bother%7D%7D");
+}

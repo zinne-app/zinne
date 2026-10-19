@@ -78,13 +78,17 @@ pub fn prepare(
     };
 
     // Path params go into the template first, so a value is never interpolated twice.
-    let rows = path_param_rows(&req.url, &req.path_params);
+    // Interpolate each value once, so a repeated name gets one value (`{{$guid}}`).
+    let values: std::collections::HashMap<String, String> =
+        path_param_rows(&req.url, &req.path_params)
+            .into_iter()
+            .map(|kv| {
+                let value = it.text(&kv.value);
+                (kv.name, value)
+            })
+            .collect();
     let tpl = substitute_path_params(&req.url, |name| {
-        let raw = rows
-            .iter()
-            .find(|kv| kv.name == name)
-            .map_or("", |kv| &kv.value);
-        it.text(raw)
+        values.get(name).cloned().unwrap_or_default()
     });
     let mut url_text = it.text(&tpl);
     let params = it.pairs(&req.params);

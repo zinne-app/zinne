@@ -45,14 +45,15 @@ pub fn resolve_for_copy(
     // `Auth::Inherit` is resolved here.
     let mut r = resolve_effective(collection, location, request).request;
     r.name = x.text(&r.name);
-    let rows = path_param_rows(&r.url, &r.path_params);
-    let tpl = substitute_path_params(&r.url, |name| {
-        let raw = rows
-            .iter()
-            .find(|kv| kv.name == name)
-            .map_or("", |kv| &kv.value);
-        x.text(raw)
-    });
+    // Interpolate each value once, so a repeated name gets one value (`{{$guid}}`).
+    let values: std::collections::HashMap<String, String> = path_param_rows(&r.url, &r.path_params)
+        .into_iter()
+        .map(|kv| {
+            let value = x.text(&kv.value);
+            (kv.name, value)
+        })
+        .collect();
+    let tpl = substitute_path_params(&r.url, |name| values.get(name).cloned().unwrap_or_default());
     r.url = x.text(&tpl);
     r.path_params.clear();
     x.pairs(&mut r.params);
