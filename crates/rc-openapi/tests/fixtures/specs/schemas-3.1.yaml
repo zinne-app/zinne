@@ -1,0 +1,100 @@
+openapi: "3.1.0"
+info: {title: Schemas, version: "1"}
+paths: {}
+components:
+  schemas:
+    Str: {type: string}
+    Int: {type: integer}
+    Num: {type: number}
+    Bool: {type: boolean}
+    DateTime: {type: string, format: date-time}
+    Date: {type: string, format: date}
+    Email: {type: string, format: email}
+    Uuid: {type: string, format: uuid}
+    Uri: {type: string, format: uri}
+    Url: {type: string, format: url}
+    Binary: {type: string, format: binary}
+    Byte: {type: string, format: byte}
+    OtherFormat: {type: string, format: hostname}
+    ExampleWins: {type: string, example: ex, default: dflt, enum: [first]}
+    DefaultWins: {type: string, default: dflt, enum: [first]}
+    EnumFirst: {type: string, enum: [first, second]}
+    ConstValue: {type: string, const: fixed, default: dflt}
+    NullableInt:
+      type: [integer, "null"]
+    NullableEnum:
+      type: [string, "null"]
+      enum: [a, b]
+    OnlyNull: {type: "null"}
+    Pet:
+      type: object
+      required: [name, id, ghost]
+      properties:
+        id: {type: integer}
+        name: {type: string}
+        tag: {type: string}
+    NoRequired:
+      type: object
+      properties:
+        id: {type: integer}
+    NoType:
+      required: [a]
+      properties:
+        a: {type: boolean}
+    ItemsOnly:
+      items: {type: integer}
+    PetList:
+      type: array
+      items: {$ref: "#/components/schemas/Pet"}
+    Node:
+      type: object
+      required: [value, children]
+      properties:
+        value: {type: string}
+        children:
+          type: array
+          items: {$ref: "#/components/schemas/Node"}
+    A:
+      type: object
+      required: [b]
+      properties:
+        b: {$ref: "#/components/schemas/B"}
+    B:
+      type: object
+      required: [a, list]
+      properties:
+        a: {$ref: "#/components/schemas/A"}
+        list:
+          type: array
+          items: {$ref: "#/components/schemas/A"}
+    Base:
+      type: object
+      required: [id]
+      properties:
+        id: {type: integer}
+    Extended:
+      allOf:
+        - $ref: "#/components/schemas/Base"
+        - type: object
+          required: [label]
+          properties:
+            label: {type: string}
+    OneOfNull:
+      oneOf:
+        - {type: "null"}
+        - {type: string, format: email}
+        - {type: integer}
+    AnyOfRef:
+      anyOf:
+        - $ref: "#/components/schemas/Pet"
+        - {type: string}
+    BrokenField:
+      type: object
+      required: [x]
+      properties:
+        x: {$ref: "#/components/schemas/Missing"}
+    RemoteField:
+      type: object
+      required: [x]
+      properties:
+        x: {$ref: "https://example.com/s.yaml#/Thing"}
