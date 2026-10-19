@@ -5,6 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use gpui_kit::{AppContext as _, Context, EventEmitter, Global, Task};
 use rc_core::collection::{Collection, Folder, LoadError, Node, RelPath};
@@ -36,8 +37,25 @@ pub struct WorkspaceModel {
     /// The last reload failure reported per collection, so a load that keeps
     /// failing at every poll is reported once.
     reload_failures: HashMap<CollectionId, String>,
+    /// Runtime saves started and not yet landed.
+    runtime_saves_running: usize,
     quitting: bool,
+    exit: Exit,
 }
+
+/// How far quitting got.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Exit {
+    Running,
+    /// Waiting for the settings save and the disk work in flight.
+    Waiting {
+        settings_saved: bool,
+    },
+    Exited,
+}
+
+/// How long quitting waits for disk work in flight before exiting anyway.
+const QUIT_TIMEOUT: Duration = Duration::from_secs(5);
 
 enum DiskOp {
     File(CollectionId, FileOp),
@@ -189,7 +207,9 @@ impl WorkspaceModel {
             disk_op_running: false,
             watches: HashMap::new(),
             reload_failures: HashMap::new(),
+            runtime_saves_running: 0,
             quitting: false,
+            exit: Exit::Running,
         }
     }
 
@@ -198,8 +218,73 @@ impl WorkspaceModel {
         self.quitting
     }
 
-    pub(crate) fn set_quitting(&mut self) {
+    /// The app asked the platform to exit (see [`WorkspaceModel::quit_when_idle`]).
+    pub fn exited(&self) -> bool {
+        self.exit == Exit::Exited
+    }
+
+    /// Quit: save the settings off the UI thread, then exit once the queued
+    /// disk operations and the runtime saves in flight have landed, so no
+    /// write is cut off. After [`QUIT_TIMEOUT`] it exits anyway, noting what
+    /// was left on stderr.
+    pub(crate) fn quit_when_idle(&mut self, cx: &mut Context<Self>) {
+        if self.exit != Exit::Running {
+            return;
+        }
         self.quitting = true;
+        self.exit = Exit::Waiting {
+            settings_saved: false,
+        };
+        let save = self.save_settings(cx);
+        cx.spawn(async move |this, cx| {
+            if let Err(e) = save.await {
+                eprintln!("Could not save settings: {e}");
+            }
+            this.update(cx, |m, cx| {
+                m.exit = Exit::Waiting {
+                    settings_saved: true,
+                };
+                m.exit_if_idle(cx);
+            })
+            .ok();
+        })
+        .detach();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(QUIT_TIMEOUT).await;
+            this.update(cx, |m, cx| {
+                if matches!(m.exit, Exit::Waiting { .. }) {
+                    eprintln!(
+                        "Quitting after {}s with {} disk operation(s) and {} runtime save(s) unfinished",
+                        QUIT_TIMEOUT.as_secs(),
+                        m.disk_ops.len() + usize::from(m.disk_op_running),
+                        m.runtime_saves_running,
+                    );
+                    m.exit(cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Exit if quitting waits for nothing more.
+    fn exit_if_idle(&mut self, cx: &mut Context<Self>) {
+        let idle =
+            !self.disk_op_running && self.disk_ops.is_empty() && self.runtime_saves_running == 0;
+        if idle
+            && self.exit
+                == (Exit::Waiting {
+                    settings_saved: true,
+                })
+        {
+            self.exit(cx);
+        }
+    }
+
+    fn exit(&mut self, cx: &mut Context<Self>) {
+        self.exit = Exit::Exited;
+        cx.notify();
+        cx.quit();
     }
 
     /// Queue a file operation on collection `c`. Each runs its disk work off
@@ -261,7 +346,7 @@ impl WorkspaceModel {
             return;
         }
         match self.disk_ops.pop_front() {
-            None => {}
+            None => self.exit_if_idle(cx),
             Some(DiskOp::File(c, op)) => self.start_file_op(c, Some(op), cx),
             Some(DiskOp::Step { c, path, delta }) => {
                 let op = step_op(&self.ws, c, &path, delta);
@@ -364,9 +449,10 @@ impl WorkspaceModel {
     /// UI thread. Call it right after taking the snapshot: the gate lets
     /// only the newest snapshot land, whatever order the writes finish in.
     /// A failed write emits [`ModelEvent::RuntimeSaveFailed`].
-    fn save_runtime(&self, c: CollectionId, save: RuntimeSave, cx: &mut Context<Self>) {
+    fn save_runtime(&mut self, c: CollectionId, save: RuntimeSave, cx: &mut Context<Self>) {
         let order = Arc::clone(&self.runtime_saves);
         let generation = order.begin(&save.root);
+        self.runtime_saves_running += 1;
         cx.spawn(async move |this, cx| {
             let written = cx
                 .background_spawn(async move {
@@ -374,15 +460,17 @@ impl WorkspaceModel {
                     order.write_if_latest(&root, generation, || save.run())
                 })
                 .await;
-            if let Err(e) = written {
-                this.update(cx, |_, cx| {
+            this.update(cx, |m, cx| {
+                m.runtime_saves_running -= 1;
+                if let Err(e) = written {
                     cx.emit(ModelEvent::RuntimeSaveFailed {
                         collection: c,
                         error: e.to_string(),
-                    })
-                })
-                .ok();
-            }
+                    });
+                }
+                m.exit_if_idle(cx);
+            })
+            .ok();
         })
         .detach();
     }

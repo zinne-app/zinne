@@ -282,17 +282,8 @@ impl PendingQuit {
     }
 }
 
-/// Quit: save the settings off the UI thread, then exit.
+/// Quit: save the settings off the UI thread, let the disk work in flight
+/// land (see [`WorkspaceModel::quit_when_idle`]), then exit.
 pub(crate) fn finish_quit(model: &Entity<WorkspaceModel>, cx: &mut App) {
-    let save = model.update(cx, |m, cx| {
-        m.set_quitting();
-        m.save_settings(cx)
-    });
-    cx.spawn(async move |cx| {
-        if let Err(e) = save.await {
-            eprintln!("Could not save settings: {e}");
-        }
-        cx.update(|cx| cx.quit());
-    })
-    .detach();
+    model.update(cx, |m, cx| m.quit_when_idle(cx));
 }

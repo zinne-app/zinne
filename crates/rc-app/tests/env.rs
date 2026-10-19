@@ -662,3 +662,44 @@ fn env_edit_over_an_external_edit_is_refused_and_reloads(cx: &mut TestAppContext
         "{text}"
     );
 }
+
+#[gpui_kit::test]
+fn quit_waits_for_queued_disk_work(cx: &mut TestAppContext) {
+    let s = open(cx, OVERRIDES, false);
+    let c = s.c;
+    let state = s.dir.path().join(".local/state.toml");
+    let env = s.dir.path().join("environments/local.toml");
+    // What the disk holds at the moment the app exits.
+    let at_exit = Rc::new(RefCell::new(None));
+    let sink = Rc::clone(&at_exit);
+    let (state_file, env_file) = (state.clone(), env.clone());
+    let _sub = s.vcx.update(|_, cx| {
+        cx.observe(&s.model, move |model, cx| {
+            if model.read(cx).exited() && sink.borrow().is_none() {
+                *sink.borrow_mut() = Some((
+                    fs::read_to_string(&env_file).unwrap(),
+                    fs::read_to_string(&state_file).unwrap(),
+                ));
+            }
+        })
+    });
+    let (model, shell) = (s.model.clone(), s.shell.clone());
+    s.vcx.update(|window, cx| {
+        // The edit writes the environment file, then drops the override
+        // from state.toml; both run after Quit.
+        model.update(cx, |m, cx| {
+            let edit = EnvEdit::SetVar {
+                scope: VarScope::Environment("local".into()),
+                name: "email".into(),
+                value: "last@x".into(),
+            };
+            m.queue_env_edit(c, edit, cx);
+        });
+        shell.update(cx, |shell, cx| shell.request_quit(window, cx));
+    });
+    assert!(s.model.read_with(s.vcx, |m, _| m.quitting() && !m.exited()));
+    s.vcx.run_until_parked();
+    let (env_text, state_text) = at_exit.borrow().clone().expect("the app exits");
+    assert!(env_text.contains("last@x"), "{env_text}");
+    assert!(!state_text.contains("runtime@x"), "{state_text}");
+}
