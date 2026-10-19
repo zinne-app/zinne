@@ -4,6 +4,7 @@
 //! through the model's disk queue (D1). Nothing is written before Apply.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
@@ -58,7 +59,8 @@ enum Failure {
 }
 
 struct Preview {
-    plan: SyncPlan,
+    /// Shared with a queued Apply rather than copied on the UI thread.
+    plan: Arc<SyncPlan>,
     /// Targets open with unsaved edits (R13).
     dirty: Vec<RelPath>,
     selected: Option<OpRef>,
@@ -305,7 +307,7 @@ impl SyncView {
                     let dirty = ws.dirty_paths(self.collection, &plan.target_paths());
                     let selected = default_selection(&plan);
                     self.stage = Stage::Preview(Box::new(Preview {
-                        plan,
+                        plan: Arc::new(plan),
                         dirty,
                         selected,
                         applying: false,
@@ -330,7 +332,7 @@ impl SyncView {
             return;
         }
         p.applying = true;
-        let plan = p.plan.clone();
+        let plan = Arc::clone(&p.plan);
         self.model
             .update(cx, |m, cx| m.queue_openapi_apply(c, plan, choices, cx));
         cx.notify();

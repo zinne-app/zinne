@@ -3,6 +3,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use rc_core::collection::{ChangedOnDisk, RelPath};
 use rc_openapi::{ApplyError, Choices, ImportPlan, RemovedChoice, SyncPlan};
@@ -110,12 +111,17 @@ fn preview_then_apply_updates_disk_and_tabs() {
     assert_eq!(limit(&ws.tab(t).unwrap().draft), Some("10"));
     let generation = ws.write_generation(c);
 
-    let plan = preview(&ws, c, &v2);
+    let plan = Arc::new(preview(&ws, c, &v2));
     // The preview is read-only: no write recorded.
     assert_eq!(ws.write_generation(c), generation);
     assert_eq!(plan.changed.len(), 1);
 
-    let job = ws.begin_openapi_apply(c, plan, Choices::default()).unwrap();
+    // The job shares the previewed plan; nothing is copied on this thread.
+    let job = ws
+        .begin_openapi_apply(c, Arc::clone(&plan), Choices::default())
+        .unwrap();
+    assert_eq!(Arc::strong_count(&plan), 2);
+    drop(plan);
     let done = std::thread::spawn(move || job.run()).join().unwrap();
     assert_eq!(done.collection_id(), c);
     let summary = ws.finish_openapi_apply(done).unwrap();

@@ -75,7 +75,7 @@ enum DiskOp {
     SaveAs(TabId, RelPath),
     Env(CollectionId, EnvEdit),
     /// Apply an OpenAPI sync plan with the user's picks (D1).
-    OpenApiApply(CollectionId, Box<SyncPlan>, Choices),
+    OpenApiApply(CollectionId, Arc<SyncPlan>, Choices),
     /// Load the collection again and apply it, then open `open` in tabs.
     Reload {
         c: CollectionId,
@@ -364,12 +364,12 @@ impl WorkspaceModel {
     pub fn queue_openapi_apply(
         &mut self,
         c: CollectionId,
-        plan: SyncPlan,
+        plan: Arc<SyncPlan>,
         choices: Choices,
         cx: &mut Context<Self>,
     ) {
         self.disk_ops
-            .push_back(DiskOp::OpenApiApply(c, Box::new(plan), choices));
+            .push_back(DiskOp::OpenApiApply(c, plan, choices));
         self.next_disk_op(cx);
     }
 
@@ -394,7 +394,7 @@ impl WorkspaceModel {
             }
             Some(DiskOp::Env(c, edit)) => self.start_env_edit(c, edit, cx),
             Some(DiskOp::OpenApiApply(c, plan, choices)) => {
-                self.start_openapi_apply(c, *plan, choices, cx)
+                self.start_openapi_apply(c, plan, choices, cx)
             }
             Some(DiskOp::Reload { c, open, retries }) => self.start_reload(c, open, retries, cx),
         }
@@ -483,7 +483,7 @@ impl WorkspaceModel {
     fn start_openapi_apply(
         &mut self,
         c: CollectionId,
-        plan: SyncPlan,
+        plan: Arc<SyncPlan>,
         choices: Choices,
         cx: &mut Context<Self>,
     ) {

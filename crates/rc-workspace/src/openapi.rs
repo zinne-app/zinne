@@ -70,10 +70,11 @@ impl Workspace {
 
     /// Snapshot what Apply needs, recording the write so an in-flight reload
     /// is recognised as stale. Touches no files.
+    /// The plan may be shared (`Arc`), so the caller's copy isn't cloned here.
     pub fn begin_openapi_apply(
         &mut self,
         c: CollectionId,
-        plan: SyncPlan,
+        plan: impl Into<Arc<SyncPlan>>,
         choices: Choices,
     ) -> Result<ApplyJob, WorkspaceError> {
         self.note_write(c);
@@ -82,7 +83,7 @@ impl Workspace {
             c,
             generation: open.write_generation,
             collection: Arc::clone(&open.collection),
-            plan,
+            plan: plan.into(),
             choices,
         })
     }
@@ -161,7 +162,7 @@ pub struct ApplyJob {
     c: CollectionId,
     generation: u64,
     collection: Arc<Collection>,
-    plan: SyncPlan,
+    plan: Arc<SyncPlan>,
     choices: Choices,
 }
 
