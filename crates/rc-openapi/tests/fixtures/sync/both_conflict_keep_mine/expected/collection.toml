@@ -1,0 +1,10 @@
+version = 1
+name = "Shop"
+
+[vars]
+baseUrl = "https://api.shop.test"
+
+[[openapi]]
+name = "shop"
+source = "../v2.yaml"
+snapshot = ".openapi/shop.yaml"

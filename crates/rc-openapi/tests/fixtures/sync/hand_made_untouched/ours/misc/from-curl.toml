@@ -1,0 +1,9 @@
+name = "GET /items"
+method = "GET"
+url = "https://api.shop.test/items"
+
+[params]
+limit = "5"
+
+[headers]
+Accept = "application/json"

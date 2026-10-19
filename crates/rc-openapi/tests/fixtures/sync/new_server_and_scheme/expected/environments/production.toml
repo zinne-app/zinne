@@ -1,0 +1,3 @@
+secrets = ["token"]
+[vars]
+baseUrl = "https://api.shop.test"

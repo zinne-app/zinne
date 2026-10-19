@@ -1,0 +1,8 @@
+# Get one item; kept by hand.
+name = "Get item"
+method = "GET"
+url = "{{baseUrl}}/items/{{id}}"   # id from the list
+
+[source]
+openapi = "shop"
+operation = "getItem"

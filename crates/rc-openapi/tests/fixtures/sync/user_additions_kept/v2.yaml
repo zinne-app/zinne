@@ -1,0 +1,41 @@
+openapi: 3.0.3
+info:
+  title: Shop
+  version: '1'
+servers:
+  - url: https://api.shop.test
+    description: Production
+paths:
+  /items:
+    get:
+      operationId: listItems
+      summary: List items
+      tags: [items]
+      parameters:
+        - {name: limit, in: query, schema: {type: integer, default: 10}}
+      responses: {'200': {description: ok}}
+    post:
+      operationId: createItem
+      summary: Create item
+      tags: [items]
+      parameters:
+        - {name: X-Request-Id, in: header, required: true, schema: {type: string, example: xyz}}
+      requestBody:
+        content:
+          application/json:
+            example: {name: widget}
+      responses: {'200': {description: ok}}
+  /items/{id}:
+    get:
+      operationId: getItem
+      summary: Get item
+      tags: [items]
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+      responses: {'200': {description: ok}}
+  /orders:
+    get:
+      operationId: listOrders
+      summary: List orders
+      tags: [orders]
+      responses: {'200': {description: ok}}

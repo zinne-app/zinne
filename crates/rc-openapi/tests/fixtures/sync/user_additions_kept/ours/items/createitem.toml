@@ -1,0 +1,33 @@
+# Creates an item; my notes stay here.
+name = "Create item"
+method = "POST"
+url = "{{baseUrl}}/items"
+
+[headers]
+X-Request-Id = "abc"
+X-Trace = "on"   # added by hand
+
+[body]
+type = "json"
+content = '''
+{
+  "name": "widget"
+}'''
+
+[[assert]]
+expr = "res.status"
+op = "eq"
+value = 201
+
+[[capture]]
+var = "itemId"
+from = "res.body.id"
+
+[script]
+post = '''
+console.log("created");
+'''
+
+[source]
+openapi = "shop"
+operation = "createItem"

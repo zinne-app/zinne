@@ -1,0 +1,7 @@
+# Written by hand, no [source].
+name = "Health"
+method = "GET"
+url  = "{{baseUrl}}/health"   # liveness
+
+[settings]
+timeout_ms = 1000

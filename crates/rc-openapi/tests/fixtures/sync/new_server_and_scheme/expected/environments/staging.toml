@@ -1,0 +1,4 @@
+secrets = ["token"]
+
+[vars]
+baseUrl = "https://staging.shop.test"

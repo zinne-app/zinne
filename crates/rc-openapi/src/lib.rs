@@ -1,5 +1,6 @@
 //! Headless OpenAPI 3.0/3.1 loading (no GPUI).
 
+mod apply;
 mod error;
 mod generate;
 mod import;
@@ -9,6 +10,7 @@ mod sample;
 mod spec;
 mod sync;
 
+pub use apply::{ApplyError, ApplySummary, apply_sync};
 pub use error::OpenApiError;
 pub use generate::{DEFAULT_BASE_URL, GenEnvironment, GenOperation, Generated, generate};
 pub use import::{ImportPlan, ImportResult, ReportEntry, relative_source};

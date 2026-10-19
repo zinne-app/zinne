@@ -1,0 +1,7 @@
+name = "List items"
+method = "GET"
+url = "{{baseUrl}}/items"
+
+[source]
+openapi = "shop"
+operation = "listItems"

@@ -76,6 +76,8 @@ pub struct SyncPlan {
     pub removed: Vec<RemovedOp>,
     pub new_environments: Vec<GenEnvironment>,
     pub new_secret_vars: Vec<String>,
+    /// Every secret variable of the new spec (R9: a new environment declares all of them).
+    pub secret_vars: Vec<String>,
     pub report: Vec<ReportItem>,
     pub snapshot: Snapshot,
     /// Every file Apply may write or delete, with the fingerprint it must still have (None = must not exist).
@@ -287,6 +289,7 @@ pub fn plan_sync(
         removed,
         new_environments,
         new_secret_vars,
+        secret_vars: theirs.secret_vars,
         report: theirs.report,
         snapshot,
         expected,

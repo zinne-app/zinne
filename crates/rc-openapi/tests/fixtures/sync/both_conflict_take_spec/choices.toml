@@ -1,0 +1,4 @@
+[[conflict]]
+path = "items/listitems.toml"
+field = "name"
+pick = "spec"

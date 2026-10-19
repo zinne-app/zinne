@@ -1,0 +1,17 @@
+name = "Create item"
+method = "POST"
+url = "{{baseUrl}}/items"
+
+[headers]
+X-Request-Id = "abc"
+
+[body]
+type = "json"
+content = '''
+{
+  "name": "widget"
+}'''
+
+[source]
+openapi = "shop"
+operation = "createItem"

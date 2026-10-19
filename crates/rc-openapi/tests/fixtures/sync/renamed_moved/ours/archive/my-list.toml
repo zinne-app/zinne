@@ -1,0 +1,10 @@
+name = "My list"
+method = "GET"
+url = "{{baseUrl}}/items"
+
+[params_disabled]
+limit = "10"
+
+[source]
+openapi = "shop"
+operation = "listItems"
