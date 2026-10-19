@@ -211,12 +211,17 @@ impl ImportDialog {
             let result = match write.await {
                 Ok(result) => result,
                 Err(e) => {
-                    this.update(cx, |d, cx| {
+                    let message = format!("Could not import: {e}");
+                    let shown = this.update(cx, |d, cx| {
                         d.importing = false;
-                        d.error = Some(format!("Could not import: {e}").into());
+                        d.error = Some(message.clone().into());
                         cx.notify();
-                    })
-                    .ok();
+                    });
+                    // Cancelled meanwhile: the dialog is gone, so say it here.
+                    if shown.is_err() {
+                        cx.update(|window, cx| window.push_notification(error_note(message), cx))
+                            .ok();
+                    }
                     return;
                 }
             };

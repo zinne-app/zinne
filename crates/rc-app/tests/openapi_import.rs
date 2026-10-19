@@ -423,6 +423,36 @@ fn import_into_existing_folder_shows_error(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn write_error_after_cancel_becomes_notification(cx: &mut TestAppContext) {
+    let mut s = open(cx, true);
+    let spec = stage(&s, "petstore-3.0.yaml");
+    let dest = s.tmp.path().join("imports");
+    let existing = dest.join("swagger-petstore");
+    fs::create_dir_all(&existing).unwrap();
+
+    import_from(&mut s, spec);
+    set_destination(&mut s, dest);
+    // Wait for the dialog to settle, then Import and cancel at once: the
+    // write fails after the dialog is gone.
+    click(&mut s, "import-destination");
+    s.vcx.update(|window, cx| {
+        window.click("import-confirm", cx);
+        window.close_dialog(cx);
+    });
+    s.vcx.run_until_parked();
+    settle(&mut s);
+
+    assert!(!dialog_open(&mut s));
+    assert_eq!(
+        label(&mut s, "notification-message"),
+        Some(format!(
+            "Could not import: {} already exists",
+            existing.display()
+        ))
+    );
+}
+
+#[gpui_kit::test]
 fn swagger2_shows_error_note(cx: &mut TestAppContext) {
     let mut s = open(cx, true);
     let spec = stage(&s, "swagger2.json");
