@@ -8,8 +8,10 @@ use std::time::{Duration, Instant};
 use gpui_kit::base::Root;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AppContext as _, ClipboardItem, Entity, TestAppContext, VisualTestContext};
-use rc_app::actions::{default_key, keymap};
+use gpui_kit::{
+    AppContext as _, ClipboardItem, Entity, Focusable as _, TestAppContext, VisualTestContext,
+};
+use rc_app::actions::{CopyAsCurl, default_key, keymap};
 use rc_app::model::WorkspaceModel;
 use rc_app::palette::{PaletteRow, Situation, applies};
 use rc_app::shell::Shell;
@@ -436,6 +438,36 @@ fn copy_with_secret_confirms_once(cx: &mut TestAppContext) {
     run_from_palette(&mut s, "Copy as cURL", CommandId::CopyAsCurl);
     assert!(!dialog_open(&mut s));
     assert_eq!(clipboard(&mut s), Some(expected));
+}
+
+#[gpui_kit::test]
+fn repeated_copy_with_secret_opens_one_prompt(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    let c = s.c;
+    s.model.update(s.vcx, |m, cx| {
+        m.ws.set_active_env(c, Some("local".to_string()));
+        cx.notify();
+    });
+    open_tab(&mut s, "auth/login.toml");
+    s.vcx
+        .write_to_clipboard(ClipboardItem::new_string("before".into()));
+    run_from_palette(&mut s, "Copy as cURL", CommandId::CopyAsCurl);
+    settle(&mut s);
+    assert!(dialog_open(&mut s));
+    // Copy as cURL again while the prompt is up (a key binding, the tab menu).
+    let shell = s.shell.clone();
+    s.vcx.update(|window, cx| {
+        let sidebar = shell.read(cx).sidebar().focus_handle(cx);
+        sidebar.dispatch_action(&CopyAsCurl, window, cx);
+    });
+    s.vcx.run_until_parked();
+    settle(&mut s);
+    // One Escape closes the only prompt.
+    s.vcx.simulate_keystrokes("escape");
+    s.vcx.run_until_parked();
+    settle(&mut s);
+    assert!(!dialog_open(&mut s));
+    assert_eq!(clipboard(&mut s).as_deref(), Some("before"));
 }
 
 #[gpui_kit::test]

@@ -192,6 +192,10 @@ pub(crate) fn copy_as_curl(
     if !copy.has_secret || m.secret_copy_confirmed {
         return write_copy(&copy, window, cx);
     }
+    // A prompt (or another dialog) is already up: don't stack a second one.
+    if window.has_active_dialog(cx) {
+        return;
+    }
     let model = model.clone();
     let message: SharedString = "This copies secret values in plain text.".into();
     window.open_dialog(cx, move |dialog, _, _| {
