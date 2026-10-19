@@ -65,6 +65,10 @@ On Linux, Ctrl replaces ⌘. Every command, including those without a key, is in
 
 **Vendored fixture.** The large-spec performance test uses GitHub's `api.github.com.yaml` (MIT, Copyright (c) 2020 GitHub), stored gzip'd in `crates/rc-openapi/tests/fixtures/large/` with its `LICENSE` and a `SOURCE.md`. Tests never use the network.
 
+## Path params
+
+**Path params.** A `:name` that starts a URL path segment is a path param: `{{baseUrl}}/users/:id`. The name is `[A-Za-z_][A-Za-z0-9_]*`, so `/x:batchGet` has no param, and neither do ports, the query or the fragment. To send a literal `:name` segment, write `%3Aname`. The **Params** tab shows a **Path** section above **Query** with one row per name in the URL. The name is read-only and the value is saved in the request's `[path_params]` table. Values may use `{{var}}`. A value is always percent-encoded as one segment (`/` becomes `%2F`, a space `%20`, and a typed `%20` is sent as `%2520`). An empty value is sent as an empty segment and flagged, but the send is not blocked. Renaming `:id` by typing over it keeps its value; deleting the whole name first drops it. OpenAPI import writes `:name` and fills in each parameter's example; collections imported earlier keep their `{{name}}` URLs.
+
 ## Performance checks
 
 The performance checks are ignored tests. Run them in release:
