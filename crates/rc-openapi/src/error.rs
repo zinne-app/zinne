@@ -19,4 +19,6 @@ pub enum OpenApiError {
     UnknownSource(String),
     #[error("the snapshot {0} is missing")]
     MissingSnapshot(String),
+    #[error("the [[openapi]] entry `{0}` has an invalid name or snapshot path")]
+    InvalidSource(String),
 }

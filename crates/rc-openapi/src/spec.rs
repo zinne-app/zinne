@@ -110,6 +110,16 @@ pub fn load_spec(path: &Path) -> Result<Spec, OpenApiError> {
         source,
     };
     let source = fs::read(path).map_err(io)?;
+    load_spec_bytes(path, source)
+}
+
+/// [`load_spec`] for bytes already read from `path`; files its `$ref`s
+/// reach are still read relative to `path`.
+pub(crate) fn load_spec_bytes(path: &Path, source: Vec<u8>) -> Result<Spec, OpenApiError> {
+    let io = |source| OpenApiError::Io {
+        path: path.to_path_buf(),
+        source,
+    };
     let (value, format) = parse(path, &source)?;
     let version = version_of(path, &value)?;
     let canonical = fs::canonicalize(path).map_err(io)?;

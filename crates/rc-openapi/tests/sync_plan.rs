@@ -303,8 +303,25 @@ fn added_path_avoids_collision() {
 fn expected_fingerprints_cover_targets() {
     let (_tmp, col, v2) = setup();
     let p = plan(&col, &v2);
+    assert_eq!(
+        p.expected
+            .iter()
+            .map(|(r, _)| r.as_str())
+            .collect::<Vec<_>>(),
+        vec![
+            "items/listitems.toml",
+            "orders/listorders.toml",
+            "items/getitem.toml",
+            "items/searchitems.toml",
+            "collection.toml",
+            "environments/staging.toml",
+            ".local/secrets/staging.toml",
+            "environments/production.toml",
+            ".local/secrets/production.toml",
+            ".openapi/shop.yaml",
+        ]
+    );
     let exp: HashMap<RelPath, Option<Fingerprint>> = p.expected.iter().cloned().collect();
-    assert_eq!(exp.len(), p.expected.len(), "no duplicates");
     for c in &p.changed {
         assert_eq!(exp[&c.path], col.fingerprint(&c.path));
         assert!(exp[&c.path].is_some());
@@ -338,6 +355,20 @@ fn expected_fingerprints_cover_targets() {
     fs::write(&json, V1_JSON).unwrap();
     let p = plan(&col, &json);
     assert_eq!(p.source.snapshot, ".openapi/shop.json");
+    assert_eq!(
+        p.expected
+            .iter()
+            .map(|(r, _)| r.as_str())
+            .collect::<Vec<_>>(),
+        vec![
+            "items/createitem.toml",
+            "items/getitem.toml",
+            "orders/listorders.toml",
+            "collection.toml",
+            ".openapi/shop.yaml",
+            ".openapi/shop.json",
+        ]
+    );
     assert!(
         p.expected
             .contains(&(RelPath::from(".openapi/shop.json"), None))
@@ -365,6 +396,112 @@ fn missing_snapshot_errors() {
     }
     match plan_sync(&col, "nope", &v2) {
         Err(OpenApiError::UnknownSource(s)) => assert_eq!(s, "nope"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn added_path_collision_is_case_insensitive() {
+    let (_tmp, mut col, v2) = setup();
+    let mut req = col
+        .request(&RelPath::from("items/createitem.toml"))
+        .unwrap()
+        .clone();
+    req.source = None;
+    col.save_request(&RelPath::from("items/SearchItems.toml"), &req)
+        .unwrap();
+    let col = Collection::load(&col.root).unwrap();
+    let p = plan(&col, &v2);
+    assert_eq!(p.added[0].path.as_str(), "items/searchitems-2.toml");
+}
+
+#[test]
+fn added_path_avoids_earlier_added_op() {
+    let (tmp, mut col, _v2) = setup();
+    // theirs: `searchitems` and `searchitems-2`; a hand-made file takes the
+    // first, so the first added op takes `-2` and the second re-suffixes to `-2-2`.
+    let v3 = V2.replace(
+        "  /orders:\n",
+        "  /items/search2:\n    get:\n      operationId: searchItems-2\n      summary: Search again\n      tags: [items]\n      responses: {'200': {description: ok}}\n  /orders:\n",
+    );
+    let v3_path = tmp.path().join("specs/v3.yaml");
+    fs::write(&v3_path, v3).unwrap();
+    let mut req = col
+        .request(&RelPath::from("items/createitem.toml"))
+        .unwrap()
+        .clone();
+    req.source = None;
+    col.save_request(&RelPath::from("items/searchitems.toml"), &req)
+        .unwrap();
+    let col = Collection::load(&col.root).unwrap();
+    let p = plan(&col, &v3_path);
+    assert_eq!(
+        keys(p.added.iter().map(|o| (&o.key, &o.path))),
+        vec![
+            ("searchItems".into(), "items/searchitems-2.toml".into()),
+            ("searchItems-2".into(), "items/searchitems-2-2.toml".into()),
+        ]
+    );
+}
+
+#[test]
+fn new_environment_avoids_orphan_secrets_file() {
+    let (_tmp, col, v2) = setup();
+    // A teammate removed `environments/staging.toml`; the local secrets stay.
+    let orphan = col.root.join(".local/secrets/staging.toml");
+    fs::create_dir_all(orphan.parent().unwrap()).unwrap();
+    fs::write(&orphan, "token = \"x\"\n").unwrap();
+    let col = Collection::load(&col.root).unwrap();
+    let p = plan(&col, &v2);
+    assert_eq!(p.new_environments.len(), 1);
+    assert_eq!(p.new_environments[0].name, "staging-2");
+    assert!(
+        p.expected
+            .contains(&(RelPath::from(".local/secrets/staging-2.toml"), None))
+    );
+    assert!(
+        p.expected
+            .iter()
+            .all(|(r, _)| r.as_str() != ".local/secrets/staging.toml")
+    );
+}
+
+#[test]
+fn invalid_source_name_refused() {
+    let (_tmp, mut col, v2) = setup();
+    for bad in ["../../x", ".hidden", "a/b", "a\\b", ""] {
+        col.meta.openapi[0].name = bad.to_string();
+        match plan_sync(&col, bad, &v2) {
+            Err(OpenApiError::InvalidSource(s)) => assert_eq!(s, bad),
+            other => panic!("{bad}: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn invalid_snapshot_path_refused() {
+    let (_tmp, mut col, v2) = setup();
+    for bad in [
+        "../outside.yaml",
+        ".openapi/../x.yaml",
+        ".openapi/..",
+        ".openapi/.",
+        ".openapi/",
+        ".openapi/a/b.yaml",
+        ".openapi//b.yaml",
+        "openapi/shop.yaml",
+        "/etc/passwd",
+        ".openapi",
+    ] {
+        col.meta.openapi[0].snapshot = bad.to_string();
+        match plan_sync(&col, "shop", &v2) {
+            Err(OpenApiError::InvalidSource(s)) => assert_eq!(s, "shop"),
+            other => panic!("{bad}: {other:?}"),
+        }
+    }
+    col.meta.openapi[0].snapshot = String::new();
+    match plan_sync(&col, "shop", &v2) {
+        Err(OpenApiError::MissingSnapshot(s)) => assert_eq!(s, ""),
         other => panic!("{other:?}"),
     }
 }

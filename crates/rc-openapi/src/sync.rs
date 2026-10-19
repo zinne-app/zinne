@@ -7,13 +7,16 @@
 //! plan is a separate step.
 
 use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
-use rc_core::collection::{Collection, Fingerprint, Folder, Node, RelPath, fingerprint_file};
+use rc_core::collection::{Collection, Fingerprint, Folder, Node, RelPath};
 use rc_core::format::meta::OpenApiSource;
 use rc_core::model::Request;
 
 use crate::generate::unique;
+use crate::spec::load_spec_bytes;
 use crate::{
     Field, FieldDiff, FieldOutcome, GenEnvironment, GenOperation, Generated, OpenApiError, Pick,
     ReportItem, Snapshot, generate, load_spec, merge, relative_source,
@@ -136,16 +139,29 @@ pub fn plan_sync(
         .iter()
         .find(|s| s.name == source_name)
         .ok_or_else(|| OpenApiError::UnknownSource(source_name.to_string()))?;
-    let old_rel = RelPath::from(old.snapshot.as_str());
-    let old_path = old_rel.to_path(&collection.root);
-    let old_fingerprint = fingerprint_file(&old_path).map_err(|source| OpenApiError::Io {
-        path: old_path.clone(),
-        source,
-    })?;
-    if old_fingerprint.is_none() {
+    if old.snapshot.is_empty() {
         return Err(OpenApiError::MissingSnapshot(old.snapshot.clone()));
     }
-    let base = generate(&load_spec(&old_path)?, source_name);
+    if !valid_name(&old.name) || !valid_snapshot(&old.snapshot) {
+        return Err(OpenApiError::InvalidSource(old.name.clone()));
+    }
+    let old_rel = RelPath::from(old.snapshot.as_str());
+    let old_path = old_rel.to_path(&collection.root);
+    // One read: the fingerprint and the base come from the same bytes.
+    let old_bytes = match fs::read(&old_path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return Err(OpenApiError::MissingSnapshot(old.snapshot.clone()));
+        }
+        Err(source) => {
+            return Err(OpenApiError::Io {
+                path: old_path,
+                source,
+            });
+        }
+    };
+    let old_fingerprint = Some(Fingerprint::of(&old_bytes));
+    let base = generate(&load_spec_bytes(&old_path, old_bytes)?, source_name);
     let spec = load_spec(new_spec)?;
     let theirs = generate(&spec, source_name);
     let snapshot = spec.snapshot();
@@ -170,8 +186,8 @@ pub fn plan_sync(
         match ours_by_key.get(op.key.as_str()) {
             None if base_op.is_none() => {
                 let stem = unique(&op.stem, |s| {
-                    let p = op.folder.join(&format!("{s}.toml"));
-                    existing.contains(&p) || added.iter().any(|a| a.path == p)
+                    let p = folded(&op.folder.join(&format!("{s}.toml")));
+                    existing.contains(&p) || added.iter().any(|a| folded(&a.path) == p)
                 });
                 added.push(AddedOp {
                     key: op.key.clone(),
@@ -303,20 +319,41 @@ fn linked_requests(tree: &Folder, name: &str) -> Vec<(String, RelPath, Request)>
     out
 }
 
-/// Every file the collection knows of: loaded, recorded or unreadable.
-fn existing_files(collection: &Collection) -> HashSet<RelPath> {
-    fn walk(folder: &Folder, out: &mut HashSet<RelPath>) {
+/// A path compared case-insensitively (macOS file systems fold case).
+fn folded(path: &RelPath) -> String {
+    path.as_str().to_lowercase()
+}
+
+/// `[[openapi]] name` is used as a file-name stem.
+fn valid_name(name: &str) -> bool {
+    !name.is_empty() && !name.starts_with('.') && !name.contains(['/', '\\'])
+}
+
+/// `snapshot` must be exactly `.openapi/<file>`.
+fn valid_snapshot(snapshot: &str) -> bool {
+    match snapshot.split_once('/') {
+        Some((".openapi", file)) => {
+            !file.is_empty() && file != "." && file != ".." && !file.contains(['/', '\\'])
+        }
+        _ => false,
+    }
+}
+
+/// Every file the collection knows of (loaded, recorded or unreadable),
+/// [`folded`].
+fn existing_files(collection: &Collection) -> HashSet<String> {
+    fn walk(folder: &Folder, out: &mut HashSet<String>) {
         for child in &folder.children {
             match child {
                 Node::Folder(f) => walk(f, out),
                 Node::Request(entry) => {
-                    out.insert(entry.path.clone());
+                    out.insert(folded(&entry.path));
                 }
             }
         }
     }
-    let mut out: HashSet<RelPath> = collection.fingerprints.keys().cloned().collect();
-    out.extend(collection.problems.iter().map(|p| p.path.clone()));
+    let mut out: HashSet<String> = collection.fingerprints.keys().map(folded).collect();
+    out.extend(collection.problems.iter().map(|p| folded(&p.path)));
     walk(&collection.tree, &mut out);
     out
 }
@@ -338,10 +375,10 @@ fn tag_note(base: &GenOperation, theirs: &GenOperation, path: &RelPath) -> Strin
 }
 
 /// Theirs' servers whose URL no base server has, named per R9 against the
-/// collection's environments and each other.
+/// collection's environments (and leftover env or secrets files) and each other.
 fn new_environments(
     collection: &Collection,
-    existing: &HashSet<RelPath>,
+    existing: &HashSet<String>,
     base: &Generated,
     theirs: &Generated,
 ) -> Vec<GenEnvironment> {
@@ -353,7 +390,8 @@ fn new_environments(
         let name = unique(&env.name, |n| {
             collection.environments.iter().any(|e| e.name == n)
                 || out.iter().any(|e| e.name == n)
-                || Collection::environment_file(n).is_ok_and(|f| existing.contains(&f))
+                || Collection::environment_file(n).is_ok_and(|f| existing.contains(&folded(&f)))
+                || Collection::secrets_file(n).is_ok_and(|f| existing.contains(&folded(&f)))
         });
         out.push(GenEnvironment {
             name,
