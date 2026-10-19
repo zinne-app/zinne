@@ -171,7 +171,13 @@ fn run_case(case: &str) {
     );
     assert!(reloaded.problems.is_empty(), "{:?}", reloaded.problems);
 
-    let actual = read_tree(&root, &[".openapi"]);
+    assert_golden(case, &root);
+}
+
+/// The tree at `root` (without `.openapi/`) equals `<case>/expected`
+/// (rewritten instead with `UPDATE_GOLDEN=1`).
+fn assert_golden(case: &str, root: &Path) {
+    let actual = read_tree(root, &[".openapi"]);
     let golden = case_dir(case).join("expected");
     if std::env::var_os("UPDATE_GOLDEN").is_some() {
         let _ = fs::remove_dir_all(&golden);
@@ -264,25 +270,40 @@ fn precheck_lists_every_mismatch() {
     assert_eq!(read_tree(tmp.path(), &[]), before);
 }
 
+/// Make `dir` read-only; false (restored, with a note) when permissions
+/// are not enforced, e.g. when running as root.
 #[cfg(unix)]
-#[test]
-fn snapshot_replaced_last() {
+fn make_read_only(dir: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
-
-    let (tmp, mut col, v2) = setup("theirs_only");
-    let plan = plan_sync(&col, SOURCE, &v2).unwrap();
-    let dir = col.root.join(".openapi");
-    fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o555)).unwrap();
     let probe = dir.join("probe");
     if fs::write(&probe, "").is_ok() {
         let _ = fs::remove_file(&probe);
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
-        println!("snapshot_replaced_last skipped: permissions are not enforced (root?)");
+        restore_writable(dir);
+        println!("skipped: permissions are not enforced (root?)");
+        return false;
+    }
+    true
+}
+
+#[cfg(unix)]
+fn restore_writable(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn snapshot_replaced_last() {
+    let (tmp, mut col, v2) = setup("theirs_only");
+    let plan = plan_sync(&col, SOURCE, &v2).unwrap();
+    let dir = col.root.join(".openapi");
+    if !make_read_only(&dir) {
         return;
     }
 
     let result = apply_sync(&mut col, &plan, &Choices::default());
-    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+    restore_writable(&dir);
     assert!(matches!(result, Err(ApplyError::Io(_))), "{result:?}");
 
     let root = tmp.path().join("c");
@@ -371,4 +392,238 @@ fn new_secret_names_never_overwrite() {
         "[vars]\nother = \"x\"\ntoken = \"\"\n"
     );
     assert!(read(".gitignore").lines().any(|l| l == ".local/"));
+}
+
+/// `<tmp>/v2.json`: Shop with only listOrders, so the snapshot moves from
+/// `.openapi/shop.yaml` to `.openapi/shop.json`.
+fn write_json_v2(tmp: &TempDir) -> PathBuf {
+    let v2 = tmp.path().join("v2.json");
+    fs::write(
+        &v2,
+        r#"{"openapi": "3.0.3", "info": {"title": "Shop", "version": "2"},
+  "servers": [{"url": "https://api.shop.test", "description": "Production"}],
+  "paths": {"/orders": {"get": {"operationId": "listOrders", "summary": "List orders",
+    "tags": ["orders"], "responses": {"200": {"description": "ok"}}}}}}"#,
+    )
+    .unwrap();
+    v2
+}
+
+/// T14d: a secrets file that is a load problem (schema-invalid or not TOML)
+/// would be rewritten from an empty map; Apply refuses before any write.
+#[test]
+fn unreadable_secrets_refused_nothing_written() {
+    for bad in [
+        "[vars]\nkeep = \"s3cret\"\nbad = [1]\n",
+        "[vars\nkeep = \"s3cret\"\n",
+    ] {
+        let (tmp, _, v2) = setup("new_server_and_scheme");
+        let root = tmp.path().join("c");
+        let rel = RelPath::from(".local/secrets/production.toml");
+        fs::create_dir_all(root.join(".local/secrets")).unwrap();
+        fs::write(rel.to_path(&root), bad).unwrap();
+        let mut col = Collection::load(&root).unwrap();
+        assert!(col.problems.iter().any(|p| p.path == rel), "{bad}");
+        let plan = plan_sync(&col, SOURCE, &v2).unwrap();
+        let before = read_tree(tmp.path(), &[]);
+
+        match apply_sync(&mut col, &plan, &Choices::default()) {
+            Err(ApplyError::Unreadable(paths)) => assert_eq!(paths, vec![rel.clone()], "{bad}"),
+            r => panic!("expected Unreadable for {bad:?}, got {r:?}"),
+        }
+        assert_eq!(read_tree(tmp.path(), &[]), before, "every byte unchanged");
+        assert_eq!(fs::read_to_string(rel.to_path(&root)).unwrap(), bad);
+    }
+}
+
+/// T14e / R14: an I/O error after the environment writes leaves the old
+/// snapshot; the re-plan sees the new server's environment as existing, and
+/// the re-run converges to the same tree as a clean run.
+#[cfg(unix)]
+#[test]
+fn io_error_after_env_writes_converges() {
+    let (tmp, mut col, v2) = setup("new_server_and_scheme");
+    let root = tmp.path().join("c");
+    let plan = plan_sync(&col, SOURCE, &v2).unwrap();
+    let dir = root.join(".openapi");
+    if !make_read_only(&dir) {
+        return;
+    }
+    let result = apply_sync(&mut col, &plan, &Choices::default());
+    restore_writable(&dir);
+    assert!(matches!(result, Err(ApplyError::Io(_))), "{result:?}");
+    assert!(root.join("environments/staging.toml").exists());
+
+    let mut col = Collection::load(&root).unwrap();
+    let plan = plan_sync(&col, SOURCE, &v2).unwrap();
+    assert!(
+        plan.new_environments.is_empty(),
+        "{:?}",
+        plan.new_environments
+    );
+    apply_sync(&mut col, &plan, &Choices::default()).unwrap();
+    assert_eq!(
+        read_tree(&dir, &[]),
+        BTreeMap::from([("shop.yaml".to_string(), fs::read(&v2).unwrap())])
+    );
+    assert_golden("new_server_and_scheme", &root);
+}
+
+/// T14f: with a renamed snapshot, a failed snapshot write leaves
+/// `collection.toml` naming the old (intact) one, and a re-run converges.
+#[cfg(unix)]
+#[test]
+fn renamed_snapshot_write_fails_then_converges() {
+    let (tmp, mut col, _) = setup("theirs_only");
+    let v2 = write_json_v2(&tmp);
+    let root = tmp.path().join("c");
+    let plan = plan_sync(&col, SOURCE, &v2).unwrap();
+    let dir = root.join(".openapi");
+    if !make_read_only(&dir) {
+        return;
+    }
+    let result = apply_sync(&mut col, &plan, &Choices::default());
+    restore_writable(&dir);
+    assert!(matches!(result, Err(ApplyError::Io(_))), "{result:?}");
+    let meta = fs::read_to_string(root.join("collection.toml")).unwrap();
+    assert!(meta.contains("snapshot = \".openapi/shop.yaml\""), "{meta}");
+    assert_eq!(
+        read_tree(&dir, &[]),
+        BTreeMap::from([(
+            "shop.yaml".to_string(),
+            fs::read(tmp.path().join("v1.yaml")).unwrap()
+        )])
+    );
+
+    let mut col = Collection::load(&root).unwrap();
+    let plan = plan_sync(&col, SOURCE, &v2).unwrap();
+    apply_sync(&mut col, &plan, &Choices::default()).unwrap();
+    assert_eq!(
+        read_tree(&dir, &[]),
+        BTreeMap::from([("shop.json".to_string(), fs::read(&v2).unwrap())])
+    );
+}
+
+/// T14f: the new snapshot is written before `collection.toml`; when that
+/// write fails the new file is left behind, and the re-plan records its
+/// fingerprint so the re-run overwrites it and converges.
+#[cfg(unix)]
+#[test]
+fn renamed_snapshot_collection_write_fails_then_converges() {
+    let (tmp, mut col, _) = setup("theirs_only");
+    let v2 = write_json_v2(&tmp);
+    let root = tmp.path().join("c");
+    let plan = plan_sync(&col, SOURCE, &v2).unwrap();
+    if !make_read_only(&root) {
+        return;
+    }
+    let result = apply_sync(&mut col, &plan, &Choices::default());
+    restore_writable(&root);
+    assert!(matches!(result, Err(ApplyError::Io(_))), "{result:?}");
+    let meta = fs::read_to_string(root.join("collection.toml")).unwrap();
+    assert!(meta.contains("snapshot = \".openapi/shop.yaml\""), "{meta}");
+    let dir = root.join(".openapi");
+    assert_eq!(
+        read_tree(&dir, &[]).keys().collect::<Vec<_>>(),
+        vec!["shop.json", "shop.yaml"]
+    );
+
+    let mut col = Collection::load(&root).unwrap();
+    let plan = plan_sync(&col, SOURCE, &v2).unwrap();
+    let new = RelPath::from(".openapi/shop.json");
+    assert!(
+        plan.expected
+            .iter()
+            .any(|(p, fp)| *p == new && fp.is_some())
+    );
+    apply_sync(&mut col, &plan, &Choices::default()).unwrap();
+    assert_eq!(
+        read_tree(&dir, &[]),
+        BTreeMap::from([("shop.json".to_string(), fs::read(&v2).unwrap())])
+    );
+    let meta = fs::read_to_string(root.join("collection.toml")).unwrap();
+    assert!(meta.contains("snapshot = \".openapi/shop.json\""), "{meta}");
+}
+
+#[test]
+fn removed_keep_edited_after_preview_conflicts() {
+    let (tmp, mut col, v2) = setup("removed_keep");
+    let plan = plan_sync(&col, SOURCE, &v2).unwrap();
+    let rel = RelPath::from("items/getitem.toml");
+    let file = rel.to_path(&col.root);
+    let edited = fs::read_to_string(&file).unwrap() + "# edited after the preview\n";
+    fs::write(&file, edited).unwrap();
+    let before = read_tree(tmp.path(), &[]);
+
+    match apply_sync(&mut col, &plan, &Choices::default()) {
+        Err(ApplyError::Conflict(paths)) => assert_eq!(paths, vec![rel]),
+        r => panic!("expected Conflict, got {r:?}"),
+    }
+    assert_eq!(read_tree(tmp.path(), &[]), before);
+}
+
+/// `removed_delete` with an `items/_folder.toml` `order`, edited after the
+/// preview: a conflict only when the deleted stem is in that `order`.
+#[test]
+fn delete_checks_folder_order_file() {
+    for (order, conflicts) in [
+        ("[\"getitem\", \"listitems\"]", true),
+        ("[\"listitems\"]", false),
+    ] {
+        let (tmp, _, v2) = setup("removed_delete");
+        let root = tmp.path().join("c");
+        let folder_file = RelPath::from("items/_folder.toml");
+        fs::write(folder_file.to_path(&root), format!("order = {order}\n")).unwrap();
+        let mut col = Collection::load(&root).unwrap();
+        let plan = plan_sync(&col, SOURCE, &v2).unwrap();
+        let edited = format!("# edited after the preview\norder = {order}\n");
+        fs::write(folder_file.to_path(&root), &edited).unwrap();
+        let before = read_tree(tmp.path(), &[]);
+
+        let result = apply_sync(&mut col, &plan, &choices("removed_delete"));
+        if conflicts {
+            match result {
+                Err(ApplyError::Conflict(paths)) => assert_eq!(paths, vec![folder_file]),
+                r => panic!("expected Conflict, got {r:?}"),
+            }
+            assert_eq!(read_tree(tmp.path(), &[]), before);
+        } else {
+            result.unwrap();
+            assert!(!root.join("items/getitem.toml").exists());
+            assert_eq!(
+                fs::read_to_string(folder_file.to_path(&root)).unwrap(),
+                edited
+            );
+        }
+    }
+}
+
+/// An environment the preview never saw, which Apply would now write, is a
+/// conflict: its env file, plus its secrets file when that exists.
+#[test]
+fn unrecorded_environment_conflicts() {
+    let (tmp, mut col, v2) = setup("new_server_and_scheme");
+    let plan = plan_sync(&col, SOURCE, &v2).unwrap();
+    let root = tmp.path().join("c");
+    fs::write(
+        root.join("environments/dev.toml"),
+        "[vars]\nbaseUrl = \"http://localhost\"\n",
+    )
+    .unwrap();
+    // `qa` already declares the new name, so Apply would not write it.
+    fs::write(
+        root.join("environments/qa.toml"),
+        "secrets = [\"token\"]\n[vars]\nbaseUrl = \"http://qa\"\n",
+    )
+    .unwrap();
+    col = Collection::load(&root).unwrap();
+    let before = read_tree(tmp.path(), &[]);
+
+    match apply_sync(&mut col, &plan, &Choices::default()) {
+        Err(ApplyError::Conflict(paths)) => {
+            assert_eq!(paths, vec![RelPath::from("environments/dev.toml")])
+        }
+        r => panic!("expected Conflict, got {r:?}"),
+    }
+    assert_eq!(read_tree(tmp.path(), &[]), before);
 }

@@ -11,7 +11,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use rc_core::collection::{Collection, Fingerprint, Folder, Node, RelPath};
+use rc_core::collection::{Collection, Fingerprint, Folder, Node, RelPath, fingerprint_file};
 use rc_core::format::meta::OpenApiSource;
 use rc_core::model::Request;
 
@@ -272,7 +272,16 @@ pub fn plan_sync(
     }
     expected.push((old_rel, old_fingerprint));
     if new_snapshot != old.snapshot {
-        expected.push((RelPath::from(new_snapshot.as_str()), None));
+        // Usually absent; a partway Apply may have left it behind, and a
+        // re-run overwrites it.
+        let new_rel = RelPath::from(new_snapshot.as_str());
+        let fp = fingerprint_file(&new_rel.to_path(&collection.root)).map_err(|source| {
+            OpenApiError::Io {
+                path: new_rel.to_path(&collection.root),
+                source,
+            }
+        })?;
+        expected.push((new_rel, fp));
     }
 
     let new_spec = absolute(new_spec)?;
@@ -387,7 +396,14 @@ fn new_environments(
 ) -> Vec<GenEnvironment> {
     let mut out: Vec<GenEnvironment> = Vec::new();
     for env in &theirs.environments {
-        if base.environments.iter().any(|b| b.base_url == env.base_url) {
+        // A server an environment already points at (e.g. one a partway
+        // Apply created before failing) is not new (R14 convergence).
+        if base.environments.iter().any(|b| b.base_url == env.base_url)
+            || collection
+                .environments
+                .iter()
+                .any(|e| e.vars.get("baseUrl") == Some(&env.base_url))
+        {
             continue;
         }
         let name = unique(&env.name, |n| {
