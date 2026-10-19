@@ -348,6 +348,14 @@ fn path_params_are_substituted_and_encoded() {
 }
 
 #[test]
+fn backslash_in_path_param_stays_in_one_segment() {
+    let mut r = req("http://h/u/:id");
+    r.path_params = vec![kv("id", r"a\b", true)];
+    let p = run(r, &[]).unwrap();
+    assert_eq!(p.request.url, "http://h/u/a%5Cb");
+}
+
+#[test]
 fn path_param_value_is_not_interpolated_twice() {
     let mut r = req("http://h/:a");
     r.path_params = vec![kv("a", "{{b}}", true)];

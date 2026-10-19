@@ -14,7 +14,8 @@ use url::Url;
 
 pub struct Prepared {
     pub request: PreparedRequest,
-    /// Variable names that did not resolve, in order of first appearance.
+    /// Variable names that did not resolve, each once. Names in path param
+    /// values come before the template's own names.
     pub unresolved: Vec<String>,
 }
 

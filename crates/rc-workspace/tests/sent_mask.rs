@@ -23,7 +23,7 @@ fn collection() -> (TempDir, Collection) {
     common::copy_fixture(dir.path());
     fs::write(
         dir.path().join(".local/secrets/local.toml"),
-        "[vars]\npassword = \"hunter2\"\npin = \"ab\"\napikey = \"s3 cr+t\"\n",
+        "[vars]\npassword = \"hunter2\"\npin = \"ab\"\napikey = \"s3 cr+t\"\nbslash = \"p\\\\w\"\n",
     )
     .unwrap();
     let env = dir.path().join("environments/local.toml");
@@ -31,7 +31,7 @@ fn collection() -> (TempDir, Collection) {
         .unwrap()
         .replace(
             r#"secrets = ["password"]"#,
-            r#"secrets = ["password", "pin", "apikey"]"#,
+            r#"secrets = ["password", "bslash", "pin", "apikey"]"#,
         )
         .replace("[vars]\n", "[vars]\nwrapped = \"{{password}}\"\n");
     fs::write(&env, text).unwrap();
@@ -143,5 +143,21 @@ fn secret_path_param_is_masked_in_the_sent_url() {
     let mask = SentMask::compute(&c, &at, &request, Some("local"), &runtime);
     // `s3 cr+t` as one encoded path segment.
     let shown = mask.text("http://h/u/s3%20cr+t");
+    assert_eq!(shown, format!("http://h/u/{MASK}"));
+}
+
+#[test]
+fn secret_with_backslash_path_param_is_masked() {
+    let (_dir, c) = collection();
+    let mut request = Request {
+        url: "{{baseUrl}}/u/:id".to_string(),
+        ..Request::default()
+    };
+    request.path_params = vec![kv("id", "{{bslash}}")];
+    let runtime = RuntimeVars::default();
+    let at = RelPath::from("users/x.toml");
+    let mask = SentMask::compute(&c, &at, &request, Some("local"), &runtime);
+    // `p\w` as one encoded path segment.
+    let shown = mask.text("http://h/u/p%5Cw");
     assert_eq!(shown, format!("http://h/u/{MASK}"));
 }

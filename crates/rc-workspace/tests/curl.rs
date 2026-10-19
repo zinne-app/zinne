@@ -103,6 +103,20 @@ fn paste_replaces_draft_keeps_name_source_and_tests() {
 }
 
 #[test]
+fn paste_resyncs_path_params_with_the_new_url() {
+    let (dir, mut ws) = setup();
+    let c = ws.open_collection(dir.path()).unwrap();
+    let tab = ws.new_draft(c);
+    ws.update_draft(tab, |d| {
+        d.url = "http://h/u/:id".into();
+        d.path_params = vec![kv("id", "1")];
+    });
+    ws.replace_draft_from_curl(tab, "curl http://h/other")
+        .unwrap();
+    assert!(ws.tab(tab).unwrap().draft.path_params.is_empty());
+}
+
+#[test]
 fn paste_into_untitled_draft_stays_draft() {
     let (dir, mut ws) = setup();
     let c = ws.open_collection(dir.path()).unwrap();

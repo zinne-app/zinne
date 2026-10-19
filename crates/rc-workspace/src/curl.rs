@@ -21,14 +21,16 @@ pub struct CurlCopy {
     pub text: String,
     /// The command contains a secret value in plain text.
     pub has_secret: bool,
-    /// Variables that could not be resolved, in first-seen order.
+    /// Variables that could not be resolved. Names in path param values come
+    /// before the template's own names; each is listed once.
     pub unresolved: Vec<String>,
 }
 
 /// The effective request of `request` at `location` with every variable
 /// resolved, file paths absolute against `collection.root` and the effective
 /// follow-redirects / skip-verify settings filled in from `defaults`.
-/// Also returns the unresolved variable names, in first-seen order.
+/// Also returns the unresolved variable names: those in path param values
+/// first, then the template's own, each once.
 pub fn resolve_for_copy(
     collection: &Collection,
     location: &RelPath,
@@ -193,6 +195,7 @@ impl Workspace {
             let d = &mut t.draft;
             d.method = parsed.method;
             d.url = parsed.url;
+            d.path_params = path_param_rows(&d.url, &d.path_params);
             d.params = parsed.params;
             d.headers = parsed.headers;
             d.auth = parsed.auth;

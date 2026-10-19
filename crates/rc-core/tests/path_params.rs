@@ -100,6 +100,7 @@ fn encode_segment_table() {
         ("{{v}}", "%7B%7Bv%7D%7D"),
         ("é", "%C3%A9"),
         ("a:b@c", "a:b@c"),
+        (r"a\b", "a%5Cb"),
     ] {
         assert_eq!(encode_segment(raw), want, "{raw}");
     }

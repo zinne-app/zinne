@@ -44,7 +44,9 @@ impl PathParamsTable {
     }
 
     pub fn focus_value(&self, row: usize, window: &mut Window, cx: &mut App) {
-        self.inputs[row].value.focus_handle(cx).focus(window, cx);
+        if let Some(r) = self.inputs.get(row) {
+            r.value.focus_handle(cx).focus(window, cx);
+        }
     }
 
     /// Whether row `row`'s value input has the focus.
