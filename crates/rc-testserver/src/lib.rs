@@ -39,6 +39,7 @@ pub fn router() -> Router {
         .route("/redirect-to", any(redirect_to))
         .route("/set-cookie/{name}/{value}", any(set_cookie))
         .route("/login", any(login))
+        .route("/gzip", get(gzip))
         .layer(axum::middleware::from_fn(handle_time))
 }
 
@@ -51,6 +52,22 @@ async fn handle_time(req: Request, next: axum::middleware::Next) -> Response {
         res.headers_mut().insert("x-handle-us", v);
     }
     res
+}
+
+/// `/gzip`: `{"gzip":true}` gzip-compressed, whatever `Accept-Encoding` says.
+async fn gzip() -> Response {
+    use std::io::Write;
+    let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    enc.write_all(br#"{"gzip":true}"#).expect("gzip write");
+    let body = enc.finish().expect("gzip finish");
+    (
+        [
+            (header::CONTENT_ENCODING, "gzip"),
+            (header::CONTENT_TYPE, "application/json"),
+        ],
+        body,
+    )
+        .into_response()
 }
 
 /// `/login`: always answers `{"access_token":"T1"}`.

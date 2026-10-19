@@ -137,3 +137,13 @@ async fn large_body_received() {
     eprintln!("large body took {:?}", start.elapsed());
     assert_eq!(resp.body.len(), 52_428_800);
 }
+
+#[tokio::test]
+async fn gzip_response_decoded() {
+    let s = rc_testserver::spawn().await;
+    let mut r = req("GET", format!("{}/gzip", s.base_url));
+    r.headers
+        .push(("Accept-Encoding".into(), "gzip, deflate".into()));
+    let resp = engine().send(r, CancellationToken::new()).await.unwrap();
+    assert_eq!(&resp.body[..], br#"{"gzip":true}"#.as_slice());
+}
