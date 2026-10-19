@@ -781,3 +781,27 @@ fn file_op_over_an_external_order_edit_is_refused_and_reloads(cx: &mut TestAppCo
     });
     assert_eq!(order, ["refresh", "login"]);
 }
+
+#[gpui_kit::test]
+fn quit_again_during_save_all_reopens_the_prompt(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    let t = open_tab(&mut s, "users/list.toml");
+    edit_url(&mut s, t, "{{baseUrl}}/mine");
+    press(&mut s, CommandId::Quit);
+    s.vcx.update(|window, cx| {
+        window.render_frame(cx);
+        window.click("quit-save-all", cx)
+    });
+    assert!(!dialog_open(&mut s));
+    // The save is still under way; asking to quit again offers Discard.
+    let shell = s.shell.clone();
+    s.vcx
+        .update(|window, cx| shell.update(cx, |shell, cx| shell.request_quit(window, cx)));
+    assert!(dialog_open(&mut s));
+    assert_eq!(
+        label(&mut s, "quit-message").as_deref(),
+        Some("1 unsaved change")
+    );
+    click(&mut s, "quit-discard");
+    assert!(quitting(&mut s));
+}

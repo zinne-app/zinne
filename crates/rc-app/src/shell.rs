@@ -356,11 +356,14 @@ impl Shell {
     }
 
     /// Quit, asking first when tabs have unsaved changes.
-    /// Nothing happens while the prompt shows or Save All is under way.
+    /// Nothing happens while the prompt shows. Asked again while Save All is
+    /// under way (a save stuck behind a slow disk, say), the prompt opens
+    /// again and its answer replaces Save All's: Discard quits at once.
     pub fn request_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.model.read(cx).quitting() || self.quit_prompt_open || self.pending_quit.is_some() {
+        if self.model.read(cx).quitting() || self.quit_prompt_open {
             return;
         }
+        self.pending_quit = None;
         let dirty = self.model.read(cx).ws.dirty_tabs().len();
         if dirty == 0 {
             return finish_quit(&self.model, cx);
