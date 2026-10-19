@@ -41,6 +41,10 @@ type Layer<'a> = (&'a IndexMap<String, String>, VarSource);
 /// The variable layers for one active environment, highest priority first.
 pub struct VarContext<'a> {
     layers: Vec<Layer<'a>>,
+    /// The active environment's secret names: its `secrets = [..]`.
+    secret_names: &'a [String],
+    /// The active environment's secrets file.
+    secrets: Option<&'a IndexMap<String, String>>,
 }
 
 /// An expanded piece of text plus what was found while expanding it.
@@ -57,6 +61,8 @@ impl<'a> VarContext<'a> {
     pub fn new(collection: &'a Collection, env: Option<&str>, runtime: &'a RuntimeVars) -> Self {
         let mut layers: Vec<Layer<'a>> = Vec::with_capacity(5);
         let env_name = env;
+        let mut secret_names: &'a [String] = &[];
+        let mut secrets = None;
         if let Some(vars) = env_name.and_then(|e| runtime.env_vars(e)) {
             layers.push((vars, VarSource::RuntimeEnv));
         }
@@ -64,13 +70,27 @@ impl<'a> VarContext<'a> {
         if let Some(e) = env_name {
             if let Some(vars) = collection.secrets.get(e) {
                 layers.push((vars, VarSource::Secret));
+                secrets = Some(vars);
             }
             if let Some(environment) = collection.environments.iter().find(|x| x.name == e) {
                 layers.push((&environment.vars, VarSource::Environment));
+                secret_names = &environment.secret_names;
             }
         }
         layers.push((&collection.meta.vars, VarSource::Collection));
-        VarContext { layers }
+        VarContext {
+            layers,
+            secret_names,
+            secrets,
+        }
+    }
+
+    /// Whether the active environment declares `name` secret (listed in its
+    /// `secrets = [..]` or present in its secrets file), whichever layer
+    /// resolves it: a captured runtime value of a secret is still a secret.
+    pub fn is_secret(&self, name: &str) -> bool {
+        self.secret_names.iter().any(|n| n == name)
+            || self.secrets.is_some_and(|s| s.contains_key(name))
     }
 
     /// Raw (unexpanded) value of `name` and the layer it came from.

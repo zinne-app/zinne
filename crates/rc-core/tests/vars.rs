@@ -230,3 +230,32 @@ fn no_env_selected() {
     assert_eq!(ctx.lookup("b").unwrap().0, "col-b");
     assert!(ctx.lookup("s").is_none());
 }
+
+#[test]
+fn secret_names_come_from_the_active_environment() {
+    let mut c = base(
+        &[("col", "1")],
+        &[("dev", &[("plain", "p")]), ("prod", &[])],
+    );
+    c.environments[0].secret_names = vec!["declared".into()];
+    c.secrets.insert("dev".into(), map(&[("filed", "s")]));
+    let mut rt = RuntimeVars::default();
+    rt.set_env("dev", "declared", "captured".into());
+    rt.set_env("dev", "filed", "captured".into());
+    let ctx = VarContext::new(&c, Some("dev"), &rt);
+    // Secret whatever layer resolves it: declared in `secrets = [..]`, or in
+    // the secrets file.
+    assert_eq!(
+        ctx.lookup("declared"),
+        Some(("captured".into(), VarSource::RuntimeEnv))
+    );
+    assert!(ctx.is_secret("declared"));
+    assert!(ctx.is_secret("filed"));
+    assert!(!ctx.is_secret("plain"));
+    assert!(!ctx.is_secret("col"));
+    // Only for the active environment.
+    let ctx = VarContext::new(&c, Some("prod"), &rt);
+    assert!(!ctx.is_secret("declared"));
+    let ctx = VarContext::new(&c, None, &rt);
+    assert!(!ctx.is_secret("filed"));
+}

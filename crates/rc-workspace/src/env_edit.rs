@@ -35,7 +35,8 @@ pub struct VarChip {
     pub range: Range<usize>,
     pub value: Option<String>,
     pub source: Option<VarSource>,
-    /// The resolved value is a secret, so the UI masks it.
+    /// The active environment declares the name secret, so the UI masks its
+    /// value whichever layer resolved it.
     pub secret: bool,
 }
 
@@ -283,7 +284,9 @@ impl Workspace {
             .map(|(range, name)| {
                 let found = ctx.lookup(&name);
                 VarChip {
-                    secret: matches!(found, Some((_, VarSource::Secret))),
+                    // Declared secret, whichever layer (a capture, say) resolved it.
+                    secret: matches!(&found, Some((_, s)) if *s != VarSource::Dynamic)
+                        && ctx.is_secret(&name),
                     source: found.as_ref().map(|(_, s)| *s),
                     value: found.map(|(v, _)| v),
                     name,

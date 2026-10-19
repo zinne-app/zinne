@@ -5,10 +5,13 @@ use std::path::Path;
 use std::time::Duration;
 
 use rc_core::collection::RelPath;
+use rc_core::model::{Auth, KeyValue};
+use rc_core::vars::VarSource;
 use rc_http::HttpError;
 use rc_runner::RunError;
 use rc_testserver::TestServer;
 use rc_workspace::runs::{FinishEffect, Runner};
+use rc_workspace::sent_mask::MASK;
 use rc_workspace::settings::{ProxyPref, Settings};
 use rc_workspace::workspace::{CollectionId, RunState, Workspace};
 use tempfile::TempDir;
@@ -304,4 +307,45 @@ async fn abandoned_run_returns_tab_to_idle() {
     // Its result, should it still arrive, is stale.
     second.join.abort();
     assert!(!ws.abandon_run(t, second.run_id));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn captured_value_of_a_secret_name_stays_masked() {
+    let (_server, dir, mut ws, c) = setup().await;
+    rewrite(
+        dir.path(),
+        "environments/local.toml",
+        r#"secrets = ["password"]"#,
+        r#"secrets = ["password", "token"]"#,
+    );
+    ws.reload_collection(c).unwrap();
+    let t = ws.open_request(c, &p("auth/login.toml")).unwrap();
+    let ticket = ws.start_run(t, &Handle::current()).unwrap();
+    let result = ticket.join.await.unwrap();
+    ws.finish_run(t, ticket.run_id, ticket.env_at_send, result);
+
+    // The capture outranks the secrets file, but `token` is still a secret.
+    let chips = ws.var_chips(t, "{{token}}");
+    assert_eq!(chips[0].source, Some(VarSource::RuntimeEnv));
+    assert_eq!(chips[0].value.as_deref(), Some("T1"));
+    assert!(chips[0].secret);
+
+    let t = ws.new_draft(c);
+    ws.update_draft(t, |r| {
+        r.url = "{{baseUrl}}/echo".into();
+        r.headers = vec![KeyValue {
+            name: "X-Token".into(),
+            value: "{{token}}".into(),
+            enabled: true,
+        }];
+        r.auth = Auth::Bearer {
+            token: "{{token}}".into(),
+        };
+    });
+    let ticket = ws.start_run(t, &Handle::current()).unwrap();
+    let result = ticket.join.await.unwrap();
+    ws.finish_run(t, ticket.run_id, ticket.env_at_send, result);
+    let mask = &ws.tab(t).unwrap().sent_mask;
+    assert_eq!(mask.header_value("Authorization", "Bearer T1"), MASK);
+    assert_eq!(mask.header_value("X-Token", "T1"), MASK);
 }

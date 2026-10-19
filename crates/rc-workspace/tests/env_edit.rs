@@ -156,6 +156,23 @@ fn secret_chip_flagged() {
 }
 
 #[test]
+fn runtime_value_of_a_secret_name_chip_is_secret() {
+    let (dir, mut ws, c) = setup();
+    // `password` is declared secret; a run captured a value for it.
+    let state = format!("{STATE}password = \"captured\"\n");
+    fs::write(dir.path().join(".local/state.toml"), state).unwrap();
+    ws.force_close_collection(c);
+    let c = ws.open_collection(dir.path()).unwrap();
+    ws.set_active_env(c, Some("local".to_string()));
+    let t = tab(&mut ws, c);
+    let chips = ws.var_chips(t, "{{password}} {{email}}");
+    assert_eq!(chips[0].source, Some(VarSource::RuntimeEnv));
+    assert_eq!(chips[0].value.as_deref(), Some("captured"));
+    assert!(chips[0].secret);
+    assert!(!chips[1].secret);
+}
+
+#[test]
 fn unresolved_chip_has_no_value() {
     let (_dir, mut ws, c) = setup();
     let t = tab(&mut ws, c);

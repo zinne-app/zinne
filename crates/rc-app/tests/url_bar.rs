@@ -478,6 +478,31 @@ fn chips_show_masked_secret_and_unresolved(cx: &mut TestAppContext) {
     );
 }
 
+#[gpui_kit::test]
+fn captured_value_of_a_secret_name_shows_masked(cx: &mut TestAppContext) {
+    let mut s = open(cx, true);
+    rewrite(
+        s.dir.path(),
+        "environments/local.toml",
+        r#"secrets = ["password"]"#,
+        r#"secrets = ["password", "token"]"#,
+    );
+    let c = s.c;
+    s.model
+        .update(s.vcx, |m, _| m.ws.reload_collection(c).unwrap());
+    let t = open_tab(&mut s, "auth/login.toml");
+    s.vcx.simulate_keystrokes("cmd-enter");
+    wait_done(&mut s, t, Duration::from_secs(10));
+    open_tab(&mut s, "users/list.toml");
+    type_url(&mut s, "{{baseUrl}}/t/{{token}}");
+    assert_eq!(
+        label(&mut s, ("chip", 1usize)).as_deref(),
+        Some("token = ••••••")
+    );
+    let views = s.vcx.update(|_, cx| s.url_bar.read(cx).chip_views(cx));
+    assert_eq!(views[1].tooltip.as_ref(), "runtime (local)");
+}
+
 #[test]
 fn chip_source_labels() {
     assert_eq!(

@@ -53,7 +53,10 @@ impl Finder<'_, '_> {
             }
             self.seen.insert(name.clone(), false);
             let found = match self.ctx.lookup(&name) {
-                Some((value, VarSource::Secret)) => {
+                // Declared secret, whichever layer (a capture, say) resolved it.
+                Some((value, source))
+                    if source != VarSource::Dynamic && self.ctx.is_secret(&name) =>
+                {
                     let resolved = self.ctx.interpolate(&value).text;
                     if resolved.chars().count() >= MIN_SECRET_LEN {
                         self.values.push(resolved);

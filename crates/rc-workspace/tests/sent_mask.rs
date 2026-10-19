@@ -97,3 +97,35 @@ fn mask_covers_secret_values_and_secret_headers() {
     let mask = SentMask::compute(&c, &at, &request, Some("staging"), &runtime);
     assert!(mask.is_empty());
 }
+
+#[test]
+fn runtime_value_of_a_secret_name_is_masked() {
+    let (dir, _) = collection();
+    let env = dir.path().join("environments/local.toml");
+    let text = fs::read_to_string(&env)
+        .unwrap()
+        .replace(r#""apikey"]"#, r#""apikey", "token"]"#);
+    fs::write(&env, text).unwrap();
+    let c = Collection::load(dir.path()).unwrap();
+    // Captured values outrank the secrets file, and `token` has no value there.
+    let mut runtime = RuntimeVars::default();
+    runtime.set_env("local", "password", "captured-pw".into());
+    runtime.set_env("local", "token", "captured-token".into());
+    let request = Request {
+        url: "{{baseUrl}}/p/{{password}}".to_string(),
+        headers: vec![kv("X-Token", "{{token}}")],
+        auth: Auth::Bearer {
+            token: "{{token}}".to_string(),
+        },
+        ..Request::default()
+    };
+    let at = RelPath::from("users/x.toml");
+    let mask = SentMask::compute(&c, &at, &request, Some("local"), &runtime);
+    assert_eq!(mask.text("/p/captured-pw"), format!("/p/{MASK}"));
+    assert_eq!(mask.text("t=captured-token"), format!("t={MASK}"));
+    assert_eq!(mask.header_value("x-token", "captured-token"), MASK);
+    assert_eq!(
+        mask.header_value("Authorization", "Bearer captured-token"),
+        MASK
+    );
+}
