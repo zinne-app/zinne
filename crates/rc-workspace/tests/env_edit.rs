@@ -431,3 +431,18 @@ fn file_op_refused_after_external_order_edit() {
     assert!(matches!(err, WorkspaceError::ChangedOnDisk(_)), "{err:?}");
     assert_eq!(fs::read_to_string(&file).unwrap(), external);
 }
+
+#[test]
+fn add_secret_never_writes_the_value_to_the_env_file() {
+    let (dir, mut ws, c) = setup();
+    ws.add_secret(c, "local", "apiKey", "s3cr3t-value".into())
+        .unwrap();
+    let env = read(dir.path(), "environments/local.toml");
+    assert!(!env.contains("s3cr3t-value"), "{env}");
+    assert!(env.contains(r#""apiKey""#), "{env}");
+    assert!(read(dir.path(), ".local/secrets/local.toml").contains("s3cr3t-value"));
+    let rows = ws.env_rows(c, &local());
+    let key = rows.iter().find(|r| r.name == "apiKey").unwrap();
+    assert!(key.secret);
+    assert_eq!(key.value, "s3cr3t-value");
+}

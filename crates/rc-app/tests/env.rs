@@ -703,3 +703,55 @@ fn quit_waits_for_queued_disk_work(cx: &mut TestAppContext) {
     assert!(env_text.contains("last@x"), "{env_text}");
     assert!(!state_text.contains("runtime@x"), "{state_text}");
 }
+
+/// Type `name` and `value` into the add row, then press Enter.
+fn add_var(s: &mut Setup, name: &str, value: &str) {
+    let editor = editor(s);
+    s.vcx
+        .update(|window, cx| editor.update(cx, |e, cx| e.focus_add_name(window, cx)));
+    s.vcx.update(|window, cx| window.render_frame(cx));
+    s.vcx.simulate_input(name);
+    s.vcx
+        .update(|window, cx| editor.update(cx, |e, cx| e.focus_add_value(window, cx)));
+    s.vcx.update(|window, cx| window.render_frame(cx));
+    s.vcx.run_until_parked();
+    s.vcx.simulate_input(value);
+    s.vcx.simulate_keystrokes("enter");
+    s.vcx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn add_row_secret_goes_straight_to_the_secrets_file(cx: &mut TestAppContext) {
+    let mut s = open(cx, "", false);
+    press(&mut s, CommandId::EditEnvironment);
+    click(&mut s, ("env-add-secret", 0usize));
+    let editor = editor(&mut s);
+    assert!(s.vcx.update(|_, cx| editor.read(cx).add_value_masked(cx)));
+    add_var(&mut s, "apiKey", "s3cr3t-value");
+    let env_file = read(&s, "environments/local.toml");
+    assert!(!env_file.contains("s3cr3t-value"), "{env_file}");
+    assert!(env_file.contains(r#""apiKey""#), "{env_file}");
+    assert!(read(&s, ".local/secrets/local.toml").contains("s3cr3t-value"));
+    let (_, key) = row(&mut s, "apiKey");
+    assert!(key.secret && key.masked);
+    assert_eq!(key.value, "s3cr3t-value");
+    // The toggle resets for the next variable.
+    assert!(!s.vcx.update(|_, cx| editor.read(cx).add_value_masked(cx)));
+    // The collection scope has no secrets, so no toggle.
+    click(&mut s, ("env-scope", 0usize));
+    assert!(label(&mut s, ("env-add-secret", 0usize)).is_none());
+}
+
+#[gpui_kit::test]
+fn add_row_rejects_an_existing_name(cx: &mut TestAppContext) {
+    let mut s = open(cx, "", false);
+    press(&mut s, CommandId::EditEnvironment);
+    let before = read(&s, "environments/local.toml");
+    add_var(&mut s, "email", "other@x");
+    assert_eq!(read(&s, "environments/local.toml"), before);
+    assert_eq!(row(&mut s, "email").1.value, "dev@example.com");
+    assert_eq!(
+        label(&mut s, "notification-message").as_deref(),
+        Some("email already exists")
+    );
+}

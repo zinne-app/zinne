@@ -1,5 +1,6 @@
 //! The variables editor dialog: one scope at a time (the collection or an
-//! environment), a row per variable, and an add row at the bottom. Edits
+//! environment), a row per variable, and an add row at the bottom (with a
+//! Secret box for an environment; a name already listed is refused). Edits
 //! apply when a field loses focus or on Enter, through the model's disk-op
 //! queue, so files are written off the UI thread.
 
@@ -20,6 +21,7 @@ use rc_workspace::env_edit::{EnvEdit, EnvRow, VarScope};
 use rc_workspace::sent_mask::MASK;
 use rc_workspace::workspace::{CollectionId, OpenCollection};
 
+use crate::dialogs::error_note;
 use crate::env::current_collection;
 use crate::model::WorkspaceModel;
 use crate::request::kv_table::{delete_button, enabled_box};
@@ -71,6 +73,9 @@ pub struct EnvEditor {
     inputs: Vec<RowInput>,
     add_name: Entity<InputState>,
     add_value: Entity<InputState>,
+    /// The add row's Secret box is ticked: the value goes straight to the
+    /// secrets file, and its field shows dots.
+    add_secret: bool,
     /// The collections revision and scope `data` was built from.
     built: Option<(u64, usize)>,
     _subscriptions: Vec<Subscription>,
@@ -128,6 +133,7 @@ impl EnvEditor {
             inputs: Vec::new(),
             add_name,
             add_value,
+            add_secret: false,
             built: None,
             _subscriptions: subscriptions,
         };
@@ -175,6 +181,18 @@ impl EnvEditor {
         self.add_value.focus_handle(cx).focus(window, cx);
     }
 
+    /// The add row's value field shows dots (its Secret box is ticked).
+    pub fn add_value_masked(&self, cx: &App) -> bool {
+        self.add_value.read(cx).presentation().is_masked()
+    }
+
+    fn set_add_secret(&mut self, secret: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.add_secret = secret;
+        self.add_value
+            .update(cx, |s, cx| s.set_masked(secret, window, cx));
+        cx.notify();
+    }
+
     fn env(&self) -> Option<String> {
         match self.scope() {
             VarScope::Collection => None,
@@ -185,6 +203,7 @@ impl EnvEditor {
     fn select_scope(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         if ix < self.scopes.len() && ix != self.scope {
             self.scope = ix;
+            self.set_add_secret(false, window, cx);
             self.sync(window, cx);
         }
     }
@@ -300,6 +319,11 @@ impl EnvEditor {
         if name.is_empty() {
             return;
         }
+        // Never silently overwrite: the row above is where it is edited.
+        if self.data.iter().any(|r| r.name == name) {
+            window.push_notification(error_note(format!("{name} already exists")), cx);
+            return;
+        }
         let value = self.add_value.read(cx).value().to_string();
         for input in [&self.add_name, &self.add_value] {
             input.update(cx, |s, cx| s.set_value("", window, cx));
@@ -307,11 +331,15 @@ impl EnvEditor {
         if matches!(event, InputEvent::PressEnter { .. }) {
             self.add_name.focus_handle(cx).focus(window, cx);
         }
-        let edit = EnvEdit::SetVar {
-            scope: self.scope().clone(),
-            name,
-            value,
+        let edit = match self.env() {
+            Some(env) if self.add_secret => EnvEdit::AddSecret { env, name, value },
+            _ => EnvEdit::SetVar {
+                scope: self.scope().clone(),
+                name,
+                value,
+            },
         };
+        self.set_add_secret(false, window, cx);
         self.queue(edit, cx);
     }
 
@@ -478,6 +506,21 @@ impl Render for EnvEditor {
             .collect();
         let env = self.env();
         let muted = cx.theme().muted_foreground;
+        let add_secret = env.is_some().then(|| {
+            let secret = self.add_secret;
+            h_flex()
+                .gap_1()
+                .flex_none()
+                .child(enabled_box(
+                    "env-add-secret",
+                    0,
+                    secret,
+                    cx.listener(move |this, _: &bool, window, cx| {
+                        this.set_add_secret(!secret, window, cx)
+                    }),
+                ))
+                .child(div().text_xs().child("Secret"))
+        });
         v_flex()
             .id("env-editor")
             .test_support()
@@ -506,7 +549,8 @@ impl Render for EnvEditor {
                             .flex_none()
                             .child(Input::new(&self.add_name).small()),
                     )
-                    .child(div().flex_1().child(Input::new(&self.add_value).small())),
+                    .child(div().flex_1().child(Input::new(&self.add_value).small()))
+                    .children(add_secret),
             )
             .child(
                 h_flex().justify_end().child(

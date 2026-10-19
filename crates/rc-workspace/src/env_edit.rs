@@ -150,6 +150,26 @@ impl Workspace {
         )
     }
 
+    /// Add (or set) a secret variable of `env`: its value goes to the
+    /// secrets file only, and the environment file lists the name in
+    /// `secrets = [..]`, never with its value.
+    pub fn add_secret(
+        &mut self,
+        c: CollectionId,
+        env: &str,
+        name: &str,
+        value: String,
+    ) -> Result<(), WorkspaceError> {
+        self.env_edit(
+            c,
+            EnvEdit::AddSecret {
+                env: env.to_string(),
+                name: name.to_string(),
+                value,
+            },
+        )
+    }
+
     /// Drop one runtime override; with `env` `None`, from the collection set.
     pub fn clear_runtime_var(
         &mut self,
@@ -326,6 +346,13 @@ pub enum EnvEdit {
         name: String,
         secret: bool,
     },
+    /// Set `name` in `env` as a secret: the value goes to the secrets file
+    /// only, never to the environment file.
+    AddSecret {
+        env: String,
+        name: String,
+        value: String,
+    },
     /// Drop one runtime override; with `env` `None`, from the collection set.
     ClearRuntimeVar {
         env: Option<String>,
@@ -477,6 +504,24 @@ fn plan(
                 vec![EnvWrite::Env(environment), EnvWrite::Secrets(env, secrets)]
             };
             return Ok((writes, None));
+        }
+        EnvEdit::AddSecret { env, name, value } => {
+            let mut environment = environment(&env)?;
+            let mut secrets = col.secrets.get(&env).cloned().unwrap_or_default();
+            secrets.insert(name.clone(), value);
+            let mut writes = vec![EnvWrite::Secrets(env.clone(), secrets)];
+            if !environment.secret_names.contains(&name) || environment.vars.contains_key(&name) {
+                environment.vars.shift_remove(&name);
+                if !environment.secret_names.contains(&name) {
+                    environment.secret_names.push(name.clone());
+                }
+                writes.push(EnvWrite::Env(environment));
+            }
+            let clear = RuntimeClear::Var {
+                env: Some(env),
+                name,
+            };
+            return Ok((writes, Some(clear)));
         }
         EnvEdit::ClearRuntimeVar { env, name } => {
             return Ok((Vec::new(), Some(RuntimeClear::Var { env, name })));
