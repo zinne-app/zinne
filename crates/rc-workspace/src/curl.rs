@@ -109,7 +109,8 @@ impl Resolver<'_> {
 
     fn path(&mut self, p: &Path) -> PathBuf {
         let resolved = PathBuf::from(self.text(&p.to_string_lossy()));
-        if resolved.is_absolute() {
+        // An unset path stays empty rather than naming the root folder.
+        if resolved.as_os_str().is_empty() || resolved.is_absolute() {
             resolved
         } else {
             self.root.join(resolved)

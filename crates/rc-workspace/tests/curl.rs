@@ -223,6 +223,34 @@ fn copy_makes_file_paths_absolute() {
 }
 
 #[test]
+fn copy_leaves_empty_file_paths_empty() {
+    let (dir, mut ws) = setup();
+    let c = ws.open_collection(dir.path()).unwrap();
+    let root = ws.collection(c).unwrap().collection.root.clone();
+    let tab = ws.new_draft(c);
+    for body in [
+        Body::File(PathBuf::new()),
+        Body::Multipart(vec![Part {
+            name: "f".into(),
+            value: PartValue::File(PathBuf::new()),
+            enabled: true,
+        }]),
+    ] {
+        ws.update_draft(tab, |d: &mut Request| {
+            d.method = Method::Post;
+            d.url = "https://x.test/up".into();
+            d.body = body.clone();
+        });
+        let copy = ws.copy_as_curl(tab).unwrap();
+        assert!(
+            !copy.text.contains(&root.display().to_string()),
+            "{}",
+            copy.text
+        );
+    }
+}
+
+#[test]
 fn paste_substitutes_base_url() {
     let (dir, mut ws) = setup();
     let c = ws.open_collection(dir.path()).unwrap();
