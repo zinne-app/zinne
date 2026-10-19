@@ -49,6 +49,22 @@ On Linux, Ctrl replaces ⌘. Every command, including those without a key, is in
 | Quit | `cmd-q` | `ctrl-q` |
 | Move Up / Down (sidebar focused) | `alt-up` / `alt-down` | `alt-up` / `alt-down` |
 
+## cURL and OpenAPI
+
+**Paste cURL.** Paste a `curl ...` command into the URL bar and it fills in the method, URL, query parameters, headers, auth and body of the current tab. The tab stays an unsaved draft. Anything the importer ignored is listed. A pasted URL that starts with the base URL of the active environment is rewritten to `{{baseUrl}}`.
+
+**The two cURL commands.**
+- *New request from cURL...* opens a new draft tab from a pasted command.
+- *Copy as cURL* copies the active tab as a `curl` command, with variables resolved, inherited headers and auth applied, and file paths made absolute. When the result contains a secret value, it asks once per session: "This copies secret values in plain text."
+
+**Import OpenAPI.** *Import OpenAPI...* turns an OpenAPI 3.0/3.1 spec (JSON or YAML) into a new collection: one folder per first tag, one request per operation with sample bodies and parameters, one environment per `servers` entry, and empty secrets under `.local/` for the security schemes. A report lists what was skipped or approximated (remote `$ref`s, OAuth2, callbacks, webhooks, cookie parameters). Swagger 2.0 is refused. Import never writes into an existing folder.
+
+**Update from OpenAPI.** *Update from OpenAPI...* re-reads a spec (a changed file or a new version) and shows a preview before anything is written: added, changed and removed operations, new environments and secrets. Requests are matched through their `[source]` table, so renamed or moved requests still get updates. Fields you edited and the spec also changed are conflicts, and you pick mine or theirs for each. A removed operation is kept by default (only its link to the spec is dropped) or can be deleted. *Apply* is all-or-nothing: if any target file changed on disk since the preview, nothing is written, the collection reloads and the conflicting files are listed.
+
+**The snapshot.** Import keeps a copy of the spec under `.openapi/` in the collection. It is the base of the three-way merge, so commit it with the collection.
+
+**Vendored fixture.** The large-spec performance test uses GitHub's `api.github.com.yaml` (MIT, Copyright (c) 2020 GitHub), stored gzip'd in `crates/rc-openapi/tests/fixtures/large/` with its `LICENSE` and a `SOURCE.md`. Tests never use the network.
+
 ## Performance checks
 
 The performance checks are ignored tests. Run them in release:
@@ -57,4 +73,4 @@ The performance checks are ignored tests. Run them in release:
 cargo test --workspace --release -- --ignored --nocapture
 ```
 
-The startup checks run the app with `RC_MEASURE_STARTUP=1`, which prints `startup_ms=<n>` and quits without writing any settings. They need a display (and, on macOS, an unlocked screen for the reopen case), and are skipped with a message otherwise. Set `RC_REQUIRE_DISPLAY=1` to make a missing display fail them instead, as the CI perf job does.
+The large-spec check (`cargo test --release -p rc-openapi --test perf_import -- --ignored --nocapture`) imports, loads and self-syncs the GitHub API description and prints its timings. The startup checks run the app with `RC_MEASURE_STARTUP=1`, which prints `startup_ms=<n>` and quits without writing any settings. They need a display (and, on macOS, an unlocked screen for the reopen case), and are skipped with a message otherwise. Set `RC_REQUIRE_DISPLAY=1` to make a missing display fail them instead, as the CI perf job does.
