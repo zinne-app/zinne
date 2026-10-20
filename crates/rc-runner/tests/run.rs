@@ -330,7 +330,11 @@ async fn script_overhead() {
             ("g.toml", "name = \"G\"\nurl = \"{{baseUrl}}/echo\"\n"),
             (
                 "s.toml",
-                "name = \"S\"\nurl = \"{{baseUrl}}/echo\"\n\n[script]\npre = \";\"\npost = \";\"\n",
+                // Trivial, but observable: a run-local value set in pre is
+                // logged in post, so a run that skipped its scripts fails.
+                "name = \"S\"\nurl = \"{{baseUrl}}/echo\"\n\n[script]\n\
+                 pre = \"pm.variables.set('x', '1')\"\n\
+                 post = \"console.log(pm.variables.get('x'))\"\n",
             ),
         ],
     );
@@ -343,6 +347,7 @@ async fn script_overhead() {
         let (c, s, engine, rt) = (&c, &s, &engine, &rt);
         async move {
             let mut walls = Vec::new();
+            let mut last = None;
             for i in 0..n {
                 let start = Instant::now();
                 let r = run(
@@ -364,13 +369,19 @@ async fn script_overhead() {
                 if i >= 10 {
                     walls.push(wall);
                 }
+                last = Some(r);
             }
             walls.sort();
-            walls[walls.len() / 2]
+            (walls[walls.len() / 2], last.expect("at least one run"))
         }
     };
-    let plain = wall_of("g.toml", 210).await;
-    let scripted = wall_of("s.toml", 210).await;
+    let (plain, r) = wall_of("g.toml", 210).await;
+    assert!(r.scripts.is_empty(), "{:?}", r.scripts);
+    let (scripted, r) = wall_of("s.toml", 210).await;
+    // The scripts really ran, both phases, without failing.
+    assert!(r.scripts.failures.is_empty(), "{:?}", r.scripts.failures);
+    let console: Vec<&str> = r.scripts.console.iter().map(|e| e.text.as_str()).collect();
+    assert_eq!(console, ["1"]);
     let overhead = scripted.saturating_sub(plain);
     println!("script_overhead_us={}", overhead.as_micros());
     assert!(overhead.as_millis() < 25, "script overhead {overhead:?}");

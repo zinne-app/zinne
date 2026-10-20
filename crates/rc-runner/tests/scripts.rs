@@ -471,21 +471,60 @@ async fn cancelled_pre_phase_still_reports_its_secrets() {
     assert_eq!(r.secret_values, ["s3cr3t-pre", "l0cal-pre"]);
 }
 
+/// A one-request HTTP server on a std thread: it answers `{"method":"GET"}`
+/// with `Connection: close`, then waits for the client to close its end,
+/// which it does only once it has read the whole response. Its address and
+/// a receiver that fires then.
+fn serve_once() -> (String, tokio::sync::oneshot::Receiver<()>) {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (done, served) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut seen = Vec::new();
+        let mut buf = [0u8; 1024];
+        while !seen.windows(4).any(|w| w == b"\r\n\r\n") {
+            let n = stream.read(&mut buf).unwrap();
+            assert!(n > 0, "request ended early");
+            seen.extend_from_slice(&buf[..n]);
+        }
+        let body = r#"{"method":"GET"}"#;
+        let head = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+            body.len()
+        );
+        stream.write_all(head.as_bytes()).unwrap();
+        stream.write_all(body.as_bytes()).unwrap();
+        stream.flush().unwrap();
+        // EOF (or a reset): the client has the response and dropped the
+        // connection.
+        while matches!(stream.read(&mut buf), Ok(n) if n > 0) {}
+        let _ = done.send(());
+    });
+    (base, served)
+}
+
 /// T7b: a cancelled post phase keeps the response, asserts and captures and
 /// drops only its own writes; the secrets it set are still reported.
+///
+/// M4: cancelled once the client has read the whole response (the test
+/// server sees it close the connection) plus a margin for the post phase to
+/// start; the post script's own timeout (30 s) is far beyond that margin, so
+/// neither a slow send nor a slow machine changes the outcome.
 #[tokio::test]
 async fn cancelled_post_phase_keeps_response_and_reports_secrets() {
-    let srv = rc_testserver::spawn().await;
+    let (base, served) = serve_once();
     let post = "pm.environment.set('token', 's3cr3t-post');\n\
                 console.log(pm.environment.get('token'));\n\
                 while(true){}";
     let extra = format!("{STATUS_ASSERT}\n[[capture]]\nvar = \"m\"\nfrom = \"res.body.method\"\n");
     let (_d, c) = make_collection(
-        &srv.base_url,
+        &base,
         &[
             (
                 "environments/local.toml",
-                &env_with_secrets(&srv.base_url, "\"token\""),
+                &env_with_secrets(&base, "\"token\""),
             ),
             (
                 "r.toml",
@@ -493,7 +532,28 @@ async fn cancelled_post_phase_keeps_response_and_reports_secrets() {
             ),
         ],
     );
-    let r = run_cancelled_after(&c, "r.toml", Duration::from_millis(300)).await;
+    let cancel = CancellationToken::new();
+    let trigger = cancel.clone();
+    tokio::spawn(async move {
+        served.await.expect("the request was served");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        trigger.cancel();
+    });
+    let limits = Limits {
+        timeout: Duration::from_secs(30),
+        ..Limits::default()
+    };
+    let start = Instant::now();
+    let r = run_with(
+        &c,
+        "r.toml",
+        Some("local"),
+        &RuntimeVars::default(),
+        limits,
+        cancel,
+    )
+    .await;
+    assert!(start.elapsed() < Duration::from_secs(10));
     assert!(r.response.is_ok(), "{:?}", r.response);
     assert_eq!(r.scripts.failures.len(), 1, "{:?}", r.scripts.failures);
     assert_eq!(r.scripts.failures[0].kind, FailureKind::Cancelled);
