@@ -85,8 +85,8 @@ async fn run_result_lands_in_tab() {
         ws.tab(t).unwrap().run,
         RunState::Running { run_id, .. } if run_id == ticket.run_id
     ));
-    let result = ticket.join.await.unwrap();
-    let effect = ws.finish_run(t, ticket.run_id, ticket.env_at_send, result);
+    let finished = ticket.join.await.unwrap();
+    let effect = ws.finish_run(t, ticket.run_id, ticket.env_at_send, finished);
     assert_eq!(effect, FinishEffect::Applied);
     let RunState::Done(result) = &ws.tab(t).unwrap().run else {
         panic!("expected Done, got {:?}", ws.tab(t).unwrap().run);
@@ -99,8 +99,8 @@ async fn login_capture_written_and_saved() {
     let (_server, dir, mut ws, c) = setup().await;
     let t = ws.open_request(c, &p("auth/login.toml")).unwrap();
     let ticket = ws.start_run(t, &Handle::current()).unwrap();
-    let result = ticket.join.await.unwrap();
-    let effect = ws.finish_run(t, ticket.run_id, ticket.env_at_send, result);
+    let finished = ticket.join.await.unwrap();
+    let effect = ws.finish_run(t, ticket.run_id, ticket.env_at_send, finished);
     assert_eq!(effect, FinishEffect::Applied);
     assert_eq!(token(&ws, c, "local").as_deref(), Some("T1"));
     let state = fs::read_to_string(dir.path().join(".local/state.toml")).unwrap();
@@ -117,16 +117,16 @@ async fn stale_run_result_ignored() {
     let first = ws.start_run(t, &Handle::current()).unwrap();
     let second = ws.start_run(t, &Handle::current()).unwrap();
     assert_ne!(first.run_id, second.run_id);
-    let result = first.join.await.unwrap();
-    let effect = ws.finish_run(t, first.run_id, first.env_at_send, result);
+    let finished = first.join.await.unwrap();
+    let effect = ws.finish_run(t, first.run_id, first.env_at_send, finished);
     assert_eq!(effect, FinishEffect::Stale);
     assert!(matches!(
         ws.tab(t).unwrap().run,
         RunState::Running { run_id, .. } if run_id == second.run_id
     ));
     assert_eq!(token(&ws, c, "local"), None);
-    let result = second.join.await.unwrap();
-    let effect = ws.finish_run(t, second.run_id, second.env_at_send, result);
+    let finished = second.join.await.unwrap();
+    let effect = ws.finish_run(t, second.run_id, second.env_at_send, finished);
     assert_eq!(effect, FinishEffect::Applied);
 }
 
@@ -137,8 +137,8 @@ async fn captures_apply_to_env_at_send_time() {
     let ticket = ws.start_run(t, &Handle::current()).unwrap();
     assert_eq!(ticket.env_at_send.as_deref(), Some("local"));
     ws.set_active_env(c, Some("staging".to_string()));
-    let result = ticket.join.await.unwrap();
-    let effect = ws.finish_run(t, ticket.run_id, ticket.env_at_send, result);
+    let finished = ticket.join.await.unwrap();
+    let effect = ws.finish_run(t, ticket.run_id, ticket.env_at_send, finished);
     assert_eq!(effect, FinishEffect::Applied);
     assert_eq!(token(&ws, c, "local").as_deref(), Some("T1"));
     assert_eq!(token(&ws, c, "staging"), None);
@@ -151,12 +151,15 @@ async fn closing_tab_cancels_run() {
     ws.update_draft(t, |r| r.url = "{{baseUrl}}/slow/1000".into());
     let ticket = ws.start_run(t, &Handle::current()).unwrap();
     ws.force_close_tab(t);
-    let result = tokio::time::timeout(Duration::from_millis(200), ticket.join)
+    let finished = tokio::time::timeout(Duration::from_millis(200), ticket.join)
         .await
         .expect("cancelled run should finish within 200 ms")
         .unwrap();
-    assert_eq!(result.response, Err(RunError::Http(HttpError::Cancelled)));
-    let effect = ws.finish_run(t, ticket.run_id, ticket.env_at_send, result);
+    assert_eq!(
+        finished.result.response,
+        Err(RunError::Http(HttpError::Cancelled))
+    );
+    let effect = ws.finish_run(t, ticket.run_id, ticket.env_at_send, finished);
     assert_eq!(effect, FinishEffect::Stale);
 }
 
@@ -167,11 +170,11 @@ async fn cancel_run_delivers_cancelled_result() {
     ws.update_draft(t, |r| r.url = "{{baseUrl}}/slow/1000".into());
     let ticket = ws.start_run(t, &Handle::current()).unwrap();
     ws.cancel_run(t);
-    let result = tokio::time::timeout(Duration::from_millis(200), ticket.join)
+    let finished = tokio::time::timeout(Duration::from_millis(200), ticket.join)
         .await
         .expect("cancelled run should finish within 200 ms")
         .unwrap();
-    let effect = ws.finish_run(t, ticket.run_id, ticket.env_at_send, result);
+    let effect = ws.finish_run(t, ticket.run_id, ticket.env_at_send, finished);
     assert_eq!(effect, FinishEffect::Applied);
     let RunState::Done(result) = &ws.tab(t).unwrap().run else {
         panic!("expected Done");
@@ -185,8 +188,8 @@ async fn unsaved_draft_sends() {
     let t = ws.new_draft(c);
     ws.update_draft(t, |r| r.url = "{{baseUrl}}/echo".into());
     let ticket = ws.start_run(t, &Handle::current()).unwrap();
-    let result = ticket.join.await.unwrap();
-    let effect = ws.finish_run(t, ticket.run_id, ticket.env_at_send, result);
+    let finished = ticket.join.await.unwrap();
+    let effect = ws.finish_run(t, ticket.run_id, ticket.env_at_send, finished);
     assert_eq!(effect, FinishEffect::Applied);
     let RunState::Done(result) = &ws.tab(t).unwrap().run else {
         panic!("expected Done");
@@ -212,9 +215,9 @@ async fn runtime_save_failure_reported() {
     let (_server, dir, mut ws, c) = setup().await;
     let t = ws.open_request(c, &p("auth/login.toml")).unwrap();
     let ticket = ws.start_run(t, &Handle::current()).unwrap();
-    let result = ticket.join.await.unwrap();
+    let finished = ticket.join.await.unwrap();
     fs::write(dir.path().join(".local/state.toml"), "not = [valid").unwrap();
-    let effect = ws.finish_run(t, ticket.run_id, ticket.env_at_send, result);
+    let effect = ws.finish_run(t, ticket.run_id, ticket.env_at_send, finished);
     assert!(
         matches!(&effect, FinishEffect::RuntimeSaveFailed(msg) if msg.contains("malformed")),
         "{effect:?}"
@@ -229,8 +232,8 @@ fn runner_owns_a_runtime() {
     let (_server, _dir, mut ws, c) = rt.block_on(setup());
     let t = ws.open_request(c, &p("auth/login.toml")).unwrap();
     let ticket = ws.start_run(t, &rt).unwrap();
-    let result = rt.block_on(ticket.join).unwrap();
-    assert_eq!(result.response.unwrap().status, 200);
+    let finished = rt.block_on(ticket.join).unwrap();
+    assert_eq!(finished.result.response.unwrap().status, 200);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -239,9 +242,9 @@ async fn runs_without_captures_leave_state_alone() {
     let state = dir.path().join(".local/state.toml");
     let t = ws.open_request(c, &p("users/list.toml")).unwrap();
     let ticket = ws.start_run(t, &Handle::current()).unwrap();
-    let result = ticket.join.await.unwrap();
-    assert!(result.response.is_ok());
-    let (effect, save) = ws.apply_run_result(t, ticket.run_id, ticket.env_at_send, result);
+    let finished = ticket.join.await.unwrap();
+    assert!(finished.result.response.is_ok());
+    let (effect, save) = ws.apply_run_result(t, ticket.run_id, ticket.env_at_send, finished);
     assert_eq!(effect, FinishEffect::Applied);
     assert!(save.is_none());
 
@@ -249,9 +252,12 @@ async fn runs_without_captures_leave_state_alone() {
     ws.update_draft(t, |r| r.url = "{{baseUrl}}/slow/1000".into());
     let ticket = ws.start_run(t, &Handle::current()).unwrap();
     ws.cancel_run(t);
-    let result = ticket.join.await.unwrap();
-    assert_eq!(result.response, Err(RunError::Http(HttpError::Cancelled)));
-    let effect = ws.finish_run(t, ticket.run_id, ticket.env_at_send, result);
+    let finished = ticket.join.await.unwrap();
+    assert_eq!(
+        finished.result.response,
+        Err(RunError::Http(HttpError::Cancelled))
+    );
+    let effect = ws.finish_run(t, ticket.run_id, ticket.env_at_send, finished);
     assert_eq!(effect, FinishEffect::Applied);
     assert!(!state.exists(), "state.toml should not be written");
 }
@@ -263,8 +269,8 @@ async fn captures_without_env_go_to_collection_set() {
     let t = ws.open_request(c, &p("auth/login.toml")).unwrap();
     let ticket = ws.start_run(t, &Handle::current()).unwrap();
     assert_eq!(ticket.env_at_send, None);
-    let result = ticket.join.await.unwrap();
-    let effect = ws.finish_run(t, ticket.run_id, ticket.env_at_send, result);
+    let finished = ticket.join.await.unwrap();
+    let effect = ws.finish_run(t, ticket.run_id, ticket.env_at_send, finished);
     assert_eq!(effect, FinishEffect::Applied);
     let runtime = &ws.collection(c).unwrap().runtime;
     assert_eq!(
@@ -280,8 +286,8 @@ async fn apply_run_result_defers_save() {
     let state = dir.path().join(".local/state.toml");
     let t = ws.open_request(c, &p("auth/login.toml")).unwrap();
     let ticket = ws.start_run(t, &Handle::current()).unwrap();
-    let result = ticket.join.await.unwrap();
-    let (effect, save) = ws.apply_run_result(t, ticket.run_id, ticket.env_at_send, result);
+    let finished = ticket.join.await.unwrap();
+    let (effect, save) = ws.apply_run_result(t, ticket.run_id, ticket.env_at_send, finished);
     assert_eq!(effect, FinishEffect::Applied);
     assert!(matches!(ws.tab(t).unwrap().run, RunState::Done(_)));
     assert_eq!(token(&ws, c, "local").as_deref(), Some("T1"));
@@ -321,8 +327,8 @@ async fn captured_value_of_a_secret_name_stays_masked() {
     ws.reload_collection(c).unwrap();
     let t = ws.open_request(c, &p("auth/login.toml")).unwrap();
     let ticket = ws.start_run(t, &Handle::current()).unwrap();
-    let result = ticket.join.await.unwrap();
-    ws.finish_run(t, ticket.run_id, ticket.env_at_send, result);
+    let finished = ticket.join.await.unwrap();
+    ws.finish_run(t, ticket.run_id, ticket.env_at_send, finished);
 
     // The capture outranks the secrets file, but `token` is still a secret.
     let chips = ws.var_chips(t, "{{token}}");
@@ -343,8 +349,8 @@ async fn captured_value_of_a_secret_name_stays_masked() {
         };
     });
     let ticket = ws.start_run(t, &Handle::current()).unwrap();
-    let result = ticket.join.await.unwrap();
-    ws.finish_run(t, ticket.run_id, ticket.env_at_send, result);
+    let finished = ticket.join.await.unwrap();
+    ws.finish_run(t, ticket.run_id, ticket.env_at_send, finished);
     let mask = &ws.tab(t).unwrap().sent_mask;
     assert_eq!(mask.header_value("Authorization", "Bearer T1"), MASK);
     assert_eq!(mask.header_value("X-Token", "T1"), MASK);

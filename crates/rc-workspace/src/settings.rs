@@ -17,6 +17,11 @@ pub const APP_DIR_NAME: &str = "rest-client";
 const SETTINGS_FILE: &str = "settings.toml";
 const MAX_RECENT: usize = 10;
 const DEFAULT_TIMEOUT_MS: u64 = 30_000;
+/// Script limits (D1, R10) and the floors `script_limits` clamps to.
+const DEFAULT_SCRIPT_TIMEOUT_MS: u64 = 5_000;
+const DEFAULT_SCRIPT_MEMORY_MB: u64 = 64;
+const MIN_SCRIPT_TIMEOUT_MS: u64 = 100;
+const MIN_SCRIPT_MEMORY_MB: u64 = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -67,6 +72,22 @@ impl Default for HttpPrefs {
     }
 }
 
+/// Limits for each pre-request and post-response script.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScriptPrefs {
+    pub timeout_ms: u64,
+    pub memory_mb: u64,
+}
+
+impl Default for ScriptPrefs {
+    fn default() -> Self {
+        ScriptPrefs {
+            timeout_ms: DEFAULT_SCRIPT_TIMEOUT_MS,
+            memory_mb: DEFAULT_SCRIPT_MEMORY_MB,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub theme: ThemeChoice,
@@ -76,6 +97,7 @@ pub struct Settings {
     /// lossily (invalid bytes become U+FFFD).
     pub recent_collections: Vec<PathBuf>,
     pub http: HttpPrefs,
+    pub scripts: ScriptPrefs,
 }
 
 impl Default for Settings {
@@ -86,6 +108,7 @@ impl Default for Settings {
             sidebar_visible: true,
             recent_collections: Vec::new(),
             http: HttpPrefs::default(),
+            scripts: ScriptPrefs::default(),
         }
     }
 }
@@ -99,6 +122,34 @@ struct FileSettings {
     sidebar_visible: bool,
     recent_collections: Vec<String>,
     http: FileHttp,
+    /// Only values that differ from the defaults are written (R10).
+    #[serde(skip_serializing_if = "FileScripts::is_empty")]
+    scripts: FileScripts,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct FileScripts {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    timeout_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    memory_mb: Option<u64>,
+}
+
+impl FileScripts {
+    fn is_empty(&self) -> bool {
+        self.timeout_ms.is_none() && self.memory_mb.is_none()
+    }
+}
+
+impl From<&ScriptPrefs> for FileScripts {
+    fn from(s: &ScriptPrefs) -> Self {
+        let d = ScriptPrefs::default();
+        FileScripts {
+            timeout_ms: (s.timeout_ms != d.timeout_ms).then_some(s.timeout_ms),
+            memory_mb: (s.memory_mb != d.memory_mb).then_some(s.memory_mb),
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -138,6 +189,7 @@ impl From<&Settings> for FileSettings {
             sidebar_visible: s.sidebar_visible,
             recent_collections: s.recent_collections.iter().map(|p| lossy(p)).collect(),
             http: FileHttp::from(&s.http),
+            scripts: FileScripts::from(&s.scripts),
         }
     }
 }
@@ -179,6 +231,10 @@ impl From<FileSettings> for Settings {
                 ca_file: f.http.ca_file.map(PathBuf::from),
                 client_cert_pem: f.http.client_cert_pem.map(PathBuf::from),
                 skip_tls_verify: f.http.skip_tls_verify,
+            },
+            scripts: ScriptPrefs {
+                timeout_ms: f.scripts.timeout_ms.unwrap_or(DEFAULT_SCRIPT_TIMEOUT_MS),
+                memory_mb: f.scripts.memory_mb.unwrap_or(DEFAULT_SCRIPT_MEMORY_MB),
             },
         }
     }
@@ -257,6 +313,17 @@ impl Settings {
             skip_tls_verify: self.http.skip_tls_verify,
         }
     }
+
+    /// The script limits, the timeout clamped to at least 100 ms and the
+    /// memory to at least 8 MiB (R10).
+    pub fn script_limits(&self) -> rc_runner::Limits {
+        let memory_mb = self.scripts.memory_mb.max(MIN_SCRIPT_MEMORY_MB);
+        rc_runner::Limits {
+            timeout: Duration::from_millis(self.scripts.timeout_ms.max(MIN_SCRIPT_TIMEOUT_MS)),
+            memory_bytes: usize::try_from(memory_mb.saturating_mul(1024 * 1024))
+                .unwrap_or(usize::MAX),
+        }
+    }
 }
 
 struct SettingsSchema;
@@ -266,8 +333,9 @@ impl Schema for SettingsSchema {
         match path {
             [] => matches!(
                 key,
-                "theme" | "dock" | "sidebar_visible" | "recent_collections" | "http"
+                "theme" | "dock" | "sidebar_visible" | "recent_collections" | "http" | "scripts"
             ),
+            ["scripts"] => matches!(key, "timeout_ms" | "memory_mb"),
             ["http"] => matches!(
                 key,
                 "timeout_ms" | "proxy" | "ca_file" | "client_cert_pem" | "skip_tls_verify"
@@ -279,7 +347,9 @@ impl Schema for SettingsSchema {
     /// Whether the key being absent parses to the same value as `item`.
     fn is_default(&self, path: &[&str], key: &str, item: &Item) -> bool {
         match (path, key) {
-            ([], "http") => matches!(item, Item::Table(_) | Item::Value(Value::InlineTable(_))),
+            ([], "http" | "scripts") => {
+                matches!(item, Item::Table(_) | Item::Value(Value::InlineTable(_)))
+            }
             ([], "theme") => item.as_str() == Some("system"),
             ([], "dock") => item.as_str() == Some("right"),
             ([], "sidebar_visible") => item.as_bool() == Some(true),
@@ -287,6 +357,12 @@ impl Schema for SettingsSchema {
             (["http"], "timeout_ms") => item.as_integer() == Some(DEFAULT_TIMEOUT_MS as i64),
             (["http"], "proxy") => item.as_str() == Some("system"),
             (["http"], "skip_tls_verify") => item.as_bool() == Some(false),
+            (["scripts"], "timeout_ms") => {
+                item.as_integer() == Some(DEFAULT_SCRIPT_TIMEOUT_MS as i64)
+            }
+            (["scripts"], "memory_mb") => {
+                item.as_integer() == Some(DEFAULT_SCRIPT_MEMORY_MB as i64)
+            }
             _ => false,
         }
     }

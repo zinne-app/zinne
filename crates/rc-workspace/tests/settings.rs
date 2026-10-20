@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use rc_http::ProxySetting;
-use rc_workspace::settings::{DockSide, HttpPrefs, ProxyPref, Settings, ThemeChoice};
+use rc_workspace::settings::{DockSide, HttpPrefs, ProxyPref, ScriptPrefs, Settings, ThemeChoice};
 use tempfile::TempDir;
 
 const HANDWRITTEN: &str = r#"# my settings
@@ -135,4 +135,73 @@ fn malformed_settings_save_refused() {
     assert_eq!(err.kind(), ErrorKind::InvalidData);
     assert_eq!(fs::read_to_string(&path).unwrap(), "theme = [oops");
     assert!(Settings::load(&path).is_err());
+}
+
+#[test]
+fn scripts_defaults_not_written() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("settings.toml");
+    let s = Settings::default();
+    assert_eq!(
+        s.scripts,
+        ScriptPrefs {
+            timeout_ms: 5000,
+            memory_mb: 64
+        }
+    );
+    s.save(&path).unwrap();
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(!text.contains("scripts"), "{text}");
+    // Saving over a hand-written file adds nothing either.
+    fs::write(&path, HANDWRITTEN).unwrap();
+    Settings::load(&path).unwrap().save(&path).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), HANDWRITTEN);
+    // Only the value that differs is written.
+    let mut s = Settings::default();
+    s.scripts.memory_mb = 128;
+    s.save(&path).unwrap();
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.contains("[scripts]\nmemory_mb = 128\n"), "{text}");
+    assert!(!text.contains("timeout_ms = 5000"), "{text}");
+}
+
+#[test]
+fn scripts_roundtrip() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("settings.toml");
+    let s = Settings {
+        scripts: ScriptPrefs {
+            timeout_ms: 1500,
+            memory_mb: 32,
+        },
+        ..Settings::default()
+    };
+    s.save(&path).unwrap();
+    assert_eq!(Settings::load(&path).unwrap(), s);
+    // A hand-written table round-trips byte-identically, defaults included.
+    let text = format!("{HANDWRITTEN}\n[scripts]\ntimeout_ms = 5000 # default\nmemory_mb = 16\n");
+    fs::write(&path, &text).unwrap();
+    let loaded = Settings::load(&path).unwrap();
+    assert_eq!(loaded.scripts.memory_mb, 16);
+    loaded.save(&path).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), text);
+    let limits = loaded.script_limits();
+    assert_eq!(limits.timeout, Duration::from_millis(5000));
+    assert_eq!(limits.memory_bytes, 16 * 1024 * 1024);
+}
+
+#[test]
+fn script_limits_clamped() {
+    let s = Settings {
+        scripts: ScriptPrefs {
+            timeout_ms: 0,
+            memory_mb: 1,
+        },
+        ..Settings::default()
+    };
+    let limits = s.script_limits();
+    assert_eq!(limits.timeout, Duration::from_millis(100));
+    assert_eq!(limits.memory_bytes, 8 * 1024 * 1024);
+    let d = Settings::default().script_limits();
+    assert_eq!(d, rc_runner::Limits::default());
 }

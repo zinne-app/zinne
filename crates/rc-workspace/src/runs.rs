@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use rc_core::runtime::RuntimeVars;
-use rc_runner::{RunInput, RunResult, apply_captures, run};
+use rc_runner::{RunInput, RunResult, TestOutcome, apply_captures, run};
 use tokio::runtime::{Handle, Runtime};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -40,9 +40,39 @@ pub struct RunTicket {
     pub run_id: u64,
     /// The environment active when the request was sent; captures go there.
     pub env_at_send: Option<String>,
-    /// What to mask in the request as sent; also kept on the tab.
+    pub join: JoinHandle<FinishedRun>,
+}
+
+/// A run's result, already masked, with the mask the tab keeps for it.
+pub struct FinishedRun {
+    pub result: RunResult,
+    /// What to mask in the request as sent: the draft's secrets under the
+    /// runtime values at send time, plus every secret value the run's
+    /// scripts saw (R7).
     pub mask: Arc<SentMask>,
-    pub join: JoinHandle<RunResult>,
+}
+
+/// Mask in place everything a script or assert reports: console texts,
+/// test names and failure messages, script failure messages and assert
+/// messages.
+pub fn mask_result(result: &mut RunResult, mask: &SentMask) {
+    let masked = |s: &mut String| *s = mask.text(s);
+    let scripts = &mut result.scripts;
+    for entry in &mut scripts.console {
+        masked(&mut entry.text);
+    }
+    for test in &mut scripts.tests {
+        masked(&mut test.name);
+        if let TestOutcome::Failed(message) = &mut test.outcome {
+            masked(message);
+        }
+    }
+    for failure in &mut scripts.failures {
+        masked(&mut failure.message);
+    }
+    for assert in &mut result.asserts {
+        masked(&mut assert.message);
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -82,14 +112,7 @@ impl Workspace {
         let engine = Arc::clone(&open.engine);
         let env_at_send = open.active_env.clone();
         let defaults = self.settings().http_settings();
-        // From the same snapshot the run uses, so later edits don't change it.
-        let mask = Arc::new(SentMask::compute(
-            &collection,
-            &location,
-            &request,
-            env_at_send.as_deref(),
-            &runtime,
-        ));
+        let limits = self.settings().script_limits();
 
         self.cancel_run(tab);
         let run_id = self.next_run_id();
@@ -102,25 +125,32 @@ impl Workspace {
                 location: &location,
                 request: &request,
                 env: env.as_deref(),
-                // Task 8 passes the settings' limits.
-                limits: rc_runner::Limits::default(),
+                limits,
             };
-            run(input, &runtime, &engine, &defaults, token).await
+            let mut result = run(input, &runtime, &engine, &defaults, token).await;
+            // Masking runs here, off the UI thread, from the same snapshot
+            // the run used, so later edits don't change it (R7).
+            let mask =
+                SentMask::compute(&collection, &location, &request, env.as_deref(), &runtime)
+                    .with_values(&result.secret_values);
+            mask_result(&mut result, &mask);
+            FinishedRun {
+                result,
+                mask: Arc::new(mask),
+            }
         });
-        let t = self.tab_mut(tab).expect("checked above");
-        t.run = RunState::Running { run_id, cancel };
-        t.sent_mask = Arc::clone(&mask);
+        self.tab_mut(tab).expect("checked above").run = RunState::Running { run_id, cancel };
         Some(RunTicket {
             tab,
             run_id,
             env_at_send,
-            mask,
             join,
         })
     }
 
-    /// Land a run's result in its tab and write its captures to the runtime
-    /// values of `env_at_send`, saving them to disk. A result for a closed tab
+    /// Land a run's result and mask in its tab, apply its scripts' runtime
+    /// writes, then write its captures to the runtime values of
+    /// `env_at_send`, saving them to disk. A result for a closed tab
     /// or a superseded run is `Stale` and ignored. This writes to disk on the
     /// calling thread; UI callers use [`Workspace::apply_run_result`] and run
     /// the returned save off-thread.
@@ -129,9 +159,9 @@ impl Workspace {
         tab: TabId,
         run_id: u64,
         env_at_send: Option<String>,
-        result: RunResult,
+        finished: FinishedRun,
     ) -> FinishEffect {
-        match self.apply_run_result(tab, run_id, env_at_send, result) {
+        match self.apply_run_result(tab, run_id, env_at_send, finished) {
             (effect, None) => effect,
             (effect, Some(save)) => match save.run() {
                 Ok(()) => effect,
@@ -141,16 +171,19 @@ impl Workspace {
     }
 
     /// Everything `finish_run` does except the disk write: lands the result
-    /// and applies its captures in memory. Returns `Applied` with the save to
-    /// run when a capture wrote a value, `Applied` with `None` when nothing
-    /// changed, and `Stale` with `None` for a closed tab or superseded run.
+    /// and applies its scripts' runtime writes and then its captures (which
+    /// win) in memory. Returns `Applied` with the save to run when either
+    /// changed a value, `Applied` with `None` when nothing changed, and
+    /// `Stale` with `None` for a closed tab or superseded run, which changes
+    /// nothing at all.
     pub fn apply_run_result(
         &mut self,
         tab: TabId,
         run_id: u64,
         env_at_send: Option<String>,
-        result: RunResult,
+        finished: FinishedRun,
     ) -> (FinishEffect, Option<RuntimeSave>) {
+        let FinishedRun { result, mask } = finished;
         let Some(t) = self.tab(tab) else {
             return (FinishEffect::Stale, None);
         };
@@ -160,13 +193,16 @@ impl Workspace {
         let Some(open) = self.collection_mut(t.collection) else {
             return (FinishEffect::Stale, None);
         };
-        let applied = apply_captures(&mut open.runtime, env_at_send.as_deref(), &result.captures);
-        // Only touch the state file when a capture wrote a value.
-        let save = (applied > 0).then(|| RuntimeSave {
+        let scripted = open.runtime.apply(&result.runtime_ops);
+        let captured = apply_captures(&mut open.runtime, env_at_send.as_deref(), &result.captures);
+        // Only touch the state file when a script or a capture wrote a value.
+        let save = (scripted || captured > 0).then(|| RuntimeSave {
             root: open.collection.root.clone(),
             runtime: open.runtime.clone(),
         });
-        self.tab_mut(tab).expect("checked above").run = RunState::Done(Arc::new(result));
+        let t = self.tab_mut(tab).expect("checked above");
+        t.run = RunState::Done(Arc::new(result));
+        t.sent_mask = mask;
         (FinishEffect::Applied, save)
     }
 

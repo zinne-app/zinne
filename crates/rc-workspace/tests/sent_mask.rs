@@ -161,3 +161,15 @@ fn secret_with_backslash_path_param_is_masked() {
     let shown = mask.text("http://h/u/p%5Cw");
     assert_eq!(shown, format!("http://h/u/{MASK}"));
 }
+
+#[test]
+fn with_values_adds_script_secrets_and_their_encodings() {
+    let mask = SentMask::default().with_values(&["s3 cr+t".to_string(), "ab".to_string()]);
+    assert_eq!(mask.text("q=s3+cr%2Bt"), format!("q={MASK}"));
+    assert_eq!(mask.text("/u/s3%20cr%2Bt"), format!("/u/{MASK}"));
+    assert_eq!(mask.text("raw s3 cr+t"), format!("raw {MASK}"));
+    // Too short to mask by value.
+    assert_eq!(mask.text("ab"), "ab");
+    // Headers keep their by-name masking.
+    assert_eq!(mask.header_value("X", "plain"), "plain");
+}

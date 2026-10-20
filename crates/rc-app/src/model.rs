@@ -761,11 +761,11 @@ impl WorkspaceModel {
             this.update(cx, |m, cx| {
                 cx.notify();
                 match joined {
-                    Ok(result) => {
+                    Ok(finished) => {
                         let Some(c) = m.ws.tab(tab).map(|t| t.collection) else {
                             return;
                         };
-                        let (_, save) = m.ws.apply_run_result(tab, run_id, env_at_send, result);
+                        let (_, save) = m.ws.apply_run_result(tab, run_id, env_at_send, finished);
                         if let Some(save) = save {
                             m.save_runtime(c, save, cx);
                         }

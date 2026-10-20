@@ -157,8 +157,28 @@ impl SentMask {
             }
         }
 
-        let mut values = Vec::new();
-        for v in f.values {
+        let mask = SentMask {
+            values: Vec::new(),
+            headers,
+        };
+        mask.add_values(f.values)
+    }
+
+    /// Also mask each of `values` (those of at least [`MIN_SECRET_LEN`]
+    /// chars) and its URL encodings, e.g. the secrets a script bound.
+    pub fn with_values(self, values: &[String]) -> SentMask {
+        let long = values
+            .iter()
+            .filter(|v| v.chars().count() >= MIN_SECRET_LEN)
+            .cloned();
+        self.add_values(long)
+    }
+
+    /// Add each value with its form, path and segment encodings, keeping
+    /// the values longest first so a longer secret masks before its parts.
+    fn add_values(mut self, new: impl IntoIterator<Item = String>) -> SentMask {
+        let values = &mut self.values;
+        for v in new {
             // As sent in a query string or a URL path.
             let form: String = url::form_urlencoded::byte_serialize(v.as_bytes()).collect();
             let path = form.replace('+', "%20");
@@ -171,7 +191,7 @@ impl SentMask {
             }
         }
         values.sort_by_key(|v| std::cmp::Reverse(v.len()));
-        SentMask { values, headers }
+        self
     }
 
     pub fn is_empty(&self) -> bool {
