@@ -138,6 +138,9 @@ pub enum ModelEvent {
     },
     /// The settings changed (a collection opened), but could not be saved.
     SettingsSaveFailed { error: String },
+    /// A send could not be written to the history file; reported once per
+    /// session. The send itself landed.
+    HistorySaveFailed { error: String },
 }
 
 impl EventEmitter<ModelEvent> for WorkspaceModel {}
@@ -800,7 +803,8 @@ impl WorkspaceModel {
     /// lands in the tab on the UI thread; captured values are then written to
     /// `.local/state.toml` off it. A missing runtime or a run whose task dies
     /// emits [`ModelEvent::RunFailed`], a failed write
-    /// [`ModelEvent::RuntimeSaveFailed`].
+    /// [`ModelEvent::RuntimeSaveFailed`], and the first failed history write
+    /// of the session [`ModelEvent::HistorySaveFailed`].
     pub fn send(&mut self, tab: TabId, cx: &mut Context<Self>) {
         let Some(rt) = cx.try_global::<RunnerGlobal>().map(|r| r.0.handle()) else {
             cx.emit(ModelEvent::RunFailed {
@@ -813,8 +817,8 @@ impl WorkspaceModel {
             tab,
             run_id,
             env_at_send,
+            key,
             join,
-            ..
         }) = self.ws.start_run(tab, &rt)
         else {
             return;
@@ -822,29 +826,47 @@ impl WorkspaceModel {
         cx.notify();
         cx.spawn(async move |this, cx| {
             let joined = join.await;
-            this.update(cx, |m, cx| {
-                cx.notify();
-                match joined {
-                    Ok(finished) => {
-                        let Some(c) = m.ws.tab(tab).map(|t| t.collection) else {
-                            return;
-                        };
-                        let (_, save) = m.ws.apply_run_result(tab, run_id, env_at_send, finished);
-                        if let Some(save) = save {
-                            m.save_runtime(c, save, cx);
+            let history = this
+                .update(cx, |m, cx| {
+                    cx.notify();
+                    match joined {
+                        Ok(finished) => {
+                            // Applied even when the tab is gone: the send
+                            // still belongs to its request's session list.
+                            let c = m.ws.tab(tab).map(|t| t.collection);
+                            let (_, save) =
+                                m.ws.apply_run_result(tab, run_id, env_at_send, key, finished);
+                            if let (Some(save), Some(c)) = (save, c) {
+                                m.save_runtime(c, save, cx);
+                            }
+                        }
+                        Err(e) => {
+                            if m.ws.abandon_run(tab, run_id) {
+                                cx.emit(ModelEvent::RunFailed {
+                                    tab,
+                                    message: e.to_string(),
+                                });
+                            }
                         }
                     }
-                    Err(e) => {
-                        if m.ws.abandon_run(tab, run_id) {
-                            cx.emit(ModelEvent::RunFailed {
-                                tab,
-                                message: e.to_string(),
-                            });
-                        }
-                    }
+                    m.ws.history().cloned()
+                })
+                .ok()
+                .flatten();
+            // The insert is queued on the history worker; once it has been
+            // applied, report its failure (once per session). The wait is
+            // off the UI thread.
+            if let Some(history) = history {
+                let applied = history.flush();
+                cx.background_spawn(async move {
+                    let _ = applied.recv();
+                })
+                .await;
+                if let Some(error) = history.take_error() {
+                    this.update(cx, |_, cx| cx.emit(ModelEvent::HistorySaveFailed { error }))
+                        .ok();
                 }
-            })
-            .ok();
+            }
         })
         .detach();
     }

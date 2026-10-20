@@ -17,6 +17,10 @@ use zinne_core::runtime::RuntimeVars;
 use zinne_http::{HttpEngine, HttpError, HttpSettings};
 use zinne_runner::RunResult;
 
+use uuid::Uuid;
+use zinne_history::{HistoryHandle, Owner, StoredSend};
+
+use crate::history::{HistoryKey, SessionHistory};
 use crate::sent_mask::SentMask;
 use crate::settings::Settings;
 
@@ -41,6 +45,14 @@ pub struct OpenCollection {
     canonical_root: PathBuf,
 }
 
+impl OpenCollection {
+    /// The root with symlinks resolved, worked out when the collection was
+    /// loaded. History is keyed by it; reading it touches no files.
+    pub fn canonical_root(&self) -> &Path {
+        &self.canonical_root
+    }
+}
+
 #[derive(Debug)]
 pub struct Tab {
     pub id: TabId,
@@ -54,6 +66,13 @@ pub struct Tab {
     pub run: RunState,
     /// What to mask in the request as sent by the tab's latest run.
     pub sent_mask: Arc<SentMask>,
+    /// The identity of a tab created without a location, kept for its life so
+    /// its sends stay together (and follow it when it is saved).
+    pub draft_id: Option<Uuid>,
+    /// A draft's folder (set by "Open as draft").
+    pub folder: Option<RelPath>,
+    /// The saved send a read-only history tab shows.
+    pub history_entry: Option<(i64, Arc<StoredSend>)>,
 }
 
 /// The file behind a tab changed on disk while the tab had unsaved edits.
@@ -193,6 +212,19 @@ impl Tab {
         }
     }
 
+    /// Whose sends this tab's runs belong to: its file, else its draft id;
+    /// `None` for a history tab.
+    pub fn history_owner(&self) -> Option<Owner> {
+        if self.history_entry.is_some() {
+            return None;
+        }
+        match (&self.location, self.draft_id) {
+            (Some(l), _) => Some(Owner::Request(l.as_str().to_string())),
+            (None, Some(id)) => Some(Owner::Draft(id)),
+            (None, None) => None,
+        }
+    }
+
     /// Where the request resolves inherited settings from: its file, or for
     /// an unsaved draft `untitled.toml` at the collection root, so it
     /// inherits the collection's settings.
@@ -245,10 +277,12 @@ pub struct Workspace {
     next_run: u64,
     /// Bumped whenever the set of collections or one of them may change.
     collections_revision: u64,
+    history: Option<HistoryHandle>,
+    session: SessionHistory,
 }
 
 /// `path` is `ancestor` or lies below it.
-fn is_within(path: &RelPath, ancestor: &RelPath) -> bool {
+pub(crate) fn is_within(path: &RelPath, ancestor: &RelPath) -> bool {
     path == ancestor
         || path
             .as_str()
@@ -257,7 +291,7 @@ fn is_within(path: &RelPath, ancestor: &RelPath) -> bool {
 }
 
 /// `path` (within `old`) re-rooted under `new`.
-fn reroot(path: &RelPath, old: &RelPath, new: &RelPath) -> RelPath {
+pub(crate) fn reroot(path: &RelPath, old: &RelPath, new: &RelPath) -> RelPath {
     RelPath::from(format!("{}{}", new.as_str(), &path.as_str()[old.as_str().len()..]).as_str())
 }
 
@@ -291,7 +325,56 @@ impl Workspace {
             next_tab: 1,
             next_run: 1,
             collections_revision: 0,
+            history: None,
+            session: SessionHistory::new(),
         }
+    }
+
+    pub fn set_history(&mut self, h: HistoryHandle) {
+        self.history = Some(h);
+    }
+
+    pub fn history(&self) -> Option<&HistoryHandle> {
+        self.history.as_ref()
+    }
+
+    pub fn session(&self) -> &SessionHistory {
+        &self.session
+    }
+
+    pub(crate) fn session_mut(&mut self) -> &mut SessionHistory {
+        &mut self.session
+    }
+
+    /// The history identity of the tab's request, `None` for an unknown tab
+    /// or a history tab.
+    pub fn history_key(&self, tab: TabId) -> Option<HistoryKey> {
+        let t = self.tab(tab)?;
+        Some(HistoryKey {
+            collection: t.collection,
+            owner: t.history_owner()?,
+        })
+    }
+
+    /// Forget one request's history: its session list and its saved sends.
+    pub fn clear_request_history(&mut self, key: &HistoryKey) {
+        self.session.clear(key);
+        if let (Some(h), Some(open)) = (&self.history, self.collection(key.collection)) {
+            h.clear_owner(open.canonical_root.clone(), key.owner.clone());
+        }
+    }
+
+    /// Forget all history. The receiver resolves when the saved file is
+    /// cleared; `None` without a history.
+    pub fn clear_all_history(&mut self) -> Option<std::sync::mpsc::Receiver<Result<(), String>>> {
+        self.session.clear_all();
+        self.history.as_ref().map(HistoryHandle::clear_all)
+    }
+
+    /// Canonical root of collection `c` and the history handle, when both exist.
+    pub(crate) fn history_root(&self, c: CollectionId) -> Option<(HistoryHandle, PathBuf)> {
+        let h = self.history.clone()?;
+        Some((h, self.collection(c)?.canonical_root.clone()))
     }
 
     pub fn settings(&self) -> &Settings {
@@ -379,6 +462,7 @@ impl Workspace {
         for tab in tabs {
             self.force_close_tab(tab);
         }
+        self.session.clear_collection(id);
         self.collections.retain(|c| c.id != id);
         self.collections_revision += 1;
     }
@@ -457,9 +541,13 @@ impl Workspace {
     ) -> TabId {
         let id = TabId(self.next_tab);
         self.next_tab += 1;
+        let draft_id = location.is_none().then(Uuid::new_v4);
         self.tabs.push(Tab {
             id,
             collection,
+            draft_id,
+            folder: None,
+            history_entry: None,
             location,
             saved,
             draft,
@@ -591,12 +679,32 @@ impl Workspace {
         // A reload that read the disk while the job ran must not apply.
         open.write_generation += 1;
         // A tab moved meanwhile (renamed, saved elsewhere) keeps its place.
+        let mut moved_draft = None;
         if done.result.is_ok()
             && let Some(t) = self.tab_mut(done.tab)
             && t.location == done.from
         {
-            t.location = Some(done.path);
+            if done.from.is_none() {
+                moved_draft = t.draft_id;
+            }
+            t.location = Some(done.path.clone());
             t.saved = Some(done.request);
+        }
+        // A draft that now has a file brings its sends along (R6: a send
+        // still in flight lands on the file through the disk alias).
+        if let Some(id) = moved_draft {
+            let from = HistoryKey {
+                collection: done.c,
+                owner: Owner::Draft(id),
+            };
+            let to = HistoryKey {
+                collection: done.c,
+                owner: Owner::Request(done.path.as_str().to_string()),
+            };
+            if let Some((h, root)) = self.history_root(done.c) {
+                h.rekey(root, from.owner.clone(), to.owner.clone());
+            }
+            self.session.rekey(&from, to);
         }
         match done.result {
             Ok(()) if stale => Err(WorkspaceError::StaleSave),
@@ -650,6 +758,13 @@ impl Workspace {
             return;
         };
         let closed = self.tabs.remove(idx);
+        // A draft's session list goes with it; its saved sends stay.
+        if let (None, Some(id)) = (&closed.location, closed.draft_id) {
+            self.session.clear(&HistoryKey {
+                collection: closed.collection,
+                owner: Owner::Draft(id),
+            });
+        }
         if let RunState::Running { cancel, .. } = &closed.run {
             cancel.cancel();
         }
@@ -744,8 +859,18 @@ impl Workspace {
                         t.draft.name = name.clone();
                     }
                 }
-                TabEffect::Retarget { old, new } => self.retarget(c, &old, &new),
+                TabEffect::Retarget { old, new } => {
+                    self.retarget(c, &old, &new);
+                    self.session.rekey_under(c, &old, &new);
+                    if let Some((h, root)) = self.history_root(c) {
+                        h.rekey_under(root, old.as_str().to_string(), new.as_str().to_string());
+                    }
+                }
                 TabEffect::CloseUnder(path) => {
+                    self.session.drop_under(c, &path);
+                    if let Some((h, root)) = self.history_root(c) {
+                        h.detach_under(root, path.as_str().to_string());
+                    }
                     let doomed: Vec<TabId> = self.tabs_under(c, &path).map(|t| t.id).collect();
                     for tab in doomed {
                         self.force_close_tab(tab);

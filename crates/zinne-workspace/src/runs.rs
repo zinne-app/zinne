@@ -5,6 +5,7 @@
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 use tokio::runtime::{Handle, Runtime};
@@ -14,6 +15,9 @@ use zinne_core::runtime::RuntimeVars;
 use zinne_core::vars::VarContext;
 use zinne_runner::{RunInput, RunResult, TestOutcome, apply_captures, run};
 
+use zinne_history::SendMeta;
+
+use crate::history::{HistoryKey, SessionSend, stored_send};
 use crate::sent_mask::SentMask;
 use crate::workspace::{RunState, TabId, Workspace};
 
@@ -42,6 +46,9 @@ pub struct RunTicket {
     pub run_id: u64,
     /// The environment active when the request was sent; captures go there.
     pub env_at_send: Option<String>,
+    /// Whose history the run belongs to, fixed when it started; `None` for a
+    /// tab with no history identity.
+    pub key: Option<HistoryKey>,
     pub join: JoinHandle<FinishedRun>,
 }
 
@@ -52,6 +59,16 @@ pub struct FinishedRun {
     /// runtime values at send time, plus every secret value the run's
     /// scripts saw (R7).
     pub mask: Arc<SentMask>,
+    /// When the run finished.
+    pub at: SystemTime,
+}
+
+/// What a run's task needs to record its send.
+struct Recording {
+    handle: zinne_history::HistoryHandle,
+    root: PathBuf,
+    owner: zinne_history::Owner,
+    name: String,
 }
 
 /// Mask in place everything a script or assert reports: console texts,
@@ -128,6 +145,7 @@ impl Workspace {
     /// when the tab or its collection is missing.
     pub fn start_run(&mut self, tab: TabId, rt: &Handle) -> Option<RunTicket> {
         let t = self.tab(tab)?;
+        let t_collection = t.collection;
         let request = t.draft.clone();
         let location = t.effective_location();
         let open = self.collection(t.collection)?;
@@ -143,7 +161,20 @@ impl Workspace {
         let cancel = CancellationToken::new();
         let token = cancel.clone();
         let env = env_at_send.clone();
+        let key = self.history_key(tab);
+        // Everything the recording needs, snapshotted now (the owner comes
+        // from the tab as it is at send time, never at finish time).
+        let record =
+            key.as_ref()
+                .zip(self.history_root(t_collection))
+                .map(|(key, (handle, root))| Recording {
+                    handle,
+                    root,
+                    owner: key.owner.clone(),
+                    name: collection.meta.name.clone(),
+                });
         let join = rt.spawn(async move {
+            let started = Instant::now();
             let input = RunInput {
                 collection: &collection,
                 location: &location,
@@ -161,9 +192,35 @@ impl Workspace {
                     .with_values(&result.secret_values)
                     .with_secret_captures(&ctx, captured);
             mask_result(&mut result, &mask);
+            let at = SystemTime::now();
+            // Recorded when the request reached the network, whether or not
+            // anything is still waiting for it. Off the UI thread; the insert
+            // itself is only queued for the history worker.
+            if let (Some(rec), Some(_)) = (&record, &result.sent) {
+                let meta = SendMeta {
+                    at_ms: at
+                        .duration_since(UNIX_EPOCH)
+                        .map_or(0, |d| d.as_millis() as i64),
+                    collection_root: rec.root.clone(),
+                    collection_name: rec.name.clone(),
+                    owner: rec.owner.clone(),
+                    location: location.as_str().to_string(),
+                    method: String::new(),
+                    url: String::new(),
+                    status: None,
+                    error: None,
+                    duration_ms: started.elapsed().as_millis() as u64,
+                    size: 0,
+                    env: env.clone(),
+                    truncated: false,
+                };
+                rec.handle
+                    .insert(stored_send(meta, &request, &result, &mask));
+            }
             FinishedRun {
                 result,
                 mask: Arc::new(mask),
+                at,
             }
         });
         self.tab_mut(tab).expect("checked above").run = RunState::Running { run_id, cancel };
@@ -171,6 +228,7 @@ impl Workspace {
             tab,
             run_id,
             env_at_send,
+            key,
             join,
         })
     }
@@ -188,7 +246,8 @@ impl Workspace {
         env_at_send: Option<String>,
         finished: FinishedRun,
     ) -> FinishEffect {
-        match self.apply_run_result(tab, run_id, env_at_send, finished) {
+        let key = self.history_key(tab);
+        match self.apply_run_result(tab, run_id, env_at_send, key, finished) {
             (effect, None) => effect,
             (effect, Some(save)) => match save.run() {
                 Ok(()) => effect,
@@ -208,9 +267,16 @@ impl Workspace {
         tab: TabId,
         run_id: u64,
         env_at_send: Option<String>,
+        key: Option<HistoryKey>,
         finished: FinishedRun,
     ) -> (FinishEffect, Option<RuntimeSave>) {
-        let FinishedRun { result, mask } = finished;
+        let FinishedRun { result, mask, at } = finished;
+        let result = Arc::new(result);
+        if let Some(key) = key
+            && result.sent.is_some()
+        {
+            self.record_session(tab, key, env_at_send.clone(), at, &result, &mask);
+        }
         let Some(t) = self.tab(tab) else {
             return (FinishEffect::Stale, None);
         };
@@ -228,9 +294,50 @@ impl Workspace {
             runtime: open.runtime.clone(),
         });
         let t = self.tab_mut(tab).expect("checked above");
-        t.run = RunState::Done(Arc::new(result));
+        t.run = RunState::Done(result);
         t.sent_mask = mask;
         (FinishEffect::Applied, save)
+    }
+
+    /// Add a send to the session list of `key`, whether or not its tab is
+    /// still open or its run is still current. A draft's key follows the draft
+    /// when it was saved while the run was in flight; a closed draft's sends
+    /// aren't kept.
+    fn record_session(
+        &mut self,
+        tab: TabId,
+        mut key: HistoryKey,
+        env: Option<String>,
+        at: SystemTime,
+        result: &Arc<RunResult>,
+        mask: &Arc<SentMask>,
+    ) {
+        if self.collection(key.collection).is_none() {
+            return;
+        }
+        if let zinne_history::Owner::Draft(id) = key.owner {
+            match self.tab(tab) {
+                Some(t) if t.draft_id == Some(id) => {
+                    if let Some(l) = &t.location {
+                        key.owner = zinne_history::Owner::Request(l.as_str().to_string());
+                    }
+                }
+                _ => return,
+            }
+        }
+        let session = self.session_mut();
+        let id = session.next_id();
+        session.push(
+            key,
+            SessionSend {
+                id,
+                at,
+                env,
+                result: Arc::clone(result),
+                mask: Arc::clone(mask),
+                body_dropped: false,
+            },
+        );
     }
 
     /// Give up on run `run_id` of the tab without a result (its task died),

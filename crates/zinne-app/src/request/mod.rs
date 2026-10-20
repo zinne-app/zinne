@@ -131,6 +131,9 @@ impl TabBar {
             ModelEvent::SettingsSaveFailed { error } => {
                 format!("Could not save settings: {error}")
             }
+            ModelEvent::HistorySaveFailed { error } => {
+                format!("History couldn't be saved: {error}")
+            }
             _ => return,
         };
         window.push_notification(error_note(message), cx);

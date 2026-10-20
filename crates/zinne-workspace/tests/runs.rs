@@ -244,7 +244,8 @@ async fn runs_without_captures_leave_state_alone() {
     let ticket = ws.start_run(t, &Handle::current()).unwrap();
     let finished = ticket.join.await.unwrap();
     assert!(finished.result.response.is_ok());
-    let (effect, save) = ws.apply_run_result(t, ticket.run_id, ticket.env_at_send, finished);
+    let (effect, save) =
+        ws.apply_run_result(t, ticket.run_id, ticket.env_at_send, ticket.key, finished);
     assert_eq!(effect, FinishEffect::Applied);
     assert!(save.is_none());
 
@@ -287,7 +288,8 @@ async fn apply_run_result_defers_save() {
     let t = ws.open_request(c, &p("auth/login.toml")).unwrap();
     let ticket = ws.start_run(t, &Handle::current()).unwrap();
     let finished = ticket.join.await.unwrap();
-    let (effect, save) = ws.apply_run_result(t, ticket.run_id, ticket.env_at_send, finished);
+    let (effect, save) =
+        ws.apply_run_result(t, ticket.run_id, ticket.env_at_send, ticket.key, finished);
     assert_eq!(effect, FinishEffect::Applied);
     assert!(matches!(ws.tab(t).unwrap().run, RunState::Done(_)));
     assert_eq!(token(&ws, c, "local").as_deref(), Some("T1"));

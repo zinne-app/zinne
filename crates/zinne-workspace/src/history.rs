@@ -1,15 +1,21 @@
 //! Turning a finished run into what the history file keeps: a copy masked
 //! for disk (R3, R4) and the metadata row around it.
 
+use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
+use std::time::SystemTime;
+
+use zinne_core::collection::RelPath;
 use zinne_core::format::write_request;
 use zinne_core::model::{Auth, Body, PartValue, Request};
 use zinne_core::vars::var_refs;
-use zinne_history::{MAX_BODY, SendMeta, StoredSend};
+use zinne_history::{MAX_BODY, Owner, SendMeta, StoredSend};
 use zinne_http::{HttpError, PreparedBody, PreparedPartKind, PreparedRequest};
 use zinne_runner::{PrepareError, RunError, RunResult};
 
 use crate::runs::mask_result;
 use crate::sent_mask::{MASK, SentMask};
+use crate::workspace::{CollectionId, is_within, reroot};
 
 /// `mask` plus the value of every capture the run's environment declares
 /// secret: the value arrived in the response, so no resolved variable names it.
@@ -288,5 +294,172 @@ fn mask_json(value: &mut serde_json::Value, mask: &SentMask) {
             }
         }
         _ => {}
+    }
+}
+
+/// Most sends the session keeps per request.
+pub const SESSION_PER_REQUEST: usize = 50;
+/// Most bytes of response bodies the session keeps across the app.
+pub const SESSION_BODY_BUDGET: usize = 200 * 1024 * 1024;
+
+/// A request's history identity within the session: scoped by collection.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct HistoryKey {
+    pub collection: CollectionId,
+    pub owner: Owner,
+}
+
+/// One send kept in memory: the raw result and the mask the dock shows it with.
+#[derive(Clone, Debug)]
+pub struct SessionSend {
+    pub id: u64,
+    pub at: SystemTime,
+    pub env: Option<String>,
+    pub result: Arc<RunResult>,
+    pub mask: Arc<SentMask>,
+    /// The response body was dropped to stay inside [`SESSION_BODY_BUDGET`].
+    pub body_dropped: bool,
+}
+
+impl SessionSend {
+    fn body_len(&self) -> usize {
+        self.result.response.as_ref().map_or(0, |r| r.body.len())
+    }
+}
+
+/// Per-request send lists for this session, newest first.
+#[derive(Debug, Default)]
+pub struct SessionHistory {
+    lists: HashMap<HistoryKey, VecDeque<Arc<SessionSend>>>,
+    next_id: u64,
+}
+
+impl SessionHistory {
+    pub fn new() -> SessionHistory {
+        SessionHistory::default()
+    }
+
+    /// A fresh send id, increasing in push order across the session.
+    pub fn next_id(&mut self) -> u64 {
+        self.next_id += 1;
+        self.next_id
+    }
+
+    /// Newest first.
+    pub fn sends(&self, key: &HistoryKey) -> Vec<Arc<SessionSend>> {
+        self.lists
+            .get(key)
+            .map(|l| l.iter().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    pub fn get(&self, key: &HistoryKey, id: u64) -> Option<Arc<SessionSend>> {
+        self.lists
+            .get(key)?
+            .iter()
+            .find(|s| s.id == id)
+            .map(Arc::clone)
+    }
+
+    /// Add a send as the newest of `key`, then enforce both caps. Over the
+    /// byte budget, the oldest kept bodies app-wide go first (the new send's
+    /// body is never dropped).
+    pub fn push(&mut self, key: HistoryKey, send: SessionSend) {
+        let newest = send.id;
+        let list = self.lists.entry(key).or_default();
+        list.push_front(Arc::new(send));
+        list.truncate(SESSION_PER_REQUEST);
+        self.enforce_budget(newest);
+    }
+
+    fn enforce_budget(&mut self, keep: u64) {
+        let budget = SESSION_BODY_BUDGET;
+        let mut total: usize = self.lists.values().flatten().map(|s| s.body_len()).sum();
+        while total > budget {
+            // The oldest send (lowest id) that still holds a body.
+            let oldest = self
+                .lists
+                .values()
+                .flatten()
+                .filter(|s| s.id != keep && s.body_len() > 0)
+                .map(|s| s.id)
+                .min();
+            let Some(id) = oldest else { break };
+            for list in self.lists.values_mut() {
+                if let Some(slot) = list.iter_mut().find(|s| s.id == id) {
+                    total -= slot.body_len();
+                    let mut result = (*slot.result).clone();
+                    if let Ok(r) = &mut result.response {
+                        r.body = Default::default();
+                    }
+                    *slot = Arc::new(SessionSend {
+                        result: Arc::new(result),
+                        body_dropped: true,
+                        ..(**slot).clone()
+                    });
+                    break;
+                }
+            }
+        }
+    }
+
+    /// Move `from`'s sends to `to`, merging with any already there.
+    pub fn rekey(&mut self, from: &HistoryKey, to: HistoryKey) {
+        if from == &to {
+            return;
+        }
+        let Some(moved) = self.lists.remove(from) else {
+            return;
+        };
+        let list = self.lists.entry(to).or_default();
+        let mut all: Vec<_> = list.drain(..).chain(moved).collect();
+        all.sort_by_key(|s| std::cmp::Reverse(s.id));
+        all.truncate(SESSION_PER_REQUEST);
+        list.extend(all);
+    }
+
+    /// Follow a rename or move of `old` (a request file or a folder) to `new`.
+    pub fn rekey_under(&mut self, c: CollectionId, old: &RelPath, new: &RelPath) {
+        let moves: Vec<(HistoryKey, HistoryKey)> = self
+            .lists
+            .keys()
+            .filter(|k| k.collection == c)
+            .filter_map(|k| match &k.owner {
+                Owner::Request(p) if is_within(&RelPath::from(p.as_str()), old) => {
+                    let to = reroot(&RelPath::from(p.as_str()), old, new);
+                    Some((
+                        k.clone(),
+                        HistoryKey {
+                            collection: c,
+                            owner: Owner::Request(to.as_str().to_string()),
+                        },
+                    ))
+                }
+                _ => None,
+            })
+            .collect();
+        for (from, to) in moves {
+            self.rekey(&from, to);
+        }
+    }
+
+    /// Forget every request at or under `path` (it was deleted).
+    pub fn drop_under(&mut self, c: CollectionId, path: &RelPath) {
+        self.lists.retain(|k, _| {
+            !(k.collection == c
+                && matches!(&k.owner, Owner::Request(p) if is_within(&RelPath::from(p.as_str()), path)))
+        });
+    }
+
+    pub fn clear(&mut self, key: &HistoryKey) {
+        self.lists.remove(key);
+    }
+
+    pub fn clear_collection(&mut self, c: CollectionId) {
+        self.lists.retain(|k, _| k.collection != c);
+    }
+
+    pub fn clear_all(&mut self) {
+        self.lists.clear();
     }
 }
