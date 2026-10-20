@@ -241,6 +241,24 @@ impl From<FileSettings> for Settings {
     }
 }
 
+/// The history file under `$XDG_DATA_HOME` (when absolute) or `~/.local/share`,
+/// on every platform: `<data>/zinne/history.sqlite`.
+pub fn history_path(xdg_data_home: Option<&OsStr>, home: Option<&Path>) -> Option<PathBuf> {
+    let data = match xdg_data_home.map(Path::new) {
+        Some(xdg) if xdg.is_absolute() => xdg.to_path_buf(),
+        _ => home?.join(".local").join("share"),
+    };
+    Some(data.join(APP_DIR_NAME).join("history.sqlite"))
+}
+
+/// [`history_path`] for the running process's environment.
+pub fn default_history_path() -> Option<PathBuf> {
+    history_path(
+        std::env::var_os("XDG_DATA_HOME").as_deref(),
+        dirs::home_dir().as_deref(),
+    )
+}
+
 impl Settings {
     /// `~/.config/zinne/settings.toml` (or under `$XDG_CONFIG_HOME`) on every
     /// platform, macOS included, like Zed: one hand-editable path.

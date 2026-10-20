@@ -9762,6 +9762,8 @@ dependencies = [
 name = "zinne-workspace"
 version = "0.1.0"
 dependencies = [
+ "bytes",
+ "chrono",
  "dirs 6.0.0",
  "fuzzy-matcher",
  "indexmap",
@@ -9774,8 +9776,10 @@ dependencies = [
  "toml 1.1.8+spec-1.1.0",
  "toml_edit 0.25.17+spec-1.1.0",
  "url",
+ "uuid",
  "zinne-core",
  "zinne-curl",
+ "zinne-history",
  "zinne-http",
  "zinne-openapi",
  "zinne-postman",

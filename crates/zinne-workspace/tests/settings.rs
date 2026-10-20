@@ -240,3 +240,19 @@ fn settings_path_ignores_empty_or_relative_xdg_config_home() {
 fn settings_path_needs_a_home_without_xdg_config_home() {
     assert_eq!(Settings::path_for(None, None), None);
 }
+
+#[test]
+fn history_path_rules() {
+    use std::ffi::OsStr;
+    use std::path::{Path, PathBuf};
+    use zinne_workspace::settings::history_path;
+    assert_eq!(
+        history_path(Some(OsStr::new("/x")), Some(Path::new("/h"))),
+        Some(PathBuf::from("/x/zinne/history.sqlite"))
+    );
+    assert_eq!(
+        history_path(Some(OsStr::new("rel")), Some(Path::new("/h"))),
+        Some(PathBuf::from("/h/.local/share/zinne/history.sqlite"))
+    );
+    assert_eq!(history_path(None, None), None);
+}

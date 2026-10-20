@@ -6,6 +6,7 @@ pub mod curl;
 pub mod disk;
 pub mod env_edit;
 pub mod finder;
+pub mod history;
 pub mod openapi;
 pub mod postman;
 pub mod runs;

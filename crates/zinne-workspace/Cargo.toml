@@ -11,6 +11,10 @@ zinne-runner = { workspace = true }
 zinne-curl = { workspace = true }
 zinne-openapi = { workspace = true }
 zinne-postman = { workspace = true }
+zinne-history = { workspace = true }
+uuid = { workspace = true }
+chrono = { workspace = true }
+bytes = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }
 fuzzy-matcher = { workspace = true }
