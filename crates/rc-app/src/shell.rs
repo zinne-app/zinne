@@ -619,6 +619,15 @@ impl Shell {
     ) {
         let summary = match result {
             Ok(summary) | Err(WorkspaceError::StaleEnvImport(summary)) => summary,
+            // The generic text says to redo an edit; here the import is
+            // what to redo.
+            Err(WorkspaceError::ChangedOnDisk(path)) => {
+                let note = error_note(format!(
+                    "Could not import environments: {} changed on disk; reloaded — try the import again",
+                    path.as_str()
+                ));
+                return window.push_notification(note, cx);
+            }
             Err(e) => {
                 let note = error_note(format!("Could not import environments: {e}"));
                 return window.push_notification(note, cx);

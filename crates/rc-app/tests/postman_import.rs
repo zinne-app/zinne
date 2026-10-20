@@ -931,7 +931,7 @@ fn env_import_conflict_reloads_and_reports(cx: &mut TestAppContext) {
         notification(&mut s).as_deref(),
         Some(
             "Could not import environments: collection.toml changed on disk; \
-             reloaded — please redo the edit"
+             reloaded — try the import again"
         )
     );
 }
