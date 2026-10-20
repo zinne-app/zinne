@@ -706,3 +706,108 @@ fn ago_buckets() {
     // A clock that went backwards is not in the future.
     assert_eq!(ago(now, now + Duration::from_secs(60)), "just now");
 }
+
+/// The only row in the history file, after checking that none of `forms`
+/// is in the raw bytes of any file in the history directory, nor in the
+/// decoded sent and response bodies, URLs, headers and as-written copy.
+fn only_row_clean(s: &Setup, forms: &[&str]) -> zinne_history::StoredSend {
+    s.h.flush().recv().unwrap();
+    let files = raw_files(s.hist_dir.path());
+    assert!(!files.is_empty());
+    for (path, bytes) in &files {
+        for f in forms {
+            assert!(!contains(bytes, f), "{} holds `{f}`", path.display());
+        }
+    }
+    let rows = s.h.list(10).recv().unwrap().unwrap();
+    assert_eq!(rows.len(), 1);
+    let stored = s.h.load(rows[0].id).recv().unwrap().unwrap().unwrap();
+    let response = stored.result.response.as_ref().unwrap();
+    let sent = stored.result.sent.as_ref().unwrap();
+    let mut decoded = vec![
+        response.body.to_vec(),
+        sent.url.clone().into_bytes(),
+        stored.meta.url.clone().into_bytes(),
+        stored.written.clone().into_bytes(),
+    ];
+    if let PreparedBody::Bytes(b) = &sent.body {
+        decoded.push(b.clone());
+    }
+    for (n, v) in sent.headers.iter().chain(&response.headers) {
+        decoded.push(format!("{n}: {v}").into_bytes());
+    }
+    for d in decoded {
+        for f in forms {
+            assert!(
+                !contains(&d, f),
+                "decoded value holds `{f}`: {}",
+                String::from_utf8_lossy(&d)
+            );
+        }
+    }
+    stored
+}
+
+/// Sends a draft that carries `literal` typed in a header, the URL and the
+/// JSON body, referencing no variable but `baseUrl`, with no scripts.
+async fn send_literal(s: &mut Setup, literal: &str) -> TabId {
+    let t = s.ws.new_draft(s.c);
+    let lit = literal.to_string();
+    s.ws.update_draft(t, move |r| {
+        r.method = Method::Post;
+        r.url = format!("{{{{baseUrl}}}}/echo?k={lit}");
+        r.headers = vec![KeyValue {
+            name: "X-Key".into(),
+            value: lit.clone(),
+            enabled: true,
+        }];
+        r.auth = Auth::None;
+        r.body = Body::Json(format!(r#"{{"p":"{lit}"}}"#));
+    });
+    send(&mut s.ws, t).await;
+    t
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unreferenced_literal_secret_never_in_history_file() {
+    let mut s = setup().await;
+    // `password` (hunter2) is declared secret in `local`; the draft types
+    // it literally, so the run's own mask knows nothing of it.
+    let t = send_literal(&mut s, "hunter2").await;
+    let key = s.ws.history_key(t).unwrap();
+    let live = s.ws.session().sends(&key)[0].result.clone();
+    let echoed = String::from_utf8_lossy(&live.response.as_ref().unwrap().body).into_owned();
+    assert!(echoed.contains("hunter2"), "echo: {echoed}");
+    let stored = only_row_clean(&s, &["hunter2"]);
+    let body = String::from_utf8_lossy(&stored.result.response.as_ref().unwrap().body).into_owned();
+    assert!(body.contains(MASK), "{body}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn secret_of_another_environment_never_in_history_file() {
+    let server = zinne_testserver::spawn().await;
+    let dir = collection_copy(&server);
+    fs::write(
+        dir.path().join(".local/secrets/staging.toml"),
+        "[vars]\nstagingKey = \"stg-KEY-777\"\n",
+    )
+    .unwrap();
+    let hist_dir = TempDir::new().unwrap();
+    let mut settings = Settings::default();
+    settings.http.proxy = ProxyPref::Off;
+    let mut ws = Workspace::new(settings);
+    let h = HistoryHandle::new(hist_dir.path().join("history.sqlite"));
+    ws.set_history(h.clone());
+    let c = ws.open_collection(dir.path()).unwrap();
+    ws.set_active_env(c, Some("local".to_string()));
+    let mut s = Setup {
+        _server: server,
+        _dir: dir,
+        hist_dir,
+        ws,
+        c,
+        h,
+    };
+    send_literal(&mut s, "stg-KEY-777").await;
+    only_row_clean(&s, &["stg-KEY-777"]);
+}

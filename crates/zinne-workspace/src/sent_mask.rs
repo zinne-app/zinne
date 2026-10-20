@@ -24,8 +24,9 @@ const MAX_DEPTH: usize = 10;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SentMask {
-    /// Resolved secret values, their URL-encoded forms and the escaped forms
-    /// a script prints them in, longest first.
+    /// Resolved secret values, their URL-encoded forms, their JSON-escaped
+    /// forms (with and without `\/`) and the escaped forms a script prints
+    /// them in, longest first.
     values: Vec<String>,
     /// Lowercased names of headers whose value derives from a secret.
     headers: HashSet<String>,
@@ -214,9 +215,11 @@ impl SentMask {
             // As a script prints it: inside a console object's JSON, and as
             // a `pm.expect` failure message quotes it (cut when long).
             let json = json_inner(&v);
+            // As JSON writers that escape `/` (PHP's `json_encode`) send it.
+            let json_slash = json.replace('/', "\\/");
             let quoted = quote_inner(&v);
             let cut = quote_cut(&v);
-            let mut forms = vec![v, form, path, segment, json, quoted];
+            let mut forms = vec![v, form, path, segment, json, json_slash, quoted];
             forms.extend(cut);
             for candidate in forms {
                 if !values.contains(&candidate) {
@@ -232,6 +235,11 @@ impl SentMask {
     /// [`SentMask::header_value`] masks all of its value.
     pub fn is_secret_header(&self, name: &str) -> bool {
         self.headers.contains(&name.to_ascii_lowercase())
+    }
+
+    /// The byte length of the longest value form masked, 0 for none.
+    pub fn longest_len(&self) -> usize {
+        self.values.first().map_or(0, String::len)
     }
 
     pub fn is_empty(&self) -> bool {

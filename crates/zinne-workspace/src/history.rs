@@ -5,10 +5,11 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use zinne_core::collection::RelPath;
+use zinne_core::collection::{Collection, RelPath};
 use zinne_core::format::write_request;
 use zinne_core::model::{Auth, Body, PartValue, Request};
-use zinne_core::vars::var_refs;
+use zinne_core::runtime::RuntimeVars;
+use zinne_core::vars::{VarContext, var_refs};
 use zinne_history::{MAX_BODY, Owner, SendMeta, StoredSend};
 use zinne_http::{HttpError, PreparedBody, PreparedPartKind, PreparedRequest};
 use zinne_runner::{PrepareError, RunError, RunResult};
@@ -17,15 +18,52 @@ use crate::runs::mask_result;
 use crate::sent_mask::{MASK, SentMask};
 use crate::workspace::{CollectionId, is_within, reroot};
 
-/// `mask` plus the value of every capture the run's environment declares
-/// secret: the value arrived in the response, so no resolved variable names it.
-pub fn disk_mask(mask: &SentMask, result: &RunResult) -> SentMask {
-    let mut values: Vec<String> = result
-        .captures
-        .iter()
-        .filter(|c| mask.is_secret_capture(&c.var))
-        .filter_map(|c| c.value.clone())
-        .collect();
+/// The resolved value of every variable declared secret in any environment
+/// of `collection` that is already in memory, the `active` one first: what
+/// the disk mask adds so a secret typed literally, or reflected by a
+/// server, is masked even when the request doesn't reference it. Reads no
+/// file.
+pub fn collection_secrets(
+    collection: &Collection,
+    active: Option<&str>,
+    runtime: &RuntimeVars,
+) -> Vec<String> {
+    let mut names: Vec<&str> = Vec::new();
+    let all = active
+        .into_iter()
+        .chain(collection.environments.iter().map(|e| e.name.as_str()))
+        .chain(collection.secrets.keys().map(String::as_str));
+    for name in all {
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    let mut out: Vec<String> = Vec::new();
+    for name in names {
+        for v in VarContext::new(collection, Some(name), runtime).secret_values() {
+            if !out.contains(&v) {
+                out.push(v);
+            }
+        }
+    }
+    out
+}
+
+/// The mask for what goes to disk: `mask`, plus `secrets` (from
+/// [`collection_secrets`]) and the secrets the run's scripts bound, plus
+/// the value of every capture the run's environment declares secret (the
+/// value arrived in the response, so no resolved variable names it). The
+/// dock keeps `mask` alone.
+pub fn disk_mask(mask: &SentMask, result: &RunResult, secrets: &[String]) -> SentMask {
+    let mut values: Vec<String> = secrets.to_vec();
+    values.extend(result.secret_values.iter().cloned());
+    values.extend(
+        result
+            .captures
+            .iter()
+            .filter(|c| mask.is_secret_capture(&c.var))
+            .filter_map(|c| c.value.clone()),
+    );
     // A secret-derived header (Basic auth's base64, say) can't be matched by
     // a resolved value, so its raw sent value and the credential after the
     // scheme are masked wherever a server reflects them.
@@ -46,12 +84,16 @@ pub fn disk_mask(mask: &SentMask, result: &RunResult) -> SentMask {
 }
 
 /// A self-contained copy of `result` that is safe to write: every declared
-/// secret masked in the sent request, the response, redirects, the error,
-/// script output, asserts and captures; the response body cut to
-/// [`MAX_BODY`]; `runtime_ops` and `secret_values` emptied. The flag says
-/// whether the body was cut.
-pub fn masked_for_disk(result: &RunResult, mask: &SentMask) -> (RunResult, bool) {
-    masked_with(result, &disk_mask(mask, result))
+/// secret (see [`disk_mask`]) masked in the sent request, the response,
+/// redirects, the error, script output, asserts and captures; the sent and
+/// response bodies cut to [`MAX_BODY`] (the flag says whether the response
+/// body was cut); `runtime_ops` and `secret_values` emptied.
+pub fn masked_for_disk(
+    result: &RunResult,
+    mask: &SentMask,
+    secrets: &[String],
+) -> (RunResult, bool) {
+    masked_with(result, &disk_mask(mask, result, secrets))
 }
 
 /// [`masked_for_disk`] with the disk mask already built.
@@ -131,21 +173,35 @@ fn mask_sent(sent: &mut PreparedRequest, mask: &SentMask) {
     }
 }
 
-/// A text body masked whole and then cut, so a secret straddling the cap is
-/// never left as a prefix; a binary body is cut as received. The flag says
-/// whether anything was cut.
+/// A text body masked and then cut to [`MAX_BODY`], so a secret straddling
+/// the cap is never left as a prefix; a binary body is cut as received. The
+/// flag says whether anything was cut. A long text is first cut to the cap
+/// plus the longest masked form, so masking never scans more than that.
 fn mask_and_cap(body: &[u8], mask: &SentMask) -> (Vec<u8>, bool) {
     match std::str::from_utf8(body) {
         Ok(text) => {
-            let masked = mask.text(text);
-            if masked.len() <= MAX_BODY {
-                return (masked.into_bytes(), false);
+            let longest = mask.longest_len();
+            let mut end = (MAX_BODY + longest).min(text.len());
+            while !text.is_char_boundary(end) {
+                end -= 1;
             }
-            let mut end = MAX_BODY;
+            let precut = end < text.len();
+            let masked = mask.text(&text[..end]);
+            // After a precut, the last `longest` bytes may hold the start of
+            // a secret that was cut off before masking could see it whole.
+            let keep = if precut {
+                masked.len().saturating_sub(longest)
+            } else {
+                masked.len()
+            };
+            let mut end = keep.min(MAX_BODY);
             while !masked.is_char_boundary(end) {
                 end -= 1;
             }
-            (masked.as_bytes()[..end].to_vec(), true)
+            let cut = end < masked.len();
+            let mut bytes = masked.into_bytes();
+            bytes.truncate(end);
+            (bytes, cut)
         }
         Err(_) => {
             let cut = body.len() > MAX_BODY;
@@ -173,16 +229,18 @@ fn mask_error(e: RunError, mask: &SentMask) -> RunError {
 }
 
 /// The row to store for a finished run: `meta` with its result fields filled
-/// in, the as-written request (`{{var}}` references kept, literal secret values masked) and the run masked
-/// for disk. `meta.size` is the response body's original length and
+/// in, the as-written request (`{{var}}` references kept, literal secret
+/// values masked) and the run masked for disk with [`disk_mask`] (`secrets`
+/// from [`collection_secrets`]). `meta.size` is the response body's original length and
 /// `meta.duration_ms` is kept as given when no response arrived.
 pub fn stored_send(
     mut meta: SendMeta,
     written: &Request,
     result: &RunResult,
     mask: &SentMask,
+    secrets: &[String],
 ) -> StoredSend {
-    let disk = disk_mask(mask, result);
+    let disk = disk_mask(mask, result, secrets);
     let (masked, truncated) = masked_with(result, &disk);
     if let Some(sent) = &masked.sent {
         meta.method = sent.method.clone();

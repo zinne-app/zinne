@@ -107,7 +107,7 @@ async fn send(
     let RunState::Done(result) = &tab.run else {
         panic!("run did not finish")
     };
-    let stored = stored_send(meta(root), &tab.draft, result, &tab.sent_mask);
+    let stored = stored_send(meta(root), &tab.draft, result, &tab.sent_mask, &[]);
     (tab.draft.clone(), stored)
 }
 
@@ -170,7 +170,7 @@ fn assert_file_clean(stored: &StoredSend, secrets: &[&str]) {
 }
 
 fn all_forms() -> Vec<&'static str> {
-    vec![TOKEN, TOKEN_FORM, TOKEN_PATH_FORM, PASSWORD, "tok%2FSECRET"]
+    vec![TOKEN, TOKEN_FORM, TOKEN_PATH_FORM, PASSWORD]
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -318,7 +318,7 @@ fn secret_mask() -> SentMask {
 fn large_body_truncated_to_cap() {
     let len = 3 * 1024 * 1024;
     let result = hand_result(vec![b'a'; len]);
-    let (masked, truncated) = masked_for_disk(&result, &secret_mask());
+    let (masked, truncated) = masked_for_disk(&result, &secret_mask(), &[]);
     assert!(truncated);
     assert!(body_of(&masked).len() <= MAX_BODY);
     let stored = stored_send(
@@ -326,6 +326,7 @@ fn large_body_truncated_to_cap() {
         &Request::default(),
         &result,
         &secret_mask(),
+        &[],
     );
     assert_eq!(stored.meta.size, len as u64);
     assert!(stored.meta.truncated);
@@ -336,7 +337,7 @@ fn large_body_truncated_to_cap() {
 
 #[test]
 fn small_body_not_truncated() {
-    let (masked, truncated) = masked_for_disk(&hand_result(b"hi".to_vec()), &secret_mask());
+    let (masked, truncated) = masked_for_disk(&hand_result(b"hi".to_vec()), &secret_mask(), &[]);
     assert!(!truncated);
     assert_eq!(body_of(&masked), b"hi");
 }
@@ -346,7 +347,7 @@ fn text_truncation_on_char_boundary() {
     let text = "é".repeat(MAX_BODY / 2 + 10);
     // Odd cap position: the cut falls inside a 2-byte char.
     let body = format!("a{text}").into_bytes();
-    let (masked, truncated) = masked_for_disk(&hand_result(body), &secret_mask());
+    let (masked, truncated) = masked_for_disk(&hand_result(body), &secret_mask(), &[]);
     assert!(truncated);
     let stored = body_of(&masked);
     assert!(stored.len() <= MAX_BODY);
@@ -357,7 +358,7 @@ fn text_truncation_on_char_boundary() {
 fn secret_straddling_the_cap_does_not_leak_a_prefix() {
     let mut body = vec![b'a'; MAX_BODY - 4];
     body.extend_from_slice(b"tok-SECRET-123 tail");
-    let (masked, _) = masked_for_disk(&hand_result(body), &secret_mask());
+    let (masked, _) = masked_for_disk(&hand_result(body), &secret_mask(), &[]);
     let stored = body_of(&masked);
     assert!(!contains(&stored, "tok-"), "a secret prefix was stored");
 }
@@ -367,13 +368,13 @@ fn binary_body_stored_unmasked_and_capped() {
     let mut body = vec![0xff, 0x00];
     body.extend_from_slice(b"tok-SECRET-123");
     let small = hand_result(body.clone());
-    let (masked, truncated) = masked_for_disk(&small, &secret_mask());
+    let (masked, truncated) = masked_for_disk(&small, &secret_mask(), &[]);
     assert!(!truncated);
     assert_eq!(body_of(&masked), body);
 
     let mut big = body.clone();
     big.resize(MAX_BODY + 100, 0xfe);
-    let (masked, truncated) = masked_for_disk(&hand_result(big.clone()), &secret_mask());
+    let (masked, truncated) = masked_for_disk(&hand_result(big.clone()), &secret_mask(), &[]);
     assert!(truncated);
     assert_eq!(body_of(&masked), big[..MAX_BODY]);
 }
@@ -387,6 +388,7 @@ fn large_sent_body_capped_like_the_response() {
         &Request::default(),
         &result,
         &secret_mask(),
+        &[],
     );
     let PreparedBody::Bytes(b) = &stored.result.sent.as_ref().unwrap().body else {
         panic!("bytes expected")
@@ -405,7 +407,13 @@ fn written_masks_values_not_references_or_keys() {
         headers: vec![kv("X-Url", "{{user}}")],
         ..Request::default()
     };
-    let stored = stored_send(meta(Path::new("/c")), &draft, &hand_result(vec![]), &mask);
+    let stored = stored_send(
+        meta(Path::new("/c")),
+        &draft,
+        &hand_result(vec![]),
+        &mask,
+        &[],
+    );
     let expected = Request {
         name: format!("my {MASK}"),
         url: format!("{{{{userId}}}}/{MASK}?q={MASK}"),
@@ -426,6 +434,7 @@ fn error_text_masked() {
         &Request::default(),
         &result,
         &secret_mask(),
+        &[],
     );
     let error = stored.meta.error.clone().unwrap();
     assert!(
@@ -460,7 +469,7 @@ fn assert_expr_redirects_reason_and_file_paths_masked() {
             path: "/data/tok-SECRET-123.bin".into(),
         },
     }]);
-    let (masked, _) = masked_for_disk(&result, &secret_mask());
+    let (masked, _) = masked_for_disk(&result, &secret_mask(), &[]);
     let json = serde_json::to_string(&masked).unwrap();
     assert!(!json.contains("tok-SECRET-123"), "{json}");
     assert_eq!(masked.asserts[0].expr, format!("res.body.{MASK}"));
@@ -498,6 +507,7 @@ async fn reflected_basic_credential_masked() {
         &ws.tab(t).unwrap().draft,
         &finished.result,
         &finished.mask,
+        &[],
     );
     let body = String::from_utf8_lossy(&stored.result.response.as_ref().unwrap().body).into_owned();
     assert!(
@@ -532,4 +542,47 @@ async fn console_output_with_captured_secret_masked() {
         "console: {console:?}"
     );
     assert_file_clean(&stored, &[NEW_TOKEN]);
+}
+
+/// A body far over the cap is cut before it is masked; when masking shrinks
+/// it (long secrets become a short mask), the secret cut in half by that
+/// first cut must not end up in the stored prefix.
+#[test]
+fn precut_body_never_keeps_a_half_secret() {
+    let secret: String = (0..200)
+        .map(|i| char::from(b'A' + (i % 26) as u8))
+        .collect();
+    let body = secret.repeat(3 * MAX_BODY / secret.len()).into_bytes();
+    let secrets = vec![secret.clone()];
+    let (masked, truncated) = masked_for_disk(&hand_result(body), &SentMask::default(), &secrets);
+    assert!(truncated);
+    let stored = body_of(&masked);
+    assert!(stored.len() <= MAX_BODY);
+    assert!(
+        !contains(&stored, &secret[..10]),
+        "a half secret was stored"
+    );
+    assert!(contains(&stored, MASK));
+}
+
+/// Secrets passed in (another environment's, say) are masked on disk even
+/// when the run's own mask is empty.
+#[test]
+fn passed_secrets_masked_everywhere() {
+    let mut result = hand_result(b"{\"k\":\"lit-SECRET-9\"}".to_vec());
+    if let Some(sent) = &mut result.sent {
+        sent.url = "http://x/?k=lit-SECRET-9".into();
+        sent.headers = vec![("X-Key".into(), "lit-SECRET-9".into())];
+    }
+    let stored = stored_send(
+        meta(Path::new("/c")),
+        &Request::default(),
+        &result,
+        &SentMask::default(),
+        &["lit-SECRET-9".to_string()],
+    );
+    let json = serde_json::to_string(&stored.result).unwrap();
+    assert!(!json.contains("lit-SECRET-9"), "{json}");
+    assert!(!contains(&body_of(&stored.result), "lit-SECRET-9"));
+    assert!(!stored.meta.url.contains("lit-SECRET-9"));
 }

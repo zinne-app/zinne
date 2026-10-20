@@ -214,3 +214,11 @@ fn quote_cut_counts_utf16_units() {
     let shown = format!("'{}…'", "é".repeat(120));
     assert_eq!(mask.text(&shown), format!("'{MASK}'"));
 }
+
+#[test]
+fn json_slash_escaped_form_is_masked() {
+    // PHP's json_encode writes `/` as `\/`.
+    let mask = SentMask::default().with_values(&["a/b/SECRET".to_string()]);
+    let echoed = r#"{"k":"a\/b\/SECRET"}"#;
+    assert_eq!(mask.text(echoed), format!(r#"{{"k":"{MASK}"}}"#));
+}

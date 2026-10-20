@@ -17,7 +17,7 @@ use zinne_runner::{RunInput, RunResult, TestOutcome, apply_captures, run};
 
 use zinne_history::{Owner, SendMeta};
 
-use crate::history::{HistoryKey, SessionSend, stored_send};
+use crate::history::{HistoryKey, SessionSend, collection_secrets, stored_send};
 use crate::sent_mask::SentMask;
 use crate::workspace::{OwnerCell, RunOwner, RunState, TabId, Workspace};
 
@@ -214,6 +214,7 @@ impl Workspace {
             // this task nothing and the owner is read when its turn comes.
             if let (Some(rec), Some(_)) = (record, &result.sent) {
                 let (result, mask) = (Arc::clone(&result), Arc::clone(&mask));
+                let collection = Arc::clone(&collection);
                 let duration_ms = started.elapsed().as_millis() as u64;
                 rec.handle.clone().insert_with(move || {
                     let owner = rec.cell.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -238,7 +239,10 @@ impl Workspace {
                         env,
                         truncated: false,
                     };
-                    Some(stored_send(meta, &request, &result, &mask))
+                    // Every environment's secrets from the run's snapshot,
+                    // so one typed literally or reflected is masked too (F1).
+                    let secrets = collection_secrets(&collection, meta.env.as_deref(), &runtime);
+                    Some(stored_send(meta, &request, &result, &mask, &secrets))
                 });
             }
             FinishedRun { result, mask, at }
@@ -258,9 +262,10 @@ impl Workspace {
     /// `env_at_send`, saving them to disk. A result for a closed tab
     /// or a superseded run is `Stale` and ignored. This writes to disk on the
     /// calling thread; UI callers use [`Workspace::apply_run_result`] and run
-    /// the returned save off-thread. The session record is keyed from the
-    /// tab as it is at finish time; the app instead passes the ticket's key
-    /// to [`Workspace::apply_run_result`], which also covers a closed tab.
+    /// the returned save off-thread. The session record goes to the run's
+    /// in-flight owner as the workspace kept it current (renames, deletes,
+    /// draft saves), as in [`Workspace::apply_run_result`]; the tab's key at
+    /// finish is only the fallback for a run the workspace doesn't know.
     pub fn finish_run(
         &mut self,
         tab: TabId,
