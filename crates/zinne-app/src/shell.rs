@@ -26,12 +26,12 @@ use zinne_workspace::settings::{DockSide, Settings, ThemeChoice};
 use zinne_workspace::workspace::{CollectionId, Conflict, RunState, TabId, WorkspaceError};
 
 use crate::actions::{
-    Cancel, ClearCookies, ClearRuntimeValues, CloseTab, CommandPalette, CopyAsCurl,
-    EditEnvironment, FindRequest, FocusUrl, ImportOpenApi, ImportPostmanCollection,
-    ImportPostmanEnvironment, NewRequest, NewRequestFromCurl, NextTab, OpenCollection, PrevTab,
-    Quit, ReloadFromDisk, Save, SaveAs, Send, ShowConsole, ShowCookies, SwitchEnvironment,
-    ThemeFrappe, ThemeLatte, ThemeMacchiato, ThemeMocha, ThemeSystem, ToggleDockSide,
-    ToggleSidebar, UpdateFromOpenApi, key_label,
+    BackToLatest, Cancel, ClearCookies, ClearRequestHistory, ClearRuntimeValues, CloseTab,
+    CommandPalette, CopyAsCurl, EditEnvironment, FindRequest, FocusUrl, ImportOpenApi,
+    ImportPostmanCollection, ImportPostmanEnvironment, NewRequest, NewRequestFromCurl, NextTab,
+    OpenCollection, PrevTab, Quit, ReloadFromDisk, Save, SaveAs, Send, ShowConsole, ShowCookies,
+    ShowRequestHistory, SwitchEnvironment, ThemeFrappe, ThemeLatte, ThemeMacchiato, ThemeMocha,
+    ThemeSystem, ToggleDockSide, ToggleSidebar, UpdateFromOpenApi, key_label,
 };
 use crate::cookies::{CookiesView, clear_cookies};
 use crate::curl::{CurlDialog, copy_as_curl};
@@ -258,6 +258,7 @@ impl Shell {
         let palette = Palette::open(
             self.model.clone(),
             self.sidebar.clone(),
+            self.response_dock.clone(),
             self.focus.clone(),
             window,
             cx,
@@ -310,6 +311,34 @@ impl Shell {
         }
         self.response_dock
             .update(cx, |dock, cx| dock.show_console(window, cx));
+    }
+
+    fn show_request_history(
+        &mut self,
+        _: &ShowRequestHistory,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.model.read(cx).ws.active_tab().is_none() {
+            return;
+        }
+        self.response_dock
+            .update(cx, |dock, cx| dock.show_history(window, cx));
+    }
+
+    fn clear_request_history(
+        &mut self,
+        _: &ClearRequestHistory,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.response_dock
+            .update(cx, |dock, cx| dock.clear_history(cx));
+    }
+
+    fn back_to_latest(&mut self, _: &BackToLatest, _: &mut Window, cx: &mut Context<Self>) {
+        self.response_dock
+            .update(cx, |dock, cx| dock.back_to_latest(cx));
     }
 
     fn show_cookies(&mut self, _: &ShowCookies, window: &mut Window, cx: &mut Context<Self>) {
@@ -1149,6 +1178,9 @@ impl Render for Shell {
             .on_action(cx.listener(Self::edit_environment))
             .on_action(cx.listener(Self::clear_runtime_values))
             .on_action(cx.listener(Self::show_console))
+            .on_action(cx.listener(Self::show_request_history))
+            .on_action(cx.listener(Self::clear_request_history))
+            .on_action(cx.listener(Self::back_to_latest))
             .on_action(cx.listener(Self::show_cookies))
             .on_action(cx.listener(Self::clear_cookies))
             .on_action(cx.listener(Self::new_request))

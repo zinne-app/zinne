@@ -220,7 +220,14 @@ fn console_shows_script_output(cx: &mut TestAppContext) {
     assert_eq!(console_rows(&mut s), ["hello", "careful"]);
     assert_eq!(
         tab_labels(&mut s),
-        ["Body", "Headers", "Tests", "Timeline", "Console (2)"]
+        [
+            "Body",
+            "Headers",
+            "Tests",
+            "Timeline",
+            "Console (2)",
+            "History (1)"
+        ]
     );
     assert_eq!(
         label(&mut s, ("console-row", 0usize)).as_deref(),

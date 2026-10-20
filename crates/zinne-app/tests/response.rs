@@ -418,7 +418,14 @@ fn tests_tab_summary(cx: &mut TestAppContext) {
     let tabs = s.dock.read_with(s.vcx, |d, cx| d.tab_labels(cx));
     assert_eq!(
         tabs,
-        ["Body", "Headers", "Tests (4)", "Timeline", "Console"]
+        [
+            "Body",
+            "Headers",
+            "Tests (4)",
+            "Timeline",
+            "Console",
+            "History (1)"
+        ]
     );
     select(&mut s, DockTab::Tests);
     assert_eq!(

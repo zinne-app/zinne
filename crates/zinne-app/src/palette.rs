@@ -20,6 +20,7 @@ use crate::actions::{action_for, default_key};
 use crate::env::current_collection;
 use crate::finder::bold_text;
 use crate::model::WorkspaceModel;
+use crate::response::ResponseDock;
 use crate::sidebar::{RowKey, RowKind, Sidebar};
 
 /// What the visible sidebar has selected.
@@ -45,10 +46,12 @@ pub struct Situation {
     /// The current collection (the active tab's, else the first open one)
     /// has an `[[openapi]]` source.
     pub has_openapi: bool,
+    /// The active tab's dock is showing an older send.
+    pub viewing_send: bool,
 }
 
 impl Situation {
-    pub fn of(ws: &Workspace, sidebar: &Sidebar) -> Self {
+    pub fn of(ws: &Workspace, sidebar: &Sidebar, viewing_send: bool) -> Self {
         let active = ws.active_tab().and_then(|t| ws.tab(t));
         let row = sidebar
             .selected()
@@ -70,6 +73,7 @@ impl Situation {
             running: active.is_some_and(|t| matches!(t.run, RunState::Running { .. })),
             selected,
             has_openapi: current_collection(ws).is_some_and(|c| !ws.openapi_sources(c).is_empty()),
+            viewing_send,
         }
     }
 }
@@ -80,7 +84,8 @@ pub fn applies(id: CommandId, s: Situation) -> bool {
     use CommandId::*;
     match id {
         Send | Save | SaveAs | CloseTab | NextTab | PrevTab | FocusUrl | FindInBody
-        | CopyAsCurl | ShowConsole => s.has_tab,
+        | CopyAsCurl | ShowConsole | ShowRequestHistory | ClearRequestHistory => s.has_tab,
+        BackToLatest => s.has_tab && s.viewing_send,
         Cancel => s.running,
         SwitchEnvironment
         | EditEnvironment
@@ -156,6 +161,7 @@ fn info(id: CommandId) -> &'static CommandInfo {
 pub struct Palette {
     model: Entity<WorkspaceModel>,
     sidebar: Entity<Sidebar>,
+    dock: Entity<ResponseDock>,
     state: Entity<CommandState>,
     matches: Vec<(CommandId, Vec<usize>)>,
     /// Highlight the top row on the next render (the query changed).
@@ -170,6 +176,7 @@ impl Palette {
     pub fn open(
         model: Entity<WorkspaceModel>,
         sidebar: Entity<Sidebar>,
+        dock: Entity<ResponseDock>,
         restore: FocusHandle,
         window: &mut Window,
         cx: &mut App,
@@ -186,9 +193,11 @@ impl Palette {
             _observe: vec![
                 cx.observe(&model, |_, _, cx| cx.notify()),
                 cx.observe(&sidebar, |_, _, cx| cx.notify()),
+                cx.observe(&dock, |_, _, cx| cx.notify()),
             ],
             model,
             sidebar,
+            dock,
             state: state.clone(),
             matches: Vec::new(),
             select_top: true,
@@ -201,7 +210,11 @@ impl Palette {
 
     /// The listed commands, best match first.
     pub fn rows(&self, cx: &App) -> Vec<PaletteRow> {
-        let situation = Situation::of(&self.model.read(cx).ws, self.sidebar.read(cx));
+        let situation = Situation::of(
+            &self.model.read(cx).ws,
+            self.sidebar.read(cx),
+            self.dock.read(cx).viewing().is_some(),
+        );
         self.matches
             .iter()
             .map(|(id, indices)| {

@@ -252,6 +252,7 @@ fn applicability_rule() {
         running: false,
         selected: Selected::Nothing,
         has_openapi: false,
+        viewing_send: false,
     };
     let running = Situation {
         running: true,

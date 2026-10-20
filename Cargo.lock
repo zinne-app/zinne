@@ -9606,12 +9606,14 @@ name = "zinne-app"
 version = "0.1.0"
 dependencies = [
  "bytes",
+ "chrono",
  "dirs 6.0.0",
  "gpui-kit",
  "serde_json",
  "tempfile",
  "zinne-core",
  "zinne-curl",
+ "zinne-history",
  "zinne-http",
  "zinne-openapi",
  "zinne-postman",

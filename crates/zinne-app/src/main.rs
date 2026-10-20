@@ -29,6 +29,7 @@ fn main() {
             load_themes(cx);
             cx.bind_keys(keymap());
             cx.bind_keys(zinne_app::sidebar::key_bindings());
+            cx.bind_keys(zinne_app::response::history_tab::key_bindings());
             cx.bind_keys(zinne_app::openapi::sync_key_bindings());
             cx.bind_keys(zinne_app::postman::key_bindings());
             cx.set_global(RunnerGlobal(app_runner));

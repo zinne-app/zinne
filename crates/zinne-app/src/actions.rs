@@ -46,6 +46,9 @@ actions!(
         ImportPostmanCollection,
         ImportPostmanEnvironment,
         ShowConsole,
+        ShowRequestHistory,
+        ClearRequestHistory,
+        BackToLatest,
         Quit,
     ]
 );
@@ -92,6 +95,9 @@ pub fn action_for(id: CommandId) -> Box<dyn Action> {
         CommandId::ImportPostmanCollection => Box::new(ImportPostmanCollection),
         CommandId::ImportPostmanEnvironment => Box::new(ImportPostmanEnvironment),
         CommandId::ShowConsole => Box::new(ShowConsole),
+        CommandId::ShowRequestHistory => Box::new(ShowRequestHistory),
+        CommandId::ClearRequestHistory => Box::new(ClearRequestHistory),
+        CommandId::BackToLatest => Box::new(BackToLatest),
         CommandId::Quit => Box::new(Quit),
     }
 }

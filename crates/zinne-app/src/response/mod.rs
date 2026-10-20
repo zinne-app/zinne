@@ -1,9 +1,10 @@
 //! The response dock for the active tab: a status line, then the Body,
-//! Headers, Tests, Timeline and Console tabs over the tab's last result.
+//! Headers, Tests, Timeline, Console and History tabs over the tab's last result.
 
 pub mod body_view;
 pub mod console;
 pub mod headers;
+pub mod history_tab;
 pub mod tests_tab;
 pub mod timeline;
 
@@ -11,6 +12,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use gpui_kit::component::button::Button;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tab::{Tab as DockTabItem, TabBar as DockTabBar};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
@@ -23,6 +25,7 @@ use gpui_kit::{
 use zinne_runner::RunResult;
 use zinne_workspace::body::status_line;
 use zinne_workspace::commands::CommandId;
+use zinne_workspace::history::SessionSend;
 use zinne_workspace::sent_mask::SentMask;
 use zinne_workspace::workspace::{RunState, TabId};
 
@@ -30,6 +33,7 @@ use crate::model::WorkspaceModel;
 use crate::shell::{empty_state, hint};
 use body_view::BodyView;
 use console::ConsoleView;
+use history_tab::{HistoryList, format_time};
 
 /// How often the elapsed time of a running request is redrawn.
 const TICK: Duration = Duration::from_millis(100);
@@ -41,20 +45,22 @@ pub enum DockTab {
     Tests,
     Timeline,
     Console,
+    History,
 }
 
 impl DockTab {
-    pub const ALL: [DockTab; 5] = [
+    pub const ALL: [DockTab; 6] = [
         DockTab::Body,
         DockTab::Headers,
         DockTab::Tests,
         DockTab::Timeline,
         DockTab::Console,
+        DockTab::History,
     ];
 
-    /// The tab's label; Tests and Console add their row count when there
-    /// are rows.
-    pub fn label(self, result: Option<&RunResult>) -> String {
+    /// The tab's label; Tests, Console and History add their row count when
+    /// there are rows (`history` is the request's session send count).
+    pub fn label(self, result: Option<&RunResult>, history: usize) -> String {
         let counted = |name: &str, n: usize| match n {
             0 => name.to_string(),
             n => format!("{name} ({n})"),
@@ -65,6 +71,7 @@ impl DockTab {
             DockTab::Tests => counted("Tests", result.map_or(0, tests_tab::row_count)),
             DockTab::Timeline => "Timeline".to_string(),
             DockTab::Console => counted("Console", result.map_or(0, |r| r.scripts.console.len())),
+            DockTab::History => counted("History", history),
         }
     }
 }
@@ -102,10 +109,20 @@ struct Shown {
     error_line: String,
     /// The capture rows' labels, masked.
     captures: Vec<String>,
+    /// The mask the result is shown with: the run's own, or the viewed
+    /// send's.
+    mask: Arc<SentMask>,
+    /// The id and time (`HH:MM:SS`) of the older send being viewed.
+    viewing: Option<(u64, String)>,
 }
 
 impl Shown {
-    fn new(tab: TabId, result: Arc<RunResult>, mask: &SentMask) -> Shown {
+    fn new(
+        tab: TabId,
+        result: Arc<RunResult>,
+        mask: Arc<SentMask>,
+        viewing: Option<(u64, String)>,
+    ) -> Shown {
         let error_line = match &result.response {
             Ok(_) => String::new(),
             Err(e) => mask.text(&format!("Error: {e}")),
@@ -113,13 +130,15 @@ impl Shown {
         let captures = result
             .captures
             .iter()
-            .map(|c| tests_tab::masked_capture_label(c, mask.is_secret_capture(&c.var), mask))
+            .map(|c| tests_tab::masked_capture_label(c, mask.is_secret_capture(&c.var), &mask))
             .collect();
         Shown {
             tab,
             result,
             error_line,
             captures,
+            mask,
+            viewing,
         }
     }
 }
@@ -132,6 +151,12 @@ pub struct ResponseDock {
     active: DockTab,
     /// The result whose body the body view and console hold.
     shown: Option<Shown>,
+    /// The History tab's list for the active request.
+    history: HistoryList,
+    /// The older send the whole dock shows, with the tab it was opened on.
+    viewing: Option<(TabId, u64)>,
+    /// The active tab's latest result as last seen: a new one ends viewing.
+    latest: Option<(TabId, Arc<RunResult>)>,
     /// When each running tab's current run started.
     starts: HashMap<TabId, (u64, Instant)>,
     /// Redraws the elapsed time while the active tab's run is in flight.
@@ -153,6 +178,9 @@ impl ResponseDock {
             console,
             active: DockTab::Body,
             shown: None,
+            history: HistoryList::new(cx),
+            viewing: None,
+            latest: None,
             starts: HashMap::new(),
             ticker: None,
             _subscriptions: subscriptions,
@@ -185,9 +213,81 @@ impl ResponseDock {
             .update(cx, |console, cx| console.focus_filter(window, cx));
     }
 
+    /// The id of the older send the dock shows, if any.
+    pub fn viewing(&self) -> Option<u64> {
+        self.viewing.map(|(_, id)| id)
+    }
+
+    /// Show the active request's session send `id` in every tab.
+    pub fn view_send(&mut self, id: u64, cx: &mut Context<Self>) {
+        let ws = &self.model.read(cx).ws;
+        let Some(tab) = ws.active_tab() else { return };
+        let Some(key) = ws.history_key(tab) else {
+            return;
+        };
+        if ws.session().get(&key, id).is_none() {
+            return;
+        }
+        self.viewing = Some((tab, id));
+        self.sync(cx);
+        self.history.select_id(id);
+    }
+
+    /// Return to the tab's latest result.
+    pub fn back_to_latest(&mut self, cx: &mut Context<Self>) {
+        if self.viewing.take().is_some() {
+            self.sync(cx);
+        }
+    }
+
+    /// "Show Request History": select the tab and focus its list.
+    pub fn show_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.select(DockTab::History, cx);
+        if let Some(id) = self.viewing() {
+            self.history.select_id(id);
+        }
+        self.history.focus.focus(window, cx);
+    }
+
+    /// Forget every send of the active request: its session list and its
+    /// saved sends.
+    pub fn clear_history(&mut self, cx: &mut Context<Self>) {
+        self.model.update(cx, |m, cx| {
+            if let Some(key) = m.ws.active_tab().and_then(|t| m.ws.history_key(t)) {
+                m.ws.clear_request_history(&key);
+                cx.notify();
+            }
+        });
+    }
+
+    fn click_history_row(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.history.select_index(ix);
+        self.history.focus.focus(window, cx);
+        if let Some(id) = self.history.id_at(ix) {
+            self.view_send(id, cx);
+        }
+        cx.notify();
+    }
+
+    fn step_history(&mut self, delta: isize, cx: &mut Context<Self>) {
+        self.history.step(delta);
+        cx.notify();
+    }
+
+    /// Enter on the list opens the selected send and does nothing else.
+    fn open_selected_send(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.history.selected_id() {
+            self.view_send(id, cx);
+        }
+    }
+
     pub fn tab_labels(&self, _: &App) -> Vec<String> {
         let result = self.shown.as_ref().map(|s| s.result.as_ref());
-        DockTab::ALL.iter().map(|t| t.label(result)).collect()
+        let history = self.history.len();
+        DockTab::ALL
+            .iter()
+            .map(|t| t.label(result, history))
+            .collect()
     }
 
     /// The colour of the status line of the shown result.
@@ -210,11 +310,51 @@ impl ResponseDock {
             }
         }
         let active = ws.active_tab().and_then(|t| ws.tab(t));
+        let active_id = active.map(|t| t.id);
         let running = active.is_some_and(|t| matches!(t.run, RunState::Running { .. }));
         let done = active.and_then(|t| match &t.run {
-            RunState::Done(result) => Some((t.id, Arc::clone(result))),
+            RunState::Done(result) => Some((t.id, Arc::clone(result), Arc::clone(&t.sent_mask))),
             _ => None,
         });
+        let key = active_id.and_then(|t| ws.history_key(t));
+        let sends: Vec<Arc<SessionSend>> = key
+            .as_ref()
+            .map(|k| ws.session().sends(k))
+            .unwrap_or_default();
+
+        // A new result for the tab, a run in flight, another tab or a send
+        // that is gone end viewing.
+        let latest = done.as_ref().map(|(t, r, _)| (*t, Arc::clone(r)));
+        let latest_changed = match (&latest, &self.latest) {
+            (Some((t, r)), Some((lt, lr))) => t != lt || !Arc::ptr_eq(r, lr),
+            (None, None) => false,
+            _ => true,
+        };
+        if let Some((tab, id)) = self.viewing
+            && (Some(tab) != active_id
+                || running
+                || latest_changed
+                || !sends.iter().any(|s| s.id == id))
+        {
+            self.viewing = None;
+        }
+        self.latest = latest;
+        let viewed = self
+            .viewing
+            .and_then(|(_, id)| sends.iter().find(|s| s.id == id).cloned());
+        let target = match (&viewed, &done) {
+            (Some(v), _) => active_id.map(|t| {
+                (
+                    t,
+                    Arc::clone(&v.result),
+                    Arc::clone(&v.mask),
+                    Some((v.id, format_time(v.at))),
+                )
+            }),
+            (None, Some((t, r, m))) => Some((*t, Arc::clone(r), Arc::clone(m), None)),
+            (None, None) => None,
+        };
+        self.history.refresh(key, sends);
 
         if !running {
             self.ticker = None;
@@ -229,17 +369,19 @@ impl ResponseDock {
             }));
         }
 
-        let unchanged = match (&done, &self.shown) {
-            (Some((t, r)), Some(s)) => *t == s.tab && Arc::ptr_eq(r, &s.result),
+        let unchanged = match (&target, &self.shown) {
+            (Some((t, r, _, v)), Some(s)) => {
+                *t == s.tab
+                    && Arc::ptr_eq(r, &s.result)
+                    && v.as_ref().map(|v| v.0) == s.viewing.as_ref().map(|v| v.0)
+            }
             (None, None) => true,
             _ => false,
         };
         if !unchanged {
-            let shown = done.as_ref().map(|(t, r)| {
-                let tab = ws.tab(*t).expect("the active tab");
-                Shown::new(*t, Arc::clone(r), &tab.sent_mask)
-            });
-            let body = done.as_ref().and_then(|(_, r)| r.response.as_ref().ok());
+            let body = target
+                .as_ref()
+                .and_then(|(_, r, _, _)| r.response.as_ref().ok());
             let body = body.map(|resp| {
                 let content_type = resp
                     .headers
@@ -252,11 +394,12 @@ impl ResponseDock {
                 Some((bytes, content_type)) => view.set_body(bytes, content_type, cx),
                 None => view.clear(cx),
             });
-            let entries = done
+            let entries = target
                 .as_ref()
-                .map_or(&[][..], |(_, r)| &r.scripts.console[..]);
+                .map_or(&[][..], |(_, r, _, _)| &r.scripts.console[..]);
             self.console
                 .update(cx, |console, cx| console.set_entries(entries, cx));
+            let shown = target.map(|(t, r, m, v)| Shown::new(t, r, m, v));
             self.shown = shown;
         }
         cx.notify();
@@ -292,7 +435,29 @@ impl ResponseDock {
         let unresolved = (!result.unresolved.is_empty())
             .then(|| format!("Unresolved: {}", result.unresolved.join(", ")));
         let warning = cx.theme().warning;
+        let muted = cx.theme().muted_foreground;
+        let viewing = shown.viewing.as_ref().map(|(_, time)| {
+            let text = format!("Send from {time} · Back to latest");
+            h_flex()
+                .id("history-viewing")
+                .aria_label(SharedString::from(text))
+                .test_support()
+                .gap_1()
+                .px_2()
+                .text_sm()
+                .text_color(muted)
+                .child(format!("Send from {time} ·"))
+                .child(
+                    div().id("history-back").test_support().child(
+                        Button::new("history-back-button")
+                            .label("Back to latest")
+                            .small()
+                            .on_click(cx.listener(|this, _, _, cx| this.back_to_latest(cx))),
+                    ),
+                )
+        });
         v_flex()
+            .when_some(viewing, |el, line| el.child(line))
             .child(
                 row.child(
                     div()
@@ -318,7 +483,7 @@ impl ResponseDock {
             .into_any_element()
     }
 
-    fn render_content(&self, tab: TabId, cx: &mut Context<Self>) -> AnyElement {
+    fn render_content(&self, cx: &mut Context<Self>) -> AnyElement {
         let console = || {
             div()
                 .size_full()
@@ -329,6 +494,7 @@ impl ResponseDock {
             // Running or never sent: only the Console has something to show.
             return match self.active {
                 DockTab::Console => console(),
+                DockTab::History => self.history.render(cx),
                 _ => div().into_any_element(),
             };
         };
@@ -352,12 +518,9 @@ impl ResponseDock {
                 scrolled(headers::render(headers, cx))
             }
             DockTab::Tests => scrolled(tests_tab::render(result, &shown.captures, cx)),
-            DockTab::Timeline => {
-                let ws = &self.model.read(cx).ws;
-                let mask = ws.tab(tab).map(|t| Arc::clone(&t.sent_mask));
-                scrolled(timeline::render(result, &mask.unwrap_or_default(), cx))
-            }
+            DockTab::Timeline => scrolled(timeline::render(result, &shown.mask, cx)),
             DockTab::Console => console(),
+            DockTab::History => self.history.render(cx),
         }
     }
 }
@@ -374,10 +537,13 @@ impl Render for ResponseDock {
         // With the Console selected ("Show Console"), its filter and empty
         // state show even before the first send.
         let console = self.active == DockTab::Console;
+        // The same for History, which lists sends of a request not yet
+        // sent in this tab.
+        let history = self.active == DockTab::History;
         let tab = ws
             .active_tab()
             .and_then(|t| ws.tab(t))
-            .filter(|t| console || !matches!(t.run, RunState::Idle))
+            .filter(|t| console || history || !matches!(t.run, RunState::Idle))
             .map(|t| t.id);
         let Some(tab) = tab else {
             return div()
@@ -406,7 +572,7 @@ impl Render for ResponseDock {
             .track_focus(&self.focus)
             .size_full()
             .child(self.render_status(tab, cx))
-            .when(self.shown.is_some() || console, |el| {
+            .when(self.shown.is_some() || console || history, |el| {
                 el.child(
                     DockTabBar::new("dock-tabs")
                         .underline()
@@ -419,7 +585,7 @@ impl Render for ResponseDock {
                         )
                         .children(tabs),
                 )
-                .child(div().flex_1().min_h_0().child(self.render_content(tab, cx)))
+                .child(div().flex_1().min_h_0().child(self.render_content(cx)))
             })
             .into_any_element()
     }

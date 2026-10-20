@@ -45,11 +45,14 @@ pub enum CommandId {
     ImportPostmanCollection,
     ImportPostmanEnvironment,
     ShowConsole,
+    ShowRequestHistory,
+    ClearRequestHistory,
+    BackToLatest,
     Quit,
 }
 
 impl CommandId {
-    pub const ALL: [CommandId; 41] = [
+    pub const ALL: [CommandId; 44] = [
         CommandId::Send,
         CommandId::Cancel,
         CommandId::Save,
@@ -90,6 +93,9 @@ impl CommandId {
         CommandId::ImportPostmanCollection,
         CommandId::ImportPostmanEnvironment,
         CommandId::ShowConsole,
+        CommandId::ShowRequestHistory,
+        CommandId::ClearRequestHistory,
+        CommandId::BackToLatest,
         CommandId::Quit,
     ];
 }
@@ -279,6 +285,9 @@ pub const COMMANDS: &[CommandInfo] = &[
         "Import Postman Environment…",
     ),
     plain(CommandId::ShowConsole, "Show Console"),
+    plain(CommandId::ShowRequestHistory, "Show Request History"),
+    plain(CommandId::ClearRequestHistory, "Clear Request History"),
+    plain(CommandId::BackToLatest, "Back to Latest Send"),
     cmd(CommandId::Quit, "Quit", Some("cmd-q"), Some("ctrl-q"), None),
 ];
 
