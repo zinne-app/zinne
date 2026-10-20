@@ -73,7 +73,8 @@ pub fn map_collection(file: &PostmanFile, base_dir: &Path) -> PmCollection {
     m.variables(json.get("variable"), None);
     m.folder_settings(json.get("protocolProfileBehavior"), None);
     let auth = map_auth(json.get("auth"), Auth::None, &mut m.notes(None));
-    let scripts = m.scripts(json.get("event"), None);
+    m.unknown_dynamic(auth_texts(&auth), None);
+    let scripts = m.scripts(field_or_legacy(json, "event", "events"), None);
     let children = m.items(json.get("item"), &[], true);
     if m.examples > 0 {
         m.note(
@@ -198,7 +199,9 @@ impl Mapper<'_> {
                     Auth::Inherit,
                     &mut self.notes(Some(&item_path)),
                 );
-                let scripts = self.scripts(item.get("event"), Some(&item_path));
+                self.unknown_dynamic(auth_texts(&auth), Some(&item_path));
+                let scripts =
+                    self.scripts(field_or_legacy(item, "event", "events"), Some(&item_path));
                 let children = self.items(item.get("item"), &path, false);
                 out.push(PmNode::Folder(PmFolder {
                     dir,
@@ -267,10 +270,9 @@ impl Mapper<'_> {
             settings,
             ..Request::default()
         };
-        self.unknown_dynamic(&request, &item_path);
-        let scripts = self.scripts(item.get("event"), Some(&item_path));
-        self.examples += item
-            .get("response")
+        self.unknown_dynamic(request_texts(&request), Some(&item_path));
+        let scripts = self.scripts(field_or_legacy(item, "event", "events"), Some(&item_path));
+        self.examples += field_or_legacy(item, "response", "responses")
             .and_then(Value::as_array)
             .map_or(0, Vec::len);
         PmRequest {
@@ -418,35 +420,8 @@ impl Mapper<'_> {
         }
     }
 
-    /// R23: `{{$name}}`s that aren't built-ins, once per name.
-    fn unknown_dynamic(&mut self, request: &Request, item: &str) {
-        let mut texts: Vec<&str> = vec![&request.url];
-        fn pairs(kvs: &[KeyValue]) -> impl Iterator<Item = &str> {
-            kvs.iter()
-                .flat_map(|kv| [kv.name.as_str(), kv.value.as_str()])
-        }
-        texts.extend(pairs(&request.params));
-        texts.extend(pairs(&request.path_params));
-        texts.extend(pairs(&request.headers));
-        match &request.body {
-            Body::Json(t) | Body::Text(t) | Body::Xml(t) => texts.push(t),
-            Body::FormUrlEncoded(kvs) => texts.extend(pairs(kvs)),
-            Body::Multipart(parts) => {
-                for p in parts {
-                    texts.push(&p.name);
-                    if let PartValue::Text(t) = &p.value {
-                        texts.push(t);
-                    }
-                }
-            }
-            Body::None | Body::File(_) => {}
-        }
-        match &request.auth {
-            Auth::Bearer { token } => texts.push(token),
-            Auth::Basic { username, password } => texts.extend([username.as_str(), password]),
-            Auth::ApiKey { key, value, .. } => texts.extend([key.as_str(), value]),
-            Auth::Inherit | Auth::None => {}
-        }
+    /// R23: `{{$name}}`s in `texts` that aren't built-ins, once per name.
+    fn unknown_dynamic(&mut self, texts: Vec<&str>, item: Option<&str>) {
         let mut seen: Vec<String> = Vec::new();
         for (_, name) in texts.into_iter().flat_map(var_refs) {
             if name.starts_with('$')
@@ -455,7 +430,7 @@ impl Mapper<'_> {
             {
                 self.note(
                     ReportKind::UnknownDynamicVariable,
-                    Some(item),
+                    item,
                     format!(
                         "`{{{{{name}}}}}` isn't a built-in dynamic variable; it is kept as written"
                     ),
@@ -463,6 +438,48 @@ impl Mapper<'_> {
                 seen.push(name);
             }
         }
+    }
+}
+
+/// `value[key]`, else the legacy `value[legacy]` (Ruling T10a: `events`, `responses`).
+fn field_or_legacy<'a>(value: &'a Value, key: &str, legacy: &str) -> Option<&'a Value> {
+    value.get(key).or_else(|| value.get(legacy))
+}
+
+/// The texts of a request that may hold `{{$name}}`s (R23).
+fn request_texts(request: &Request) -> Vec<&str> {
+    fn pairs(kvs: &[KeyValue]) -> impl Iterator<Item = &str> {
+        kvs.iter()
+            .flat_map(|kv| [kv.name.as_str(), kv.value.as_str()])
+    }
+    let mut texts: Vec<&str> = vec![&request.url];
+    texts.extend(pairs(&request.params));
+    texts.extend(pairs(&request.path_params));
+    texts.extend(pairs(&request.headers));
+    match &request.body {
+        Body::Json(t) | Body::Text(t) | Body::Xml(t) => texts.push(t),
+        Body::FormUrlEncoded(kvs) => texts.extend(pairs(kvs)),
+        Body::Multipart(parts) => {
+            for p in parts {
+                texts.push(&p.name);
+                if let PartValue::Text(t) = &p.value {
+                    texts.push(t);
+                }
+            }
+        }
+        Body::None | Body::File(_) => {}
+    }
+    texts.extend(auth_texts(&request.auth));
+    texts
+}
+
+/// The fields of an auth that may hold `{{$name}}`s (R23).
+fn auth_texts(auth: &Auth) -> Vec<&str> {
+    match auth {
+        Auth::Bearer { token } => vec![token],
+        Auth::Basic { username, password } => vec![username, password],
+        Auth::ApiKey { key, value, .. } => vec![key, value],
+        Auth::Inherit | Auth::None => vec![],
     }
 }
 

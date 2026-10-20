@@ -448,11 +448,97 @@ fn legacy_script_calls_flagged() {
             .post
             .contains("postman.setEnvironmentVariable")
     );
+    // Ruling T10a: three items use the legacy `events` key; all five carry their scripts.
+    let starts: Vec<(&str, &str)> = c
+        .requests()
+        .map(|(_, r)| {
+            (
+                r.stem.as_str(),
+                r.request.scripts.post.split('\n').next().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        starts,
+        [
+            ("oauth", "var data = JSON.parse(responseBody);"),
+            ("oauth-2", "var data = JSON.parse(responseBody);"),
+            ("basicauth", "var data = JSON.parse(responseBody);"),
+            (
+                "test-bearer-auth-success",
+                "var response = JSON.parse(responseBody); tests['Bearer auth should pass'] = response.status === 'pass';"
+            ),
+            ("digestauth", "var data = JSON.parse(responseBody);"),
+        ]
+    );
     assert!(
         !c.report
             .iter()
             .any(|r| r.kind == ReportKind::UnsupportedScriptCall)
     );
+    // Its `responses`/`response` lists are all empty.
+    assert!(
+        !c.report
+            .iter()
+            .any(|r| r.kind == ReportKind::ExamplesDropped)
+    );
+}
+
+#[test]
+fn legacy_event_and_response_aliases() {
+    let c = map_json(serde_json::json!({
+        "info": {"name": "aliases"},
+        "item": [
+            {"name": "Old", "request": "https://a.test",
+             "events": [{"listen": "prerequest", "script": {"exec": ["old();"]}}],
+             "responses": [{"name": "e1"}, {"name": "e2"}]},
+            {"name": "Both", "request": "https://a.test",
+             "event": [{"listen": "prerequest", "script": {"exec": ["new();"]}}],
+             "events": [{"listen": "prerequest", "script": {"exec": ["ignored();"]}}],
+             "response": [{"name": "e3"}],
+             "responses": [{"name": "ignored"}]},
+            {"name": "F", "events": [{"listen": "test", "script": {"exec": "folder();"}}], "item": []}
+        ]
+    }));
+    assert_eq!(request(&c, "Old").request.scripts.pre, "old();");
+    assert_eq!(request(&c, "Both").request.scripts.pre, "new();");
+    let PmNode::Folder(f) = &c.root.children[2] else {
+        panic!()
+    };
+    assert_eq!(f.scripts.post, "folder();");
+    let examples = c
+        .report
+        .iter()
+        .find(|i| i.kind == ReportKind::ExamplesDropped)
+        .unwrap();
+    assert_eq!(examples.message, "3 saved response examples were dropped");
+}
+
+#[test]
+fn unknown_dynamic_in_folder_and_collection_auth() {
+    let c = map_json(serde_json::json!({
+        "info": {"name": "dyn"},
+        "auth": {"type": "basic", "basic": [
+            {"key": "username", "value": "{{$colUser}}"}, {"key": "password", "value": "{{pw}}"}
+        ]},
+        "item": [
+            {"name": "F", "auth": {"type": "bearer", "bearer": [{"key": "token", "value": "{{$foo}} {{$guid}} {{$foo}}"}]},
+             "item": []}
+        ]
+    }));
+    let unknown = |item: Option<&str>| -> Vec<String> {
+        c.report
+            .iter()
+            .filter(|r| r.kind == ReportKind::UnknownDynamicVariable && r.item.as_deref() == item)
+            .map(|r| r.message.clone())
+            .collect()
+    };
+    let col = unknown(None);
+    assert_eq!(col.len(), 1, "{col:?}");
+    assert!(col[0].contains("$colUser"), "{col:?}");
+    let folder = unknown(Some("F"));
+    assert_eq!(folder.len(), 1, "{folder:?}");
+    assert!(folder[0].contains("$foo"), "{folder:?}");
 }
 
 #[test]
