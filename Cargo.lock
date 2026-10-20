@@ -9608,11 +9608,13 @@ dependencies = [
 name = "zinne-http"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "bytes",
  "mime_guess",
  "reqwest",
  "reqwest_cookie_store",
  "rustls",
+ "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
@@ -9661,6 +9663,7 @@ dependencies = [
  "indexmap",
  "mime_guess",
  "regex",
+ "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
@@ -9681,6 +9684,7 @@ dependencies = [
  "bytes",
  "indexmap",
  "rquickjs",
+ "serde",
  "serde_json",
  "thiserror 2.0.21",
  "zinne-core",

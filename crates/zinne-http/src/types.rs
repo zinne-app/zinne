@@ -4,7 +4,7 @@ use std::time::Duration;
 use bytes::Bytes;
 
 /// A fully resolved request, ready to send.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PreparedRequest {
     pub method: String,
     pub url: String,
@@ -16,20 +16,20 @@ pub struct PreparedRequest {
     pub skip_tls_verify: bool,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum PreparedBody {
     None,
-    Bytes(Vec<u8>),
+    Bytes(#[serde(with = "crate::serde_b64")] Vec<u8>),
     Multipart(Vec<PreparedPart>),
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PreparedPart {
     pub name: String,
     pub kind: PreparedPartKind,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum PreparedPartKind {
     Text(String),
     /// File part: the filename is the path's file name, the MIME type is
@@ -80,17 +80,18 @@ pub struct CookieInfo {
 
 /// One followed redirect: the URL that was requested and the 3xx status it
 /// answered with.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RedirectHop {
     pub status: u16,
     pub url: String,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct HttpResponse {
     pub status: u16,
     pub reason: String,
     pub headers: Vec<(String, String)>,
+    #[serde(with = "crate::serde_b64")]
     pub body: Bytes,
     /// From the start of the send to the end of the body.
     pub elapsed: Duration,
@@ -98,7 +99,7 @@ pub struct HttpResponse {
     pub redirects: Vec<RedirectHop>,
 }
 
-#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, thiserror::Error, serde::Serialize, serde::Deserialize)]
 pub enum HttpError {
     #[error("request cancelled")]
     Cancelled,

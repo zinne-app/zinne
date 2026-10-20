@@ -19,7 +19,7 @@ pub struct Prepared {
     pub unresolved: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, thiserror::Error, serde::Serialize, serde::Deserialize)]
 pub enum PrepareError {
     #[error("invalid URL: {0}")]
     InvalidUrl(String),

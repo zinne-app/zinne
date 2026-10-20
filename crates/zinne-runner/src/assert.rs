@@ -7,7 +7,7 @@ use zinne_core::vars::VarContext;
 
 use crate::response_view::ResponseView;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AssertResult {
     pub expr: String,
     pub op: AssertOp,

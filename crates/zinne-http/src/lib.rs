@@ -2,6 +2,7 @@
 
 mod engine;
 mod redirect;
+pub mod serde_b64;
 mod tls;
 mod types;
 

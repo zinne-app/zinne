@@ -36,7 +36,7 @@ impl Default for Limits {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Phase {
     Pre,
     Post,
@@ -110,7 +110,7 @@ pub struct VarOp {
     pub value: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ConsoleLevel {
     Log,
     Info,
@@ -119,7 +119,7 @@ pub enum ConsoleLevel {
     Debug,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ConsoleEntry {
     pub phase: Phase,
     pub origin: String,
@@ -127,14 +127,14 @@ pub struct ConsoleEntry {
     pub text: String,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum TestOutcome {
     Passed,
     Failed(String),
     Skipped,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TestResult {
     pub phase: Phase,
     pub origin: String,
@@ -142,7 +142,7 @@ pub struct TestResult {
     pub outcome: TestOutcome,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum FailureKind {
     Error,
     Timeout,
@@ -151,7 +151,7 @@ pub enum FailureKind {
     Skipped,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ScriptFailure {
     pub phase: Phase,
     pub origin: String,
@@ -191,7 +191,7 @@ pub(crate) fn dropped_text(n: usize) -> String {
 
 /// The three result lists of a run, concatenated phase after phase.
 /// The console keeps the R8 limits for the whole run.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ScriptReport {
     pub tests: Vec<TestResult>,
     pub failures: Vec<ScriptFailure>,

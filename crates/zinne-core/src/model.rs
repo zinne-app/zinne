@@ -106,7 +106,7 @@ pub enum ApiKeyLocation {
     Query,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum AssertOp {
     Eq,
     Neq,

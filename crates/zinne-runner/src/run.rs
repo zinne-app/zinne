@@ -33,7 +33,7 @@ pub struct RunInput<'a> {
 /// A cancelled pre phase ends the run as a cancelled send does (R4): nothing
 /// is sent and its writes are dropped. A cancelled post phase keeps the
 /// response, asserts and captures, and drops only its own writes.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RunResult {
     /// Unresolved variable names. Empty when preparing failed.
     pub unresolved: Vec<String>,
@@ -46,15 +46,17 @@ pub struct RunResult {
     pub scripts: ScriptReport,
     /// Runtime writes of both phases, in order, with `VarTarget::Env` mapped (R6); locals are not here.
     /// Holds raw, unmasked values (secrets included): apply them, never render them.
+    #[serde(skip)]
     pub runtime_ops: Vec<RuntimeOp>,
     /// R7: values bound to declared-secret names during the run, including
     /// those a cancelled phase set. Empty for a run without scripts, which
     /// `SentMask` already covers. These are the raw, unmasked secrets: build
     /// a mask from them, never render them.
+    #[serde(skip)]
     pub secret_values: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, thiserror::Error, serde::Serialize, serde::Deserialize)]
 pub enum RunError {
     #[error(transparent)]
     Prepare(#[from] PrepareError),
