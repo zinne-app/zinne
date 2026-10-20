@@ -6034,10 +6034,14 @@ dependencies = [
 name = "rc-postman"
 version = "0.1.0"
 dependencies = [
+ "indexmap",
  "pretty_assertions",
+ "rc-core",
+ "rc-script",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+ "url",
 ]
 
 [[package]]
