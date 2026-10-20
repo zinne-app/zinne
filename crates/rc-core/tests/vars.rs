@@ -259,3 +259,80 @@ fn secret_names_come_from_the_active_environment() {
     let ctx = VarContext::new(&c, None, &rt);
     assert!(!ctx.is_secret("filed"));
 }
+
+#[test]
+fn dynamic_names_all_resolve() {
+    use rc_core::vars::{DYNAMIC_NAMES, dynamic_value};
+    for n in DYNAMIC_NAMES {
+        assert!(dynamic_value(n).is_some(), "{n}");
+    }
+    assert!(dynamic_value("$nope").is_none());
+    for _ in 0..200 {
+        let u = dynamic_value("$randomUUID").unwrap();
+        assert_eq!(u.len(), 36);
+        assert!(u.parse::<uuid::Uuid>().is_ok());
+        let c = dynamic_value("$randomAlphaNumeric").unwrap();
+        assert!(
+            c.len() == 1
+                && c.chars()
+                    .all(|c| c.is_ascii_digit() || c.is_ascii_lowercase())
+        );
+        assert!(matches!(
+            dynamic_value("$randomBoolean").unwrap().as_str(),
+            "true" | "false"
+        ));
+        let ip = dynamic_value("$randomIP").unwrap();
+        let parts: Vec<&str> = ip.split('.').collect();
+        assert_eq!(parts.len(), 4);
+        assert!(
+            parts
+                .iter()
+                .all(|p| p.parse::<u16>().is_ok_and(|n| n <= 255))
+        );
+        let e = dynamic_value("$randomEmail").unwrap();
+        let digits = e
+            .strip_prefix("user")
+            .and_then(|r| r.strip_suffix("@example.com"))
+            .unwrap();
+        assert!((1..=4).contains(&digits.len()) && digits.chars().all(|c| c.is_ascii_digit()));
+        let p = dynamic_value("$randomPassword").unwrap();
+        assert!(p.len() == 15 && p.chars().all(|c| c.is_ascii_alphanumeric()));
+    }
+}
+
+#[test]
+fn interpolate_new_dynamic() {
+    let c = base(&[], &[]);
+    let rt = RuntimeVars::default();
+    let r = VarContext::new(&c, None, &rt).interpolate("{{$randomBoolean}}");
+    assert!(r.text == "true" || r.text == "false");
+    assert!(r.unresolved.is_empty());
+}
+
+#[test]
+fn locals_win_over_runtime() {
+    let c = base(&[], &[("dev", &[])]);
+    let mut rt = RuntimeVars::default();
+    rt.set_env("dev", "a", "r".into());
+    let locals = map(&[("a", "l")]);
+    let ctx = VarContext::new(&c, Some("dev"), &rt).with_locals(&locals);
+    assert_eq!(ctx.interpolate("{{a}}").text, "l");
+    assert_eq!(ctx.lookup("a"), Some(("l".to_string(), VarSource::Local)));
+}
+
+#[test]
+fn secret_values_from_any_layer() {
+    let mut c = base(&[], &[("local", &[])]);
+    c.environments[0].secret_names = vec!["token".into()];
+    c.secrets
+        .insert("local".into(), map(&[("password", "file"), ("empty", "")]));
+    let mut rt = RuntimeVars::default();
+    rt.set_env("local", "token", "abc".into());
+    let locals = map(&[("password", "pw")]);
+    let ctx = VarContext::new(&c, Some("local"), &rt).with_locals(&locals);
+    assert!(ctx.is_secret("password"));
+    assert_eq!(
+        ctx.secret_values(),
+        vec!["abc".to_string(), "pw".to_string()]
+    );
+}

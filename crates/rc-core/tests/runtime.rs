@@ -1,6 +1,6 @@
 use std::fs;
 
-use rc_core::runtime::RuntimeVars;
+use rc_core::runtime::{RuntimeOp, RuntimeScope, RuntimeVars};
 use tempfile::TempDir;
 
 fn state_path(dir: &TempDir) -> std::path::PathBuf {
@@ -156,4 +156,45 @@ fn save_refuses_to_overwrite_schema_invalid_state() {
     assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
     assert!(err.to_string().contains("malformed, not overwriting"));
     assert_eq!(fs::read_to_string(state_path(&dir)).unwrap(), bad);
+}
+
+fn op(scope: RuntimeScope, name: &str, value: Option<&str>) -> RuntimeOp {
+    RuntimeOp {
+        scope,
+        name: name.into(),
+        value: value.map(String::from),
+    }
+}
+
+#[test]
+fn apply_sets_and_unsets_per_scope() {
+    let mut vars = RuntimeVars::default();
+    let changed = vars.apply(&[
+        op(RuntimeScope::Env("local".into()), "a", Some("1")),
+        op(RuntimeScope::Collection, "b", Some("2")),
+        op(RuntimeScope::Env("local".into()), "a", None),
+    ]);
+    assert!(changed);
+    assert!(vars.env.is_empty());
+    assert_eq!(vars.collection.len(), 1);
+    assert_eq!(vars.collection["b"], "2");
+}
+
+#[test]
+fn apply_same_value_is_no_change() {
+    let mut vars = RuntimeVars::default();
+    let ops = [op(RuntimeScope::Env("local".into()), "a", Some("1"))];
+    assert!(vars.apply(&ops));
+    assert!(!vars.apply(&ops));
+    assert!(!vars.apply(&[op(RuntimeScope::Collection, "zz", None)]));
+}
+
+#[test]
+fn apply_unset_env_keeps_collection_value() {
+    let mut vars = RuntimeVars::default();
+    vars.set_collection("a", "1".into());
+    vars.set_env("local", "a", "2".into());
+    assert!(vars.apply(&[op(RuntimeScope::Env("local".into()), "a", None)]));
+    assert_eq!(vars.collection["a"], "1");
+    assert!(vars.env_vars("local").is_none());
 }

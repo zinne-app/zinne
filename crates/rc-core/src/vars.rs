@@ -26,6 +26,8 @@ pub enum VarSource {
     Environment,
     Collection,
     Dynamic,
+    /// A run-local value set by `pm.variables.set`.
+    Local,
 }
 
 /// Result of interpolation: the text and the names that could not be resolved
@@ -85,6 +87,34 @@ impl<'a> VarContext<'a> {
         }
     }
 
+    /// The same context with `locals` as the highest-priority layer.
+    pub fn with_locals(mut self, locals: &'a IndexMap<String, String>) -> Self {
+        self.layers.insert(0, (locals, VarSource::Local));
+        self
+    }
+
+    /// Resolved values of every name the active environment declares secret
+    /// that resolves, from any layer (locals included), deduplicated in
+    /// declaration order; empty values skipped.
+    pub fn secret_values(&self) -> Vec<String> {
+        let file_keys = self.secrets.into_iter().flat_map(|s| s.keys());
+        let mut seen: Vec<&str> = Vec::new();
+        let mut out: Vec<String> = Vec::new();
+        for name in self.secret_names.iter().chain(file_keys) {
+            if seen.contains(&name.as_str()) {
+                continue;
+            }
+            seen.push(name);
+            if let Some((raw, _)) = self.lookup(name) {
+                let value = self.interpolate(&raw).text;
+                if !value.is_empty() && !out.contains(&value) {
+                    out.push(value);
+                }
+            }
+        }
+        out
+    }
+
     /// Whether the active environment declares `name` secret (listed in its
     /// `secrets = [..]` or present in its secrets file), whichever layer
     /// resolves it: a captured runtime value of a secret is still a secret.
@@ -95,7 +125,7 @@ impl<'a> VarContext<'a> {
 
     /// Raw (unexpanded) value of `name` and the layer it came from.
     pub fn lookup(&self, name: &str) -> Option<(String, VarSource)> {
-        if let Some(value) = dynamic(name) {
+        if let Some(value) = dynamic_value(name) {
             return Some((value, VarSource::Dynamic));
         }
         self.layers
@@ -154,7 +184,7 @@ impl<'a> VarContext<'a> {
         if depth >= MAX_DEPTH {
             return None;
         }
-        if let Some(value) = dynamic(name) {
+        if let Some(value) = dynamic_value(name) {
             return Some(Expansion {
                 text: value,
                 unresolved: Vec::new(),
@@ -230,12 +260,54 @@ fn merge(into: &mut Vec<String>, names: &[String]) {
     }
 }
 
-fn dynamic(name: &str) -> Option<String> {
+/// Built-in dynamic variables, resolved at use time.
+pub const DYNAMIC_NAMES: &[&str] = &[
+    "$guid",
+    "$randomUUID",
+    "$timestamp",
+    "$isoTimestamp",
+    "$randomInt",
+    "$randomAlphaNumeric",
+    "$randomBoolean",
+    "$randomIP",
+    "$randomEmail",
+    "$randomPassword",
+];
+
+const ALPHANUMERIC: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+
+pub fn dynamic_value(name: &str) -> Option<String> {
     match name {
-        "$guid" => Some(Uuid::new_v4().to_string()),
+        "$guid" | "$randomUUID" => Some(Uuid::new_v4().to_string()),
         "$timestamp" => Some(Utc::now().timestamp().to_string()),
         "$isoTimestamp" => Some(Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true)),
         "$randomInt" => Some((Uuid::new_v4().as_u128() % 1001).to_string()),
+        "$randomAlphaNumeric" => {
+            let b = Uuid::new_v4().as_bytes()[0] as usize;
+            let set = b"abcdefghijklmnopqrstuvwxyz0123456789";
+            Some((set[b % set.len()] as char).to_string())
+        }
+        "$randomBoolean" => Some((Uuid::new_v4().as_bytes()[0] & 1 == 0).to_string()),
+        "$randomIP" => {
+            let b = Uuid::new_v4();
+            let b = b.as_bytes();
+            Some(format!("{}.{}.{}.{}", b[0], b[1], b[2], b[3]))
+        }
+        "$randomEmail" => {
+            let n = Uuid::new_v4().as_u128() % 10_000;
+            Some(format!("user{n}@example.com"))
+        }
+        "$randomPassword" => {
+            let u = Uuid::new_v4();
+            let u2 = Uuid::new_v4();
+            let bytes = u.as_bytes().iter().chain(u2.as_bytes());
+            Some(
+                bytes
+                    .take(15)
+                    .map(|b| ALPHANUMERIC[*b as usize % ALPHANUMERIC.len()] as char)
+                    .collect(),
+            )
+        }
         _ => None,
     }
 }

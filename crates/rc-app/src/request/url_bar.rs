@@ -141,6 +141,7 @@ pub fn source_label(source: VarSource, env: Option<&str>) -> String {
         VarSource::Environment => "environment".to_string(),
         VarSource::Collection => "collection".to_string(),
         VarSource::Dynamic => "dynamic".to_string(),
+        VarSource::Local => "script (this run)".to_string(),
     }
 }
 

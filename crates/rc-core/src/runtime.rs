@@ -23,6 +23,21 @@ pub struct RuntimeVars {
     pub env: IndexMap<String, IndexMap<String, String>>,
 }
 
+/// Where a runtime write lands.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RuntimeScope {
+    Env(String),
+    Collection,
+}
+
+/// One runtime write. `value: None` unsets.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RuntimeOp {
+    pub scope: RuntimeScope,
+    pub name: String,
+    pub value: Option<String>,
+}
+
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 struct FileState {
@@ -129,6 +144,38 @@ impl RuntimeVars {
                 self.env.shift_remove(env);
             }
         }
+    }
+
+    /// Apply in order; returns whether anything changed. Unset of an env name
+    /// removes it from that env's set only (unlike `clear_var`), dropping the
+    /// env table when it empties.
+    pub fn apply(&mut self, ops: &[RuntimeOp]) -> bool {
+        let mut changed = false;
+        for op in ops {
+            let set = match &op.scope {
+                RuntimeScope::Collection => Some(&mut self.collection),
+                RuntimeScope::Env(env) => match (&op.value, self.env.contains_key(env)) {
+                    (None, false) => None,
+                    _ => Some(self.env.entry(env.clone()).or_default()),
+                },
+            };
+            let Some(set) = set else { continue };
+            match &op.value {
+                Some(v) => {
+                    if set.get(&op.name) != Some(v) {
+                        set.insert(op.name.clone(), v.clone());
+                        changed = true;
+                    }
+                }
+                None => changed |= set.shift_remove(&op.name).is_some(),
+            }
+            if let RuntimeScope::Env(env) = &op.scope
+                && self.env.get(env).is_some_and(|m| m.is_empty())
+            {
+                self.env.shift_remove(env);
+            }
+        }
+        changed
     }
 
     pub fn clear_env(&mut self, env: &str) {
