@@ -9,7 +9,9 @@ use std::time::{Duration, Instant};
 use gpui_kit::base::Root;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
+use gpui_kit::{
+    AppContext as _, Entity, KeyDownEvent, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext,
+};
 use tempfile::TempDir;
 use zinne_app::actions::{default_key, keymap};
 use zinne_app::history::panel::{self, CLEAR_ALL_MESSAGE, HistoryPanel};
@@ -300,6 +302,19 @@ fn click_cancel(s: &mut Setup) {
     s.vcx
         .update(|window, cx| window.within(SCOPE).click("close", cx));
     s.vcx.executor().advance_clock(Duration::from_secs(1));
+    s.vcx.run_until_parked();
+}
+
+/// Key down then key up, as the platform delivers a key; `simulate_keystrokes`
+/// sends no key up, which is what presses a focused button.
+fn press_key(s: &mut Setup, key: &str) {
+    let keystroke = Keystroke::parse(key).unwrap();
+    s.vcx.simulate_event(KeyDownEvent {
+        keystroke: keystroke.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    s.vcx.simulate_event(KeyUpEvent { keystroke });
     s.vcx.run_until_parked();
 }
 
@@ -813,4 +828,33 @@ fn clear_request_history_from_a_closed_collection_row(cx: &mut TestAppContext) {
     wait_rows(&mut s, 1);
     assert!(labels(&mut s)[0].ends_with("Other API"));
     clear_row_via_palette(&mut s);
+}
+
+/// Ruling T17a: Enter on a focused button presses that button.
+#[gpui_kit::test]
+fn enter_on_the_focused_clear_all_button_asks_to_clear(cx: &mut TestAppContext) {
+    let mut s = open(cx, Data::Corrupt, false);
+    show_panel(&mut s);
+    wait_for(&mut s, "no error shown", |s| {
+        s.panel.read_with(s.vcx, |p, _| p.error().is_some())
+    });
+    s.vcx.simulate_keystrokes("tab");
+    s.vcx.run_until_parked();
+    let focused = s.vcx.update(|window, cx| {
+        window.render_frame(cx);
+        window
+            .try_find("history-clear-all-button")
+            .and_then(|e| e.focused())
+    });
+    assert_eq!(focused, Some(true));
+    press_key(&mut s, "enter");
+    assert_eq!(
+        label(&mut s, "clear-all-message").as_deref(),
+        Some(CLEAR_ALL_MESSAGE)
+    );
+    // One dialog, and nothing was cleared yet.
+    s.vcx.simulate_keystrokes("escape");
+    s.vcx.run_until_parked();
+    assert!(!s.vcx.update(|window, cx| window.has_active_dialog(cx)));
+    assert!(s.panel.read_with(s.vcx, |p, _| p.error().is_some()));
 }
