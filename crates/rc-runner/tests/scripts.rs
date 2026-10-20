@@ -535,6 +535,43 @@ async fn secret_values_cover_script_writes() {
     assert_eq!(r.secret_values, ["s3cr3t-0", "s3cr3t-1", "s3cr3t-2"]);
 }
 
+/// I1: a script's scope can read a layer the full priority shadows, so
+/// every layer's value of a secret name is reported, not only the winner's.
+#[tokio::test]
+async fn secret_values_include_shadowed_layers() {
+    let srv = rc_testserver::spawn().await;
+    let (_d, c) = make_collection(
+        &srv.base_url,
+        &[
+            (
+                "environments/local.toml",
+                &env_with_secrets(&srv.base_url, "\"token\""),
+            ),
+            (
+                ".local/secrets/local.toml",
+                "[vars]\ntoken = \"S-file-secret\"\n",
+            ),
+            (
+                "r.toml",
+                &request_toml("/echo", "console.log(pm.environment.get('token'));", "", ""),
+            ),
+        ],
+    );
+    // An earlier `pm.collectionVariables.set('token', ..)` shadows the
+    // secrets file for the whole run.
+    let mut rt = RuntimeVars::default();
+    rt.set_collection("token", "B-collvar".into());
+    let r = run_req(&c, "r.toml", Some("local"), &rt).await;
+    assert!(r.scripts.failures.is_empty(), "{:?}", r.scripts.failures);
+    assert_eq!(r.scripts.console[0].text, "S-file-secret");
+    assert!(
+        r.secret_values.contains(&"S-file-secret".to_string())
+            && r.secret_values.contains(&"B-collvar".to_string()),
+        "{:?}",
+        r.secret_values
+    );
+}
+
 /// T7a: without scripts no secret values are collected (`SentMask` covers
 /// that case), even when the environment has some.
 #[tokio::test]

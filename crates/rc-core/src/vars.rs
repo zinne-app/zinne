@@ -93,9 +93,12 @@ impl<'a> VarContext<'a> {
         self
     }
 
-    /// Resolved values of every name the active environment declares secret
-    /// that resolves, from any layer (locals included), deduplicated in
-    /// declaration order; empty values skipped.
+    /// Values of every name the active environment declares secret, from
+    /// every layer that holds it (locals included), not only the one that
+    /// wins: a script's scopes read layers the full priority skips
+    /// (`pm.environment` skips the runtime collection set). Each value is
+    /// interpolated; deduplicated in declaration order, then layer priority;
+    /// empty values skipped.
     pub fn secret_values(&self) -> Vec<String> {
         let file_keys = self.secrets.into_iter().flat_map(|s| s.keys());
         let mut seen: Vec<&str> = Vec::new();
@@ -105,10 +108,12 @@ impl<'a> VarContext<'a> {
                 continue;
             }
             seen.push(name);
-            if let Some((raw, _)) = self.lookup(name) {
-                let value = self.interpolate(&raw).text;
-                if !value.is_empty() && !out.contains(&value) {
-                    out.push(value);
+            for (vars, _) in &self.layers {
+                if let Some(raw) = vars.get(name.as_str()) {
+                    let value = self.interpolate(raw).text;
+                    if !value.is_empty() && !out.contains(&value) {
+                        out.push(value);
+                    }
                 }
             }
         }

@@ -9,6 +9,7 @@ use std::sync::Arc;
 use rc_core::runtime::RuntimeVars;
 use rc_core::vars::VarContext;
 use rc_runner::{RunInput, RunResult, TestOutcome, apply_captures, run};
+use serde_json::Value;
 use tokio::runtime::{Handle, Runtime};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -54,8 +55,8 @@ pub struct FinishedRun {
 }
 
 /// Mask in place everything a script or assert reports: console texts,
-/// test names and failure messages, script failure messages and assert
-/// messages.
+/// test names and failure messages, script failure messages, and assert
+/// messages and their expected and actual values.
 pub fn mask_result(result: &mut RunResult, mask: &SentMask) {
     let masked = |s: &mut String| *s = mask.text(s);
     let scripts = &mut result.scripts;
@@ -73,6 +74,28 @@ pub fn mask_result(result: &mut RunResult, mask: &SentMask) {
     }
     for assert in &mut result.asserts {
         masked(&mut assert.message);
+        for value in [&mut assert.expected, &mut assert.actual]
+            .into_iter()
+            .flatten()
+        {
+            mask_value(value, mask);
+        }
+    }
+}
+
+/// Every string inside `value` (object keys included) with secrets masked.
+fn mask_value(value: &mut Value, mask: &SentMask) {
+    match value {
+        Value::String(s) => *s = mask.text(s),
+        Value::Array(items) => items.iter_mut().for_each(|v| mask_value(v, mask)),
+        Value::Object(map) => {
+            let entries = std::mem::take(map);
+            for (key, mut v) in entries {
+                mask_value(&mut v, mask);
+                map.insert(mask.text(&key), v);
+            }
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) => {}
     }
 }
 

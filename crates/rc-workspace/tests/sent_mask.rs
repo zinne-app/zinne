@@ -173,3 +173,44 @@ fn with_values_adds_script_secrets_and_their_encodings() {
     // Headers keep their by-name masking.
     assert_eq!(mask.header_value("X", "plain"), "plain");
 }
+
+/// I2: the forms a script prints a secret in: JSON-escaped (console objects)
+/// and expect.js's `quote()` (`'` and `\` escaped, `"` not, cut at 120).
+#[test]
+fn with_values_adds_printed_forms() {
+    let odd = "a\"b\\c'd\te".to_string();
+    let long: String = (0..300)
+        .map(|i| char::from(b'a' + (i % 26) as u8))
+        .collect();
+    let quoted_long = format!("{}…", &long[..120]);
+    let mask = SentMask::default().with_values(&[odd, long]);
+    // console.log({p: secret}) → JSON.stringify.
+    assert_eq!(
+        mask.text(r#"{"p":"a\"b\\c'd\te"}"#),
+        format!(r#"{{"p":"{MASK}"}}"#)
+    );
+    // A failing pm.expect → quote().
+    assert_eq!(
+        mask.text(r#"expected 'a"b\\c\'d\te' to be a number"#),
+        format!("expected '{MASK}' to be a number")
+    );
+    assert_eq!(
+        mask.text(&format!("expected '{quoted_long}' to be a number")),
+        format!("expected '{MASK}' to be a number")
+    );
+}
+
+/// expect.js cuts at 120 UTF-16 units; a cut inside a surrogate pair leaves a
+/// lone surrogate, which JSON.stringify writes as `\udXXX`.
+#[test]
+fn quote_cut_counts_utf16_units() {
+    // 119 ASCII chars, then 😀 (two units), then more.
+    let secret = format!("{}😀tail", "x".repeat(119));
+    let mask = SentMask::default().with_values(std::slice::from_ref(&secret));
+    let shown = format!("'{}\\ud83d…'", "x".repeat(119));
+    assert_eq!(mask.text(&shown), format!("'{MASK}'"));
+    let wide = "é".repeat(130);
+    let mask = SentMask::default().with_values(std::slice::from_ref(&wide));
+    let shown = format!("'{}…'", "é".repeat(120));
+    assert_eq!(mask.text(&shown), format!("'{MASK}'"));
+}

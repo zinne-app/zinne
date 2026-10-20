@@ -331,8 +331,29 @@ fn secret_values_from_any_layer() {
     let locals = map(&[("password", "pw")]);
     let ctx = VarContext::new(&c, Some("local"), &rt).with_locals(&locals);
     assert!(ctx.is_secret("password"));
-    assert_eq!(
-        ctx.secret_values(),
-        vec!["abc".to_string(), "pw".to_string()]
+    // Every layer's value, highest priority first: the scopes a script reads
+    // (`pm.environment`, `pm.collectionVariables`) skip layers, so a shadowed
+    // value can still be printed.
+    assert_eq!(ctx.secret_values(), ["abc", "pw", "file"]);
+}
+
+/// I1: `pm.collectionVariables.set('token', ..)` shadows the secrets file in
+/// the full priority, but `pm.environment.get('token')` still reads the file.
+#[test]
+fn secret_values_include_shadowed_layers() {
+    let mut c = base(
+        &[("token", "coll-{{suffix}}")],
+        &[("staging", &[("suffix", "sfx")])],
     );
+    c.environments[0].secret_names = vec!["token".into()];
+    c.secrets
+        .insert("staging".into(), map(&[("token", "S-file")]));
+    let mut rt = RuntimeVars::default();
+    rt.set_collection("token", "B-runtime".into());
+    let ctx = VarContext::new(&c, Some("staging"), &rt);
+    assert_eq!(ctx.secret_values(), ["B-runtime", "S-file", "coll-sfx"]);
+    // Duplicates across layers appear once.
+    rt.set_collection("token", "S-file".into());
+    let ctx = VarContext::new(&c, Some("staging"), &rt);
+    assert_eq!(ctx.secret_values(), ["S-file", "coll-sfx"]);
 }

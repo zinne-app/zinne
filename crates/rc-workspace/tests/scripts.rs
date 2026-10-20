@@ -245,3 +245,95 @@ async fn script_limits_from_settings() {
     assert_eq!(failure.kind, FailureKind::Timeout);
     assert!(failure.message.contains("300 ms"), "{}", failure.message);
 }
+
+/// I1: `pm.environment.get` reads the secrets file even when a collection
+/// variable shadows it in the full priority; the printed value is masked.
+#[tokio::test(flavor = "multi_thread")]
+async fn shadowed_secret_printed_by_a_script_is_masked() {
+    let (_server, _dir, mut ws, c) = setup(Settings::default()).await;
+    // An earlier run shadows the secrets file's `password` for later runs.
+    let first = scripted(
+        &mut ws,
+        c,
+        "pm.collectionVariables.set('password', 'B-collvar-pw');",
+        "",
+    );
+    assert_eq!(send(&mut ws, first).await, FinishEffect::Applied);
+    let t = scripted(
+        &mut ws,
+        c,
+        "console.log('env=' + pm.environment.get('password'));\n\
+         console.log('coll=' + pm.collectionVariables.get('password'));",
+        "",
+    );
+    assert_eq!(send(&mut ws, t).await, FinishEffect::Applied);
+    let result = done(&ws, t);
+    let console: Vec<&str> = result
+        .scripts
+        .console
+        .iter()
+        .map(|e| e.text.as_str())
+        .collect();
+    assert_eq!(console, [format!("env={MASK}"), format!("coll={MASK}")]);
+}
+
+/// I2 + M3: a secret printed by `console.log` of an object (JSON-escaped),
+/// by a failing `pm.expect` (quoted, cut at 120 chars), and an assert's
+/// expected and actual values are masked.
+#[tokio::test(flavor = "multi_thread")]
+async fn printed_forms_of_secrets_are_masked() {
+    let (_server, _dir, mut ws, c) = setup(Settings::default()).await;
+    let long: String = (0..300)
+        .map(|i| char::from(b'a' + (i % 26) as u8))
+        .collect();
+    let odd = r#"q"u\o'te-secret"#;
+    let t = scripted(
+        &mut ws,
+        c,
+        &format!(
+            "pm.environment.set('token', '{long}');\n\
+             pm.environment.set('password', {odd_js});\n\
+             pm.request.headers.add({{key: 'Xt', value: pm.environment.get('password')}});\n\
+             console.log({{p: pm.environment.get('password')}});",
+            odd_js = serde_json::to_string(odd).unwrap(),
+        ),
+        "pm.test('long', () => pm.expect(pm.environment.get('token')).to.be.a('number'));\n\
+         pm.test('odd', () => pm.expect(pm.environment.get('password')).to.equal('x'));",
+    );
+    ws.update_draft(t, |r| {
+        r.asserts = vec![Assert {
+            expr: "res.body.headers.xt".into(),
+            op: AssertOp::Eq,
+            value: Some("{{token}}".into()),
+            enabled: true,
+        }]
+    });
+    assert_eq!(send(&mut ws, t).await, FinishEffect::Applied);
+    let result = done(&ws, t);
+
+    let console: Vec<&str> = result
+        .scripts
+        .console
+        .iter()
+        .map(|e| e.text.as_str())
+        .collect();
+    assert_eq!(console, [format!(r#"{{"p":"{MASK}"}}"#)]);
+    assert_eq!(result.scripts.tests.len(), 2);
+    for test in &result.scripts.tests {
+        match &test.outcome {
+            TestOutcome::Failed(message) => assert!(
+                message.contains(MASK)
+                    && !message.contains(&long[..40])
+                    && !message.contains("te-secret"),
+                "{}: {message}",
+                test.name
+            ),
+            other => panic!("{}: expected a failure, got {other:?}", test.name),
+        }
+    }
+    let a = &result.asserts[0];
+    assert!(!a.passed);
+    let shown = |v: &Option<serde_json::Value>| serde_json::to_string(v).unwrap();
+    assert_eq!(shown(&a.expected), format!("\"{MASK}\""));
+    assert_eq!(shown(&a.actual), format!("\"{MASK}\""));
+}

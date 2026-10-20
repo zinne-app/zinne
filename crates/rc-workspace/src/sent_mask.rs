@@ -24,7 +24,8 @@ const MAX_DEPTH: usize = 10;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SentMask {
-    /// Resolved secret values and their URL-encoded forms, longest first.
+    /// Resolved secret values, their URL-encoded forms and the escaped forms
+    /// a script prints them in, longest first.
     values: Vec<String>,
     /// Lowercased names of headers whose value derives from a secret.
     headers: HashSet<String>,
@@ -167,8 +168,6 @@ impl SentMask {
         mask.add_values(f.values)
     }
 
-    /// Also mask each of `values` (those of at least [`MIN_SECRET_LEN`]
-    /// chars) and its URL encodings, e.g. the secrets a script bound.
     /// Note which of `captures` the active environment (in `ctx`) declares
     /// secret, fixed at send time like the rest of the mask.
     pub fn with_secret_captures<'a>(
@@ -190,6 +189,9 @@ impl SentMask {
         self.secret_captures.contains(var)
     }
 
+    /// Also mask each of `values` (those of at least [`MIN_SECRET_LEN`]
+    /// chars) and its encoded and printed forms, e.g. the secrets a script
+    /// bound.
     pub fn with_values(self, values: &[String]) -> SentMask {
         let long = values
             .iter()
@@ -198,8 +200,9 @@ impl SentMask {
         self.add_values(long)
     }
 
-    /// Add each value with its form, path and segment encodings, keeping
-    /// the values longest first so a longer secret masks before its parts.
+    /// Add each value with its form, path and segment encodings and the
+    /// forms a script prints it in, keeping the values longest first so a
+    /// longer secret masks before its parts.
     fn add_values(mut self, new: impl IntoIterator<Item = String>) -> SentMask {
         let values = &mut self.values;
         for v in new {
@@ -208,7 +211,14 @@ impl SentMask {
             let path = form.replace('+', "%20");
             // As sent as a path param value (one encoded segment).
             let segment = encode_segment(&v);
-            for candidate in [v, form, path, segment] {
+            // As a script prints it: inside a console object's JSON, and as
+            // a `pm.expect` failure message quotes it (cut when long).
+            let json = json_inner(&v);
+            let quoted = quote_inner(&v);
+            let cut = quote_cut(&v);
+            let mut forms = vec![v, form, path, segment, json, quoted];
+            forms.extend(cut);
+            for candidate in forms {
                 if !values.contains(&candidate) {
                     values.push(candidate);
                 }
@@ -243,6 +253,57 @@ impl SentMask {
             self.text(value)
         }
     }
+}
+
+/// How long a string `expect.js`'s `quote()` shows before cutting it, in
+/// UTF-16 units (`MAX_STRING` there).
+const QUOTE_MAX: usize = 120;
+
+/// `JSON.stringify(v)` without its outer quotes, as a console object shows a
+/// string (serde_json escapes exactly as JavaScript does for a Rust string).
+fn json_inner(v: &str) -> String {
+    let json = serde_json::to_string(v).expect("a string serializes");
+    json[1..json.len() - 1].to_string()
+}
+
+/// `expect.js`'s `quote()` escaping without the outer `'`: JSON escapes with
+/// `\"` back to `"`, then `'` escaped as `\'`.
+fn quote_escape(json: &str) -> String {
+    json.replace("\\\"", "\"").replace('\'', "\\'")
+}
+
+fn quote_inner(v: &str) -> String {
+    quote_escape(&json_inner(v))
+}
+
+/// How `quote()` shows a string longer than [`QUOTE_MAX`] UTF-16 units: the
+/// first [`QUOTE_MAX`] units (a pair cut in half leaves a lone surrogate,
+/// which `JSON.stringify` writes as `\udXXX`) then `…`, escaped.
+fn quote_cut(v: &str) -> Option<String> {
+    if v.encode_utf16().count() <= QUOTE_MAX {
+        return None;
+    }
+    let mut prefix = String::new();
+    let mut units = 0;
+    let mut lone = None;
+    for c in v.chars() {
+        let n = c.len_utf16();
+        if units + n > QUOTE_MAX {
+            if units < QUOTE_MAX {
+                let mut buf = [0u16; 2];
+                lone = Some(c.encode_utf16(&mut buf)[0]);
+            }
+            break;
+        }
+        prefix.push(c);
+        units += n;
+    }
+    let mut json = json_inner(&prefix);
+    if let Some(high) = lone {
+        json.push_str(&format!("\\u{high:04x}"));
+    }
+    json.push('…');
+    Some(quote_escape(&json))
 }
 
 fn path_text(p: &Path) -> String {
