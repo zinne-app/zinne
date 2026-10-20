@@ -25,6 +25,11 @@ pub enum PrepareError {
     InvalidUrl(String),
     #[error("file not found: {}", .0.display())]
     FileNotFound(PathBuf),
+    #[error(
+        "{} is outside the collection; a variable chose it, so it isn't sent",
+        .0.display()
+    )]
+    UnsafeFilePath(PathBuf),
 }
 
 /// Interpolates while collecting unresolved names (deduplicated, in order).
@@ -51,15 +56,40 @@ impl Interp<'_, '_> {
             .collect()
     }
 
+    /// A path as written may point anywhere (the user picked it), but one a
+    /// variable changed must stay inside the collection: an imported
+    /// collection or environment must not make Send upload a local file.
     fn path(&mut self, path: &Path, root: &Path) -> Result<PathBuf, PrepareError> {
-        let text = self.text(&path.to_string_lossy());
-        let resolved = root.join(text);
-        if resolved.is_file() {
+        let written = path.to_string_lossy();
+        let text = self.text(&written);
+        let templated = text != written;
+        let resolved = root.join(&text);
+        if templated && escapes_root(Path::new(&text)) {
+            Err(PrepareError::UnsafeFilePath(resolved))
+        } else if resolved.is_file() {
             Ok(resolved)
         } else {
             Err(PrepareError::FileNotFound(resolved))
         }
     }
+}
+
+/// Whether a path is absolute or climbs above its base with `..`.
+fn escapes_root(path: &Path) -> bool {
+    use std::path::Component;
+    let mut depth: usize = 0;
+    for part in path.components() {
+        match part {
+            Component::Prefix(_) | Component::RootDir => return true,
+            Component::CurDir => {}
+            Component::ParentDir => match depth.checked_sub(1) {
+                Some(d) => depth = d,
+                None => return true,
+            },
+            Component::Normal(_) => depth += 1,
+        }
+    }
+    false
 }
 
 fn has_name(list: &[(String, String)], name: &str) -> bool {

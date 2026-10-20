@@ -197,6 +197,65 @@ fn missing_file_errors() {
 }
 
 #[test]
+fn templated_file_path_outside_the_collection_is_refused() {
+    let outside = tempfile::tempdir().unwrap();
+    let secret = outside.path().join("id_rsa");
+    std::fs::write(&secret, b"key").unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let mut r = req("http://h/");
+    r.body = Body::File("{{p}}".into());
+    let e = run_in(r, &[("p", secret.to_str().unwrap())], root.path())
+        .err()
+        .unwrap();
+    assert_eq!(e, PrepareError::UnsafeFilePath(secret));
+}
+
+#[test]
+fn templated_file_path_climbing_out_is_refused() {
+    let parent = tempfile::tempdir().unwrap();
+    std::fs::write(parent.path().join("id_rsa"), b"key").unwrap();
+    let root = parent.path().join("col");
+    std::fs::create_dir_all(root.join("sub")).unwrap();
+    let mut r = req("http://h/");
+    r.body = Body::Multipart(vec![Part {
+        name: "f".into(),
+        value: PartValue::File("{{dir}}/id_rsa".into()),
+        enabled: true,
+    }]);
+    let e = run_in(r, &[("dir", "sub/../..")], &root).err().unwrap();
+    assert_eq!(
+        e,
+        PrepareError::UnsafeFilePath(root.join("sub/../../id_rsa"))
+    );
+}
+
+#[test]
+fn templated_file_path_inside_the_collection_is_sent() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir(root.path().join("data")).unwrap();
+    std::fs::write(root.path().join("data/d.json"), b"[1]").unwrap();
+    let mut r = req("http://h/");
+    r.body = Body::File("{{dir}}/../data/d.json".into());
+    let p = run_in(r, &[("dir", "data")], root.path()).unwrap();
+    assert_eq!(p.request.body, PreparedBody::Bytes(b"[1]".to_vec()));
+}
+
+#[test]
+fn literal_file_path_outside_the_collection_is_sent() {
+    // A file the user picked outside the collection is stored absolute
+    // (the app warns teammates won't have it); only templated paths are
+    // confined.
+    let outside = tempfile::tempdir().unwrap();
+    let file = outside.path().join("d.json");
+    std::fs::write(&file, b"[1]").unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let mut r = req("http://h/");
+    r.body = Body::File(file);
+    let p = run_in(r, &[], root.path()).unwrap();
+    assert_eq!(p.request.body, PreparedBody::Bytes(b"[1]".to_vec()));
+}
+
+#[test]
 fn file_body_read_with_guessed_type() {
     let root = tempfile::tempdir().unwrap();
     std::fs::write(root.path().join("d.json"), b"[1]").unwrap();
