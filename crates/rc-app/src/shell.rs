@@ -18,6 +18,7 @@ use gpui_kit::{
     WeakEntity, Window, div, px,
 };
 use rc_openapi::ApplySummary;
+use rc_postman::EnvImportSummary;
 use rc_workspace::commands::CommandId;
 use rc_workspace::disk::Resolution;
 use rc_workspace::env_edit::EnvEdit;
@@ -26,10 +27,11 @@ use rc_workspace::workspace::{CollectionId, Conflict, RunState, TabId, Workspace
 
 use crate::actions::{
     Cancel, ClearCookies, ClearRuntimeValues, CloseTab, CommandPalette, CopyAsCurl,
-    EditEnvironment, FindRequest, FocusUrl, ImportOpenApi, ImportPostmanCollection, NewRequest,
-    NewRequestFromCurl, NextTab, OpenCollection, PrevTab, Quit, ReloadFromDisk, Save, SaveAs, Send,
-    ShowConsole, ShowCookies, SwitchEnvironment, ThemeFrappe, ThemeLatte, ThemeMacchiato,
-    ThemeMocha, ThemeSystem, ToggleDockSide, ToggleSidebar, UpdateFromOpenApi, key_label,
+    EditEnvironment, FindRequest, FocusUrl, ImportOpenApi, ImportPostmanCollection,
+    ImportPostmanEnvironment, NewRequest, NewRequestFromCurl, NextTab, OpenCollection, PrevTab,
+    Quit, ReloadFromDisk, Save, SaveAs, Send, ShowConsole, ShowCookies, SwitchEnvironment,
+    ThemeFrappe, ThemeLatte, ThemeMacchiato, ThemeMocha, ThemeSystem, ToggleDockSide,
+    ToggleSidebar, UpdateFromOpenApi, key_label,
 };
 use crate::cookies::{CookiesView, clear_cookies};
 use crate::curl::{CurlDialog, copy_as_curl};
@@ -43,7 +45,9 @@ use crate::finder::Finder;
 use crate::model::{ModelEvent, WorkspaceModel};
 use crate::openapi::{ImportDialog, ReadingSpec, SyncView, prepare, updated_message};
 use crate::palette::Palette;
-use crate::postman::{PostmanImportDialog, ReadingPostman};
+use crate::postman::{
+    EnvImportDialog, PostmanImportDialog, ReadingPostman, ReadingPostmanEnv, env_imported_message,
+};
 use crate::report::ReportView;
 use crate::request::url_bar::UrlBar;
 use crate::request::{RequestEditor, TabBar, cycle_tab};
@@ -72,6 +76,7 @@ pub struct Shell {
     curl_dialog: Option<WeakEntity<CurlDialog>>,
     import_dialog: Option<WeakEntity<ImportDialog>>,
     postman_dialog: Option<WeakEntity<PostmanImportDialog>>,
+    env_import_dialog: Option<WeakEntity<EnvImportDialog>>,
     report_view: Option<WeakEntity<ReportView>>,
     sync_view: Option<WeakEntity<SyncView>>,
     /// Save All was picked on quit: the saves still running.
@@ -103,6 +108,9 @@ impl Shell {
                 }
                 ModelEvent::OpenApiApplied { collection, result } => {
                     this.openapi_applied(*collection, result, window, cx)
+                }
+                ModelEvent::PostmanEnvImported { collection, result } => {
+                    this.postman_env_imported(*collection, result, window, cx)
                 }
                 _ => {}
             }),
@@ -152,6 +160,7 @@ impl Shell {
             curl_dialog: None,
             import_dialog: None,
             postman_dialog: None,
+            env_import_dialog: None,
             report_view: None,
             sync_view: None,
             pending_quit: None,
@@ -209,6 +218,11 @@ impl Shell {
     /// The open "Import Postman Collection…" dialog, if any.
     pub fn postman_import_dialog(&self) -> Option<Entity<PostmanImportDialog>> {
         self.postman_dialog.as_ref()?.upgrade()
+    }
+
+    /// The open "Import Postman Environment…" dialog, if any.
+    pub fn postman_env_dialog(&self) -> Option<Entity<EnvImportDialog>> {
+        self.env_import_dialog.as_ref()?.upgrade()
     }
 
     /// The open import report, if any.
@@ -393,21 +407,44 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.pick_paths(
+            options,
+            what,
+            move |shell, paths, window, cx| {
+                if let Some(path) = paths.into_iter().next() {
+                    then(shell, path, window, cx);
+                }
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Ask for paths (several when `options.multiple`; `what` names one in
+    /// an error), then hand them to `then`, unless none were picked.
+    fn pick_paths(
+        &mut self,
+        options: PathPromptOptions,
+        what: &'static str,
+        then: impl FnOnce(&mut Shell, Vec<PathBuf>, &mut Window, &mut Context<Shell>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let picked = cx.prompt_for_paths(options);
         cx.spawn_in(window, async move |this, cx| {
-            let path = match picked.await {
-                Ok(Ok(Some(paths))) => paths.into_iter().next(),
+            let paths = match picked.await {
+                Ok(Ok(Some(paths))) => paths,
                 Ok(Err(e)) => {
                     let note = error_note(format!("Could not ask for a {what}: {e}"));
                     cx.update(|window, cx| window.push_notification(note, cx))
                         .ok();
-                    None
+                    return;
                 }
                 // Cancelled.
-                _ => None,
+                _ => return,
             };
-            if let Some(path) = path {
-                this.update_in(cx, |shell, window, cx| then(shell, path, window, cx))
+            if !paths.is_empty() {
+                this.update_in(cx, |shell, window, cx| then(shell, paths, window, cx))
                     .ok();
             }
         })
@@ -513,6 +550,99 @@ impl Shell {
             .ok();
         })
         .detach();
+    }
+
+    /// Ask for Postman environment and globals files, then import them into
+    /// an open collection.
+    fn import_postman_environment(
+        &mut self,
+        _: &ImportPostmanEnvironment,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if current_collection(&self.model.read(cx).ws).is_none() {
+            return cx.propagate();
+        }
+        let options = PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Import Postman Environment".into()),
+        };
+        self.pick_paths(options, "file", Shell::import_postman_env_from, window, cx);
+    }
+
+    /// Import the Postman environment and globals files `paths`: read and
+    /// map them off the UI thread, then open the environment import dialog;
+    /// files that can't be imported (a collection, not Postman) become an
+    /// error notification.
+    pub fn import_postman_env_from(
+        &mut self,
+        paths: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let prepared = crate::postman::prepare_env(paths, window, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let prepared = prepared.await;
+            this.update_in(cx, |shell, window, cx| {
+                window.remove_notification::<ReadingPostmanEnv>(cx);
+                let message = match prepared {
+                    Ok(plan) => {
+                        let model = shell.model.clone();
+                        match EnvImportDialog::open(plan, model, window, cx) {
+                            Some(dialog) => {
+                                shell.env_import_dialog = Some(dialog.downgrade());
+                                return;
+                            }
+                            None => "Open a collection to import environments into".to_string(),
+                        }
+                    }
+                    Err(e) => format!("Could not import: {e}"),
+                };
+                window.push_notification(error_note(message), cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// A queued environment import finished. Success (stale included: its
+    /// writes landed) says what was imported and shows the report when it
+    /// has entries; a failure becomes an error notification.
+    fn postman_env_imported(
+        &mut self,
+        collection: CollectionId,
+        result: &Result<EnvImportSummary, WorkspaceError>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let summary = match result {
+            Ok(summary) | Err(WorkspaceError::StaleEnvImport(summary)) => summary,
+            Err(e) => {
+                let note = error_note(format!("Could not import environments: {e}"));
+                return window.push_notification(note, cx);
+            }
+        };
+        let name = self
+            .model
+            .read(cx)
+            .ws
+            .collection(collection)
+            .map(|o| o.collection.meta.name.clone())
+            .unwrap_or_default();
+        let note = info_note(env_imported_message(summary, &name));
+        window.push_notification(note, cx);
+        if !summary.report.is_empty() {
+            let view = ReportView::open(
+                self.model.clone(),
+                collection,
+                summary.report.clone(),
+                window,
+                cx,
+            );
+            self.set_report_view(&view);
+        }
     }
 
     /// Open the sync screen of the current collection at its source step.
@@ -1020,6 +1150,7 @@ impl Render for Shell {
             .on_action(cx.listener(Self::open_collection))
             .on_action(cx.listener(Self::import_openapi))
             .on_action(cx.listener(Self::import_postman_collection))
+            .on_action(cx.listener(Self::import_postman_environment))
             .on_action(cx.listener(Self::update_from_openapi))
             .on_action(cx.listener(Self::reload_from_disk))
             .on_action(cx.listener(Self::quit))

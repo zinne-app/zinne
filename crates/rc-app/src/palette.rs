@@ -82,8 +82,14 @@ pub fn applies(id: CommandId, s: Situation) -> bool {
         Send | Save | SaveAs | CloseTab | NextTab | PrevTab | FocusUrl | FindInBody
         | CopyAsCurl | ShowConsole => s.has_tab,
         Cancel => s.running,
-        SwitchEnvironment | EditEnvironment | ClearRuntimeValues | ShowCookies | ClearCookies
-        | ReloadFromDisk | NewRequestFromCurl => s.has_collection,
+        SwitchEnvironment
+        | EditEnvironment
+        | ClearRuntimeValues
+        | ShowCookies
+        | ClearCookies
+        | ReloadFromDisk
+        | NewRequestFromCurl
+        | ImportPostmanEnvironment => s.has_collection,
         // Outside the sidebar, an unsaved draft in the current collection.
         NewRequest => s.has_collection,
         // The sidebar acts on its selection; see `routes_to_sidebar`.

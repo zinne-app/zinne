@@ -44,6 +44,7 @@ actions!(
         ImportOpenApi,
         UpdateFromOpenApi,
         ImportPostmanCollection,
+        ImportPostmanEnvironment,
         ShowConsole,
         Quit,
     ]
@@ -89,6 +90,7 @@ pub fn action_for(id: CommandId) -> Box<dyn Action> {
         CommandId::ImportOpenApi => Box::new(ImportOpenApi),
         CommandId::UpdateFromOpenApi => Box::new(UpdateFromOpenApi),
         CommandId::ImportPostmanCollection => Box::new(ImportPostmanCollection),
+        CommandId::ImportPostmanEnvironment => Box::new(ImportPostmanEnvironment),
         CommandId::ShowConsole => Box::new(ShowConsole),
         CommandId::Quit => Box::new(Quit),
     }

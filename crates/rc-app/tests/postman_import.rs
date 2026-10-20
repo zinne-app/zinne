@@ -1,9 +1,14 @@
 //! "Import Postman Collection…": the file picker, the import dialog with its
 //! Secrets section, Add environments…, the background write, opening the
-//! new collection, and the shared import report.
+//! new collection, and the shared import report. "Import Postman
+//! Environment…": the multi-file picker, the environment import dialog and
+//! the queued import into an open collection.
 
+use std::cell::RefCell;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::base::Root;
@@ -13,15 +18,15 @@ use gpui_kit::{
     AppContext as _, Entity, KeyDownEvent, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext,
 };
 use rc_app::actions::{default_key, keymap};
-use rc_app::model::WorkspaceModel;
+use rc_app::model::{ModelEvent, WorkspaceModel};
 use rc_app::palette::{PaletteRow, Situation, applies};
-use rc_app::postman::PostmanImportDialog;
+use rc_app::postman::{EnvImportDialog, PostmanImportDialog};
 use rc_app::report::ReportView;
 use rc_app::shell::Shell;
 use rc_app::theme::load_themes;
-use rc_core::collection::{Folder, Node};
+use rc_core::collection::{Folder, Node, RelPath};
 use rc_core::format::meta::parse_environment;
-use rc_postman::{SecretCandidate, SecretScope};
+use rc_postman::{EnvImport, SecretCandidate, SecretScope};
 use rc_workspace::commands::{COMMANDS, CommandId};
 use rc_workspace::settings::Settings;
 use rc_workspace::workspace::{CollectionId, Workspace};
@@ -711,4 +716,399 @@ fn shrinking_candidates_keeps_focus_in_section(cx: &mut TestAppContext) {
     });
     assert!(held);
     assert!(dialog_open(&mut s));
+}
+
+// ---- "Import Postman Environment…" (Task 18) ----
+
+const GLOBALS: &str = "globals-env-data-files.postman_globals.json";
+
+fn env_dialog(s: &mut Setup) -> Entity<EnvImportDialog> {
+    let shell = s.shell.clone();
+    s.vcx
+        .update(|_, cx| shell.read(cx).postman_env_dialog())
+        .expect("environment import dialog open")
+}
+
+/// Start importing `paths` the way the picker does, and let them prepare.
+fn env_import_from(s: &mut Setup, paths: Vec<PathBuf>) {
+    let shell = s.shell.clone();
+    s.vcx.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.import_postman_env_from(paths, window, cx)
+        })
+    });
+    s.vcx.run_until_parked();
+    settle(s);
+}
+
+fn planned(s: &mut Setup) -> Vec<String> {
+    let dialog = env_dialog(s);
+    s.vcx
+        .update(|_, cx| dialog.read(cx).planned_names().to_vec())
+}
+
+/// Click Import once it stays put, then let the queued import run without
+/// moving the clock, so the disk watcher can't reload on its own.
+fn confirm_env(s: &mut Setup) {
+    let id: gpui_kit::ElementId = "env-import-confirm".into();
+    let start = Instant::now();
+    let mut last = None;
+    loop {
+        let bounds = s.vcx.update(|window, cx| {
+            window.render_frame(cx);
+            window.try_find(id.clone()).map(|e| e.bounds())
+        });
+        if bounds.is_some() && bounds == last {
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "{id:?} keeps moving"
+        );
+        last = bounds;
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    s.vcx.update(|window, cx| window.click(id, cx));
+    s.vcx.run_until_parked();
+}
+
+fn sample_api(s: &mut Setup) -> CollectionId {
+    let root = s.dir.path().join("sample-api");
+    collection_at(s, &root).expect("sample-api open")
+}
+
+#[gpui_kit::test]
+fn palette_lists_import_postman_env_disabled_without_collection(cx: &mut TestAppContext) {
+    let mut s = open(cx, false);
+    press(&mut s, CommandId::CommandPalette);
+    let row = rows(&mut s)
+        .into_iter()
+        .find(|r| r.id == CommandId::ImportPostmanEnvironment)
+        .expect("listed");
+    assert_eq!(row.title, "Import Postman Environment…");
+    assert!(!row.enabled);
+    assert!(!applies(
+        CommandId::ImportPostmanEnvironment,
+        Situation::default()
+    ));
+    assert!(applies(
+        CommandId::ImportPostmanEnvironment,
+        Situation {
+            has_collection: true,
+            ..Situation::default()
+        }
+    ));
+    let info = COMMANDS
+        .iter()
+        .find(|c| c.id == CommandId::ImportPostmanEnvironment)
+        .unwrap();
+    assert_eq!(default_key(info), None);
+    assert_eq!(CommandId::ALL.len(), 41);
+}
+
+#[gpui_kit::test]
+fn palette_import_postman_env_asks_for_files(cx: &mut TestAppContext) {
+    let mut s = open(cx, true);
+    let env = stage(&s, SECRETS_ENV);
+    let globals = stage(&s, GLOBALS);
+    press(&mut s, CommandId::CommandPalette);
+    s.vcx.simulate_input("Import Postman Environment");
+    s.vcx.run_until_parked();
+    let first = rows(&mut s)[0].clone();
+    assert_eq!(first.id, CommandId::ImportPostmanEnvironment);
+    assert!(first.enabled);
+    s.vcx.simulate_keystrokes("enter");
+    s.vcx.run_until_parked();
+    assert!(s.vcx.did_prompt_for_paths());
+    let picked = vec![env, globals];
+    s.vcx.simulate_path_prompt_response(move |options| {
+        assert!(options.files && !options.directories && options.multiple);
+        Some(picked)
+    });
+    s.vcx.run_until_parked();
+    settle(&mut s);
+
+    assert!(dialog_open(&mut s));
+    let c = sample_api(&mut s);
+    let dialog = env_dialog(&mut s);
+    assert_eq!(s.vcx.update(|_, cx| dialog.read(cx).collection()), c);
+    assert_eq!(planned(&mut s), ["staging-2"]);
+}
+
+#[gpui_kit::test]
+fn env_import_into_open_collection(cx: &mut TestAppContext) {
+    let mut s = open(cx, true);
+    let env = stage(&s, SECRETS_ENV);
+    let c = sample_api(&mut s);
+    let shell = s.shell.clone();
+    s.vcx.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.import_postman_env_from(vec![env.clone()], window, cx)
+        })
+    });
+    // Prepared off the UI thread; meanwhile a notification says so.
+    assert_eq!(
+        notification(&mut s).as_deref(),
+        Some("Reading secrets.postman_environment.json…")
+    );
+    s.vcx.run_until_parked();
+    settle(&mut s);
+
+    assert!(dialog_open(&mut s));
+    let dialog = env_dialog(&mut s);
+    // The current collection by default; `staging` is taken there (P2).
+    assert_eq!(s.vcx.update(|_, cx| dialog.read(cx).collection()), c);
+    assert_eq!(planned(&mut s), ["staging-2"]);
+    assert_eq!(
+        label(&mut s, "env-import-name-0").as_deref(),
+        Some("staging-2")
+    );
+    // The shared Secrets section, every candidate on by default.
+    assert_eq!(
+        label(&mut s, "secret-row-1").as_deref(),
+        Some("Staging · dbPassword · marked secret")
+    );
+    let candidates = s.vcx.update(|_, cx| dialog.read(cx).secrets());
+    assert_eq!(candidates.len(), 3);
+    assert!(candidates.iter().all(|c| c.secret));
+
+    s.vcx.update(|window, cx| window.clear_notifications(cx));
+    confirm_env(&mut s);
+    settle(&mut s);
+
+    let root = s.dir.path().join("sample-api");
+    assert!(root.join("environments/staging-2.toml").is_file());
+    assert!(root.join(".local/secrets/staging-2.toml").is_file());
+    let shell = s.shell.clone();
+    let items = s
+        .vcx
+        .update(|_, cx| shell.read(cx).env_switcher().read(cx).items(cx));
+    assert!(items.iter().any(|i| i == "staging-2"), "{items:?}");
+    assert_eq!(
+        notification(&mut s).as_deref(),
+        Some("Imported environment staging-2 into Sample API")
+    );
+    // The import dialog closed; the report lists the rename and the secrets.
+    assert!(!rendered(&mut s, "env-import-dialog"));
+    let view = report_view(&mut s).expect("report shown");
+    let (entries, collection) = s.vcx.update(|_, cx| {
+        let v = view.read(cx);
+        (v.entries().to_vec(), v.collection())
+    });
+    assert_eq!(collection, c);
+    assert!(
+        entries.iter().any(|e| e.kind == "Renamed environment"),
+        "{entries:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn env_import_conflict_reloads_and_reports(cx: &mut TestAppContext) {
+    let mut s = open(cx, true);
+    let globals = stage(&s, GLOBALS);
+    let c = sample_api(&mut s);
+    env_import_from(&mut s, vec![globals]);
+    assert!(dialog_open(&mut s));
+    assert!(planned(&mut s).is_empty());
+
+    // Someone edits collection.toml between the dialog and the write.
+    let file = s.dir.path().join("sample-api/collection.toml");
+    let edited = fs::read_to_string(&file)
+        .unwrap()
+        .replace("name = \"Sample API\"", "name = \"Edited API\"");
+    fs::write(&file, &edited).unwrap();
+    s.vcx.update(|window, cx| window.clear_notifications(cx));
+    confirm_env(&mut s);
+
+    // Nothing written; the collection was reloaded (the clock never moved,
+    // so not by the watcher), and the user is told.
+    assert_eq!(fs::read_to_string(&file).unwrap(), edited);
+    let name = s.model.read_with(s.vcx, |m, _| {
+        m.ws.collection(c).unwrap().collection.meta.name.clone()
+    });
+    assert_eq!(name, "Edited API");
+    assert_eq!(
+        notification(&mut s).as_deref(),
+        Some(
+            "Could not import environments: collection.toml changed on disk; \
+             reloaded — please redo the edit"
+        )
+    );
+}
+
+#[gpui_kit::test]
+fn env_import_collection_select(cx: &mut TestAppContext) {
+    let mut s = open(cx, true);
+    let env = stage(&s, SECRETS_ENV);
+    let first = sample_api(&mut s);
+    let other = s.dir.path().join("other");
+    fs::create_dir_all(&other).unwrap();
+    fs::write(
+        other.join("collection.toml"),
+        "version = 1\nname = \"Other API\"\n",
+    )
+    .unwrap();
+    let second = s
+        .model
+        .update(s.vcx, |m, cx| {
+            let id = m.ws.open_collection(&other);
+            cx.notify();
+            id
+        })
+        .unwrap();
+    s.vcx.run_until_parked();
+
+    env_import_from(&mut s, vec![env]);
+    let dialog = env_dialog(&mut s);
+    assert_eq!(s.vcx.update(|_, cx| dialog.read(cx).collection()), first);
+    assert_eq!(planned(&mut s), ["staging-2"]);
+
+    // The second collection has no `staging`: the name stays.
+    s.vcx
+        .update(|window, cx| dialog.update(cx, |d, cx| d.select_collection(second, window, cx)));
+    s.vcx.run_until_parked();
+    assert_eq!(s.vcx.update(|_, cx| dialog.read(cx).collection()), second);
+    assert_eq!(planned(&mut s), ["staging"]);
+    assert_eq!(
+        label(&mut s, "env-import-name-0").as_deref(),
+        Some("staging")
+    );
+
+    confirm_env(&mut s);
+    settle(&mut s);
+    assert!(other.join("environments/staging.toml").is_file());
+    assert!(
+        !s.dir
+            .path()
+            .join("sample-api/environments/staging-2.toml")
+            .exists()
+    );
+}
+
+#[gpui_kit::test]
+fn env_import_into_closed_collection_does_nothing(cx: &mut TestAppContext) {
+    let mut s = open(cx, true);
+    let env = stage(&s, SECRETS_ENV);
+    let c = sample_api(&mut s);
+    env_import_from(&mut s, vec![env]);
+    let envs = s.dir.path().join("sample-api/environments");
+    let before = dir_names(&envs);
+
+    // Closed while the dialog is open.
+    s.model.update(s.vcx, |m, cx| {
+        m.ws.force_close_collection(c);
+        cx.notify();
+    });
+    s.vcx.run_until_parked();
+    confirm_env(&mut s);
+    settle(&mut s);
+
+    assert!(dialog_open(&mut s));
+    assert!(env_dialog_open(&mut s));
+    assert!(rendered(&mut s, "env-import-dialog"));
+    assert_eq!(
+        label(&mut s, "env-import-error").as_deref(),
+        Some("That collection is no longer open")
+    );
+    assert_eq!(dir_names(&envs), before);
+    let secrets = s.dir.path().join("sample-api/.local/secrets");
+    assert!(!secrets.join("staging-2.toml").exists());
+}
+
+/// Whether the element `id` is on screen.
+fn rendered(s: &mut Setup, id: &'static str) -> bool {
+    s.vcx.update(|window, cx| {
+        window.render_frame(cx);
+        window.try_find(id).is_some()
+    })
+}
+
+fn env_dialog_open(s: &mut Setup) -> bool {
+    let shell = s.shell.clone();
+    s.vcx
+        .update(|_, cx| shell.read(cx).postman_env_dialog())
+        .is_some()
+}
+
+#[gpui_kit::test]
+fn env_import_waits_for_a_save_queued_before_it(cx: &mut TestAppContext) {
+    let mut s = open(cx, true);
+    let env = stage(&s, SECRETS_ENV);
+    let c = sample_api(&mut s);
+    let plan = Arc::new(EnvImport::prepare(&[env]).unwrap());
+
+    let events: Rc<RefCell<Vec<&'static str>>> = Rc::default();
+    let seen = events.clone();
+    let _subscription = s.vcx.update(|_, cx| {
+        cx.subscribe(&s.model, move |_, event: &ModelEvent, _| match event {
+            ModelEvent::SaveFinished { result, .. } => {
+                assert!(result.is_ok(), "save failed");
+                seen.borrow_mut().push("save");
+            }
+            ModelEvent::PostmanEnvImported { result, .. } => {
+                assert!(result.is_ok(), "import failed: {:?}", result.as_ref().err());
+                seen.borrow_mut().push("env-import");
+            }
+            _ => {}
+        })
+    });
+
+    s.model.update(s.vcx, |m, cx| {
+        let tab =
+            m.ws.open_request(c, &RelPath::from("users/list.toml"))
+                .unwrap();
+        m.ws.update_draft(tab, |r| r.name = "Listed".to_string());
+        m.queue_save(tab, cx);
+        m.queue_postman_env_import(c, plan, cx);
+    });
+    s.vcx.run_until_parked();
+
+    assert_eq!(*events.borrow(), ["save", "env-import"]);
+    let root = s.dir.path().join("sample-api");
+    assert!(root.join("environments/staging-2.toml").is_file());
+    assert!(
+        fs::read_to_string(root.join("users/list.toml"))
+            .unwrap()
+            .contains("Listed")
+    );
+}
+
+#[gpui_kit::test]
+fn enter_on_collection_select_does_not_import(cx: &mut TestAppContext) {
+    let mut s = open(cx, true);
+    let env = stage(&s, SECRETS_ENV);
+    env_import_from(&mut s, vec![env]);
+    let envs = s.dir.path().join("sample-api/environments");
+    let before = dir_names(&envs);
+
+    // The collection select has the focus when the dialog opens: Enter
+    // opens its menu, it doesn't confirm the dialog.
+    press_key(&mut s, "enter");
+    settle(&mut s);
+    assert!(env_dialog_open(&mut s));
+    assert!(rendered(&mut s, "env-import-dialog"));
+    assert_eq!(dir_names(&envs), before, "nothing written");
+
+    // Enter again picks the highlighted collection in the open menu; still
+    // no import.
+    press_key(&mut s, "enter");
+    settle(&mut s);
+    assert!(rendered(&mut s, "env-import-dialog"));
+    assert_eq!(dir_names(&envs), before, "nothing written");
+
+    // Tab reaches the first secret toggle; Enter presses it.
+    let dialog = env_dialog(&mut s);
+    s.vcx.simulate_keystrokes("tab");
+    s.vcx.run_until_parked();
+    let focused = s.vcx.update(|window, cx| {
+        window.render_frame(cx);
+        let section = dialog.read(cx).secrets_section().clone();
+        section.read(cx).focused_toggle(window)
+    });
+    assert_eq!(focused, Some(0));
+    press_key(&mut s, "enter");
+    settle(&mut s);
+    assert!(!s.vcx.update(|_, cx| dialog.read(cx).secrets())[0].secret);
+    assert!(rendered(&mut s, "env-import-dialog"));
+    assert_eq!(dir_names(&envs), before, "nothing written");
 }

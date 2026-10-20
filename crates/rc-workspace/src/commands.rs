@@ -43,12 +43,13 @@ pub enum CommandId {
     ImportOpenApi,
     UpdateFromOpenApi,
     ImportPostmanCollection,
+    ImportPostmanEnvironment,
     ShowConsole,
     Quit,
 }
 
 impl CommandId {
-    pub const ALL: [CommandId; 40] = [
+    pub const ALL: [CommandId; 41] = [
         CommandId::Send,
         CommandId::Cancel,
         CommandId::Save,
@@ -87,6 +88,7 @@ impl CommandId {
         CommandId::ImportOpenApi,
         CommandId::UpdateFromOpenApi,
         CommandId::ImportPostmanCollection,
+        CommandId::ImportPostmanEnvironment,
         CommandId::ShowConsole,
         CommandId::Quit,
     ];
@@ -271,6 +273,10 @@ pub const COMMANDS: &[CommandInfo] = &[
     plain(
         CommandId::ImportPostmanCollection,
         "Import Postman Collection…",
+    ),
+    plain(
+        CommandId::ImportPostmanEnvironment,
+        "Import Postman Environment…",
     ),
     plain(CommandId::ShowConsole, "Show Console"),
     cmd(CommandId::Quit, "Quit", Some("cmd-q"), Some("ctrl-q"), None),
