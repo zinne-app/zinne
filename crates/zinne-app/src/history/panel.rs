@@ -24,6 +24,8 @@ use crate::sidebar::{confirm_footer, message_element};
 
 /// Key context of the focused list.
 pub const CONTEXT: &str = "HistoryPanel";
+/// Key context of the focused error message.
+const ERROR_CONTEXT: &str = "HistoryPanelError";
 /// The confirmation shown before Clear All.
 pub const CLEAR_ALL_MESSAGE: &str =
     "Clear all history? This removes every saved send and every request's History tab.";
@@ -37,6 +39,7 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("up", SelectUp, Some(CONTEXT)),
         KeyBinding::new("down", SelectDown, Some(CONTEXT)),
         KeyBinding::new("enter", Confirm { secondary: false }, Some(CONTEXT)),
+        KeyBinding::new("enter", Confirm { secondary: false }, Some(ERROR_CONTEXT)),
     ]
 }
 
@@ -127,7 +130,7 @@ impl HistoryPanel {
             stale: false,
             generation: 0,
             scroll: UniformListScrollHandle::new(),
-            focus: cx.focus_handle(),
+            focus: cx.focus_handle().tab_stop(true),
             _subscription: subscription,
         }
     }
@@ -324,10 +327,19 @@ impl Render for HistoryPanel {
                 .gap_2()
                 .p_2()
                 .child(
+                    // Holds the focus in this state, so the shell's keys keep
+                    // working from the panel. Enter here asks to clear all;
+                    // Tab reaches the button below, which Enter presses alone
+                    // (it is outside this key context).
                     div()
                         .id("history-panel-error")
                         .aria_label(message.clone())
                         .test_support()
+                        .key_context(ERROR_CONTEXT)
+                        .track_focus(&self.focus)
+                        .on_action(cx.listener(|this, _: &Confirm, window, cx| {
+                            confirm_clear_all(this.model.clone(), window, cx)
+                        }))
                         .text_sm()
                         .text_color(danger)
                         .child(message),

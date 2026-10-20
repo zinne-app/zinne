@@ -276,6 +276,33 @@ fn click(s: &mut Setup, id: impl Into<gpui_kit::ElementId>) {
     s.vcx.run_until_parked();
 }
 
+/// The dialog's Cancel button, once it stops moving. Two nested wrappers carry
+/// the button id, so it is looked up within the footer's.
+fn click_cancel(s: &mut Setup) {
+    const SCOPE: &str = "gpui_component::dialog::footer::DialogClose";
+    let start = Instant::now();
+    let mut last = None;
+    loop {
+        let bounds = s.vcx.update(|window, cx| {
+            window.render_frame(cx);
+            window.within(SCOPE).try_find("close").map(|e| e.bounds())
+        });
+        if bounds.is_some() && bounds == last {
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "Cancel keeps moving"
+        );
+        last = bounds;
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    s.vcx
+        .update(|window, cx| window.within(SCOPE).click("close", cx));
+    s.vcx.executor().advance_clock(Duration::from_secs(1));
+    s.vcx.run_until_parked();
+}
+
 fn labels(s: &mut Setup) -> Vec<String> {
     s.panel.read_with(s.vcx, |p, _| p.labels())
 }
@@ -348,9 +375,11 @@ fn toggle_off_returns_focus_to_the_editor(cx: &mut TestAppContext) {
     assert!(panel_focused(&mut s));
     press(&mut s, CommandId::ToggleHistory);
     assert!(!panel_focused(&mut s));
-    // Something in the editor holds focus, not the panel and not nothing.
-    let focused = s.vcx.update(|window, cx| window.focused(cx).is_some());
-    assert!(focused, "the editor has focus again");
+    let bar = s.shell.read_with(s.vcx, |sh, _| sh.url_bar().clone());
+    let focused = s
+        .vcx
+        .update(|window, cx| bar.read(cx).url_focused(window, cx));
+    assert!(focused, "the URL bar has focus again");
 }
 
 /// A panel remembered as shown does not read the file while the shell is
@@ -527,6 +556,14 @@ fn clear_all_asks_then_clears(cx: &mut TestAppContext) {
     let b = send_to(&mut s, c, "users/get-by-id.toml", 404);
     show_panel(&mut s);
     wait_rows(&mut s, 2);
+    // The dock is viewing an older send of the active request.
+    let older = s.model.read_with(s.vcx, |m, _| {
+        let key = m.ws.history_key(b).unwrap();
+        m.ws.session().sends(&key)[0].id
+    });
+    let dock = s.shell.read_with(s.vcx, |sh, _| sh.response_dock().clone());
+    dock.update(s.vcx, |d, cx| d.view_send(older, cx));
+    assert_eq!(dock.read_with(s.vcx, |d, _| d.viewing()), Some(older));
 
     run_from_palette(&mut s, CLEAR_ALL_TITLE, CommandId::ClearAllHistory);
     assert_eq!(
@@ -537,9 +574,12 @@ fn clear_all_asks_then_clears(cx: &mut TestAppContext) {
         CLEAR_ALL_MESSAGE,
         label(&mut s, "clear-all-message").unwrap()
     );
-    // Cancel keeps everything.
+    // Cancel keeps everything: first by Escape, then by clicking Cancel.
     s.vcx.simulate_keystrokes("escape");
     s.vcx.run_until_parked();
+    assert!(!s.vcx.update(|window, cx| window.has_active_dialog(cx)));
+    run_from_palette(&mut s, CLEAR_ALL_TITLE, CommandId::ClearAllHistory);
+    click_cancel(&mut s);
     assert!(!s.vcx.update(|window, cx| window.has_active_dialog(cx)));
     assert_eq!(labels(&mut s).len(), 2);
     assert_eq!((session_len(&mut s, a), session_len(&mut s, b)), (1, 1));
@@ -548,6 +588,7 @@ fn clear_all_asks_then_clears(cx: &mut TestAppContext) {
     run_from_palette(&mut s, CLEAR_ALL_TITLE, CommandId::ClearAllHistory);
     click(&mut s, "confirm");
     wait_rows(&mut s, 0);
+    assert_eq!(dock.read_with(s.vcx, |d, _| d.viewing()), None);
     assert_eq!((session_len(&mut s, a), session_len(&mut s, b)), (0, 0));
     assert_eq!(saved(&mut s), 0);
     assert!(label(&mut s, "history-panel-empty").is_some());
@@ -666,4 +707,110 @@ fn palette_dispatches_history_commands(cx: &mut TestAppContext) {
         !s.model
             .read_with(s.vcx, |m, _| m.ws.settings().history_visible)
     );
+}
+
+#[gpui_kit::test]
+fn error_state_keeps_the_keyboard_working(cx: &mut TestAppContext) {
+    let mut s = open(cx, Data::Corrupt, false);
+    show_panel(&mut s);
+    wait_for(&mut s, "no error shown", |s| {
+        s.panel.read_with(s.vcx, |p, _| p.error().is_some())
+    });
+    assert!(
+        panel_focused(&mut s),
+        "the panel holds focus in the error state"
+    );
+    let visible = |s: &mut Setup| {
+        s.model
+            .read_with(s.vcx, |m, _| m.ws.settings().history_visible)
+    };
+
+    // The palette opens, and Escape returns to the panel.
+    press(&mut s, CommandId::CommandPalette);
+    assert!(s.shell.read_with(s.vcx, |sh, _| sh.palette().is_some()));
+    s.vcx.simulate_keystrokes("escape");
+    s.vcx.run_until_parked();
+    assert!(panel_focused(&mut s));
+
+    // Enter on the message asks to clear all; Cancel leaves the file alone.
+    s.vcx.simulate_keystrokes("enter");
+    s.vcx.run_until_parked();
+    assert_eq!(
+        label(&mut s, "clear-all-message").as_deref(),
+        Some(CLEAR_ALL_MESSAGE)
+    );
+    s.vcx.simulate_keystrokes("escape");
+    s.vcx.run_until_parked();
+    assert!(s.panel.read_with(s.vcx, |p, _| p.error().is_some()));
+
+    // Tab reaches the Clear all history button.
+    s.vcx.simulate_keystrokes("tab");
+    s.vcx.run_until_parked();
+    let button_focused = s.vcx.update(|window, cx| {
+        window.render_frame(cx);
+        window
+            .try_find("history-clear-all-button")
+            .and_then(|e| e.focused())
+    });
+    assert_eq!(button_focused, Some(true));
+
+    // The toggle shortcut still hides the panel.
+    assert!(visible(&mut s));
+    press(&mut s, CommandId::ToggleHistory);
+    assert!(!visible(&mut s));
+}
+
+/// Open the panel after sending to `file` of `c`, focus its first row and run
+/// Clear Request History from the palette.
+fn clear_row_via_palette(s: &mut Setup) {
+    wait_rows(s, 1);
+    assert!(panel_focused(s));
+    run_from_palette(s, "Clear Request History", CommandId::ClearRequestHistory);
+    wait_rows(s, 0);
+    assert_eq!(saved(s), 0);
+}
+
+#[gpui_kit::test]
+fn clear_request_history_from_a_deleted_row(cx: &mut TestAppContext) {
+    let mut s = open(cx, Data::Fresh, false);
+    let c = s.c;
+    send_to(&mut s, c, "users/list.toml", 200);
+    show_panel(&mut s);
+    wait_rows(&mut s, 1);
+    s.model.update(s.vcx, |m, cx| {
+        m.queue_file_op(
+            c,
+            FileOp::Delete {
+                path: RelPath::from("users/list.toml"),
+            },
+            cx,
+        )
+    });
+    wait_for(&mut s, "row not detached", |s| {
+        labels(s)
+            .first()
+            .is_some_and(|l| l.ends_with(" · deleted request"))
+    });
+    clear_row_via_palette(&mut s);
+}
+
+#[gpui_kit::test]
+fn clear_request_history_from_a_closed_collection_row(cx: &mut TestAppContext) {
+    let mut s = open(cx, Data::Fresh, false);
+    let other = collection_dir("Other API", &s.server_url);
+    let c2 = s
+        .model
+        .update(s.vcx, |m, _| m.ws.open_collection(other.path()).unwrap());
+    s.model
+        .update(s.vcx, |m, _| m.ws.set_active_env(c2, Some("local".into())));
+    send_to(&mut s, c2, "users/list.toml", 200);
+    // The collection closes; its saved send stays, and the panel lists it.
+    s.model.update(s.vcx, |m, cx| {
+        m.ws.force_close_collection(c2);
+        cx.notify();
+    });
+    show_panel(&mut s);
+    wait_rows(&mut s, 1);
+    assert!(labels(&mut s)[0].ends_with("Other API"));
+    clear_row_via_palette(&mut s);
 }

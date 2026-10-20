@@ -294,6 +294,11 @@ impl UrlBar {
             .collect()
     }
 
+    /// Whether the URL input holds focus.
+    pub fn url_focused(&self, window: &Window, cx: &App) -> bool {
+        self.url.focus_handle(cx).contains_focused(window, cx)
+    }
+
     pub fn focus_url(&self, window: &mut Window, cx: &mut App) {
         self.url.focus_handle(cx).focus(window, cx);
     }
