@@ -1,6 +1,7 @@
 //! Headless script sandbox: Postman-style pre-request and post-response
 //! scripts run in QuickJS, one fresh runtime per phase. No GPUI.
 
+mod bridge;
 mod engine;
 mod types;
 

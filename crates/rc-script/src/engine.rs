@@ -8,8 +8,12 @@ use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use rquickjs::context::EvalOptions;
+use rquickjs::convert::Coerced;
 use rquickjs::{Context, Ctx, Function, Persistent, Runtime, Value};
 
+use rc_core::model::Request;
+
+use crate::bridge::{self, Bridge};
 use crate::types::*;
 
 const BOOTSTRAP: &str = include_str!("../js/bootstrap.js");
@@ -278,7 +282,13 @@ impl Drop for Sandbox {
 }
 
 impl Sandbox {
-    fn new(limits: Limits, guard: &Arc<Guard>, host: &Rc<Host>) -> rquickjs::Result<Self> {
+    fn new(
+        limits: Limits,
+        guard: &Arc<Guard>,
+        host: &Rc<Host>,
+        bridge: &Rc<Bridge>,
+        input_json: String,
+    ) -> rquickjs::Result<Self> {
         let runtime = Runtime::new()?;
         runtime.set_memory_limit(limits.memory_bytes);
         runtime.set_max_stack_size(MAX_STACK_BYTES);
@@ -288,6 +298,8 @@ impl Sandbox {
         let context = Context::full(&runtime)?;
         context.with(|ctx| -> rquickjs::Result<()> {
             install_host(&ctx, host)?;
+            bridge::install(&ctx, bridge)?;
+            ctx.globals().set("__rc_input", input_json)?;
             let mut opts = EvalOptions::default();
             opts.filename = Some("bootstrap.js".into());
             ctx.eval_with_options::<(), _>(BOOTSTRAP, opts)
@@ -337,6 +349,28 @@ impl Sandbox {
             failures.push(failure);
         }
         failures
+    }
+
+    /// After a script: read back the request and the legacy tests through
+    /// `__rc_take()`. Returns the request when the script changed it.
+    fn take(
+        &self,
+        bridge: &Bridge,
+        origin: &str,
+        limits: Limits,
+        guard: &Guard,
+    ) -> Result<Option<Request>, (FailureKind, String)> {
+        guard.arm(limits.timeout);
+        let taken = self.context.with(|ctx| {
+            let taken = ctx
+                .globals()
+                .get::<_, Function>("__rc_take")
+                .and_then(|take| take.call::<_, Value>(()))
+                .and_then(|value| ctx.json_stringify(value))
+                .and_then(|text| text.map(|t| t.to_string()).transpose());
+            taken.map_err(|e| fault(&ctx, origin, e, limits, guard))
+        })?;
+        Ok(taken.and_then(|text| bridge.take(&text)))
     }
 
     fn run_jobs(
@@ -396,6 +430,16 @@ fn fault(
     }
 }
 
+/// QuickJS's own `InternalError: out of memory`.
+fn is_out_of_memory(value: &Value<'_>) -> bool {
+    let Some(obj) = value.as_object().filter(|o| o.is_error()) else {
+        return false;
+    };
+    let field = |key: &str| obj.get::<_, String>(key).ok();
+    field("message").as_deref() == Some("out of memory")
+        && field("name").as_deref() == Some("InternalError")
+}
+
 fn out_of_memory() -> (FailureKind, String) {
     (FailureKind::OutOfMemory, "out of memory".to_string())
 }
@@ -438,11 +482,14 @@ impl Thrown {
 /// `None` when the value can't be read for lack of memory.
 fn describe(ctx: &Ctx<'_>, value: &Value<'_>) -> Option<Thrown> {
     if let Some(obj) = value.as_object().filter(|o| o.is_error()) {
-        let get = |key: &str| match obj.get::<_, Option<String>>(key) {
-            Ok(v) => Some(v),
+        // A field that can't be read (a throwing getter) is left out; only
+        // running out of memory makes the whole value unreadable.
+        let get = |key: &str| match obj.get::<_, Option<Coerced<String>>>(key) {
+            Ok(v) => Some(v.map(|c| c.0)),
+            Err(rquickjs::Error::Allocation) => None,
             Err(_) => {
-                ctx.catch();
-                None
+                let thrown = ctx.catch();
+                (!is_out_of_memory(&thrown)).then_some(None)
             }
         };
         return Some(Thrown {
@@ -451,7 +498,7 @@ fn describe(ctx: &Ctx<'_>, value: &Value<'_>) -> Option<Thrown> {
             stack: get("stack")?.unwrap_or_default(),
         });
     }
-    let message = match value.get::<rquickjs::convert::Coerced<String>>() {
+    let message = match value.get::<Coerced<String>>() {
         Ok(c) => c.0,
         Err(rquickjs::Error::Allocation) => return None,
         Err(_) => {
@@ -468,14 +515,26 @@ fn describe(ctx: &Ctx<'_>, value: &Value<'_>) -> Option<Thrown> {
 
 /// Blocking. Empty `scripts` returns at once with `request` unchanged and no runtime created.
 pub fn run_phase(input: PhaseInput) -> PhaseOutput {
+    if input.scripts.is_empty() {
+        return PhaseOutput {
+            request: input.request,
+            ops: Vec::new(),
+            tests: Vec::new(),
+            failures: Vec::new(),
+            console: Vec::new(),
+            console_dropped: 0,
+            cancelled: false,
+        };
+    }
+    let bridge = Rc::new(Bridge::new(&input));
+    let input_json = bridge.input_json(&input);
     let PhaseInput {
         phase,
         scripts,
         request,
-        response: _,
-        vars: _,
         limits,
         cancelled,
+        ..
     } = input;
     let mut out = PhaseOutput {
         request,
@@ -486,9 +545,6 @@ pub fn run_phase(input: PhaseInput) -> PhaseOutput {
         console_dropped: 0,
         cancelled: false,
     };
-    if scripts.is_empty() {
-        return out;
-    }
     let failure = |origin: &str, kind, message: String| ScriptFailure {
         phase,
         origin: origin.to_owned(),
@@ -504,7 +560,7 @@ pub fn run_phase(input: PhaseInput) -> PhaseOutput {
     let sandbox = if cancelled() {
         Ok(None)
     } else {
-        Sandbox::new(limits, &guard, &host).map(Some)
+        Sandbox::new(limits, &guard, &host, &bridge, input_json).map(Some)
     };
     let sandbox = match sandbox {
         Ok(sandbox) => sandbox,
@@ -529,8 +585,20 @@ pub fn run_phase(input: PhaseInput) -> PhaseOutput {
             continue;
         }
         host.console.borrow_mut().origin.clone_from(&script.origin);
+        bridge.origin.borrow_mut().clone_from(&script.origin);
         let results = match &sandbox {
-            Some(sandbox) if !cancelled() => sandbox.run(script, limits, &guard),
+            Some(sandbox) if !cancelled() => {
+                let mut results = sandbox.run(script, limits, &guard);
+                // Mutations and `tests[...]` count even when the script threw.
+                if results.iter().all(|(kind, _)| *kind == FailureKind::Error) {
+                    match sandbox.take(&bridge, &script.origin, limits, &guard) {
+                        Ok(Some(request)) => out.request = request,
+                        Ok(None) => {}
+                        Err(e) => results.push(e),
+                    }
+                }
+                results
+            }
             _ => vec![(FailureKind::Cancelled, "cancelled".to_string())],
         };
         for (kind, message) in results {
@@ -546,6 +614,7 @@ pub fn run_phase(input: PhaseInput) -> PhaseOutput {
     drop(sandbox);
     out.cancelled = matches!(stopped, Some(Stop::Cancelled));
     (out.console, out.console_dropped) = host.console.borrow_mut().finish();
+    (out.tests, out.ops) = bridge.finish();
     out
 }
 

@@ -1,6 +1,13 @@
 // Evaluated first in every phase's context, before any user script.
-// Host functions (installed by engine.rs, all named `__rc_*`):
+// Host functions (installed by engine.rs and bridge.rs, all named `__rc_*`,
+// hidden from scripts by convention):
 //   __rc_console(level, text)  level: "log" | "info" | "warn" | "error" | "debug"
+//   __rc_test(name, passed, message | null, skipped)
+//   __rc_var(target, name, value | null)  target: "env" | "collection" | "local"
+//   __rc_dynamic(name)  a dynamic built-in's value (`$guid`, ...), else undefined
+//   __rc_body()  the response body as text (lossy UTF-8), read once on demand
+// Input: `__rc_input`, one JSON string {phase, requestName, request, response, vars}.
+// Output: the host calls `__rc_take()` after each script (at the end).
 (function () {
   "use strict";
   const hostConsole = globalThis.__rc_console;
@@ -80,6 +87,559 @@
     debug: method("debug"),
   };
 
-  // Filled by later bootstrap code (Task 4).
-  globalThis.pm = {};
+  // ---------------------------------------------------------------- input
+  const hostTest = globalThis.__rc_test;
+  const hostVar = globalThis.__rc_var;
+  const hostDynamic = globalThis.__rc_dynamic;
+  const hostBody = globalThis.__rc_body;
+  const input = JSON.parse(globalThis.__rc_input);
+  delete globalThis.__rc_input;
+  const isPre = input.phase === "pre";
+
+  function def(obj, name, get, set) {
+    Object.defineProperty(obj, name, { get, set, enumerable: true, configurable: true });
+  }
+
+  // ------------------------------------------------------- property lists
+  // A Postman-style list over an array of `{key, value, disabled}` members.
+  // `members()` returns the current array; `guard()` runs before a change.
+  function memberOf(item, header) {
+    if (typeof item === "string" && header) {
+      const at = item.indexOf(":");
+      return at === -1
+        ? { key: item.trim(), value: "", disabled: false }
+        : { key: item.slice(0, at).trim(), value: item.slice(at + 1).trim(), disabled: false };
+    }
+    if (item === null || typeof item !== "object") {
+      throw new TypeError("expected an object with a key and a value");
+    }
+    return {
+      key: String(item.key),
+      value: item.value === undefined || item.value === null ? "" : String(item.value),
+      disabled: item.disabled === true,
+    };
+  }
+
+  function propertyList(members, opts) {
+    const header = !!opts.header;
+    const same = header
+      ? (a, b) => String(a).toLowerCase() === String(b).toLowerCase()
+      : (a, b) => String(a) === String(b);
+    const enabled = () => members().filter((m) => !m.disabled);
+    const find = (key) => enabled().find((m) => same(m.key, key));
+    const list = {
+      all() {
+        return members().map((m) =>
+          m.disabled ? { key: m.key, value: m.value, disabled: true } : { key: m.key, value: m.value }
+        );
+      },
+      get(key) {
+        const m = find(key);
+        return m === undefined ? undefined : m.value;
+      },
+      has(key, value) {
+        const m = find(key);
+        return m !== undefined && (arguments.length < 2 || m.value === String(value));
+      },
+      toObject() {
+        const out = {};
+        for (const m of enabled()) out[m.key] = m.value;
+        return out;
+      },
+      count() {
+        return members().length;
+      },
+      each(fn) {
+        list.all().forEach((m) => fn(m));
+      },
+      add(item) {
+        opts.guard();
+        members().push(memberOf(item, header));
+      },
+      upsert(item) {
+        opts.guard();
+        const next = memberOf(item, header);
+        const m = members().find((x) => same(x.key, next.key));
+        if (m !== undefined) {
+          m.value = next.value;
+          m.disabled = false;
+        } else if (!opts.fixed) {
+          members().push(next);
+        }
+      },
+      remove(what) {
+        opts.guard();
+        const hit =
+          typeof what === "function"
+            ? (m) => what({ key: m.key, value: m.value, disabled: m.disabled })
+            : (m) => same(m.key, what !== null && typeof what === "object" ? what.key : what);
+        const list = members();
+        for (let i = list.length - 1; i >= 0; i--) if (hit(list[i])) list.splice(i, 1);
+      },
+      toJSON() {
+        return list.all();
+      },
+    };
+    if (opts.fixed) {
+      delete list.add;
+      delete list.remove;
+    }
+    return list;
+  }
+
+  // ------------------------------------------------------------ variables
+  // R6. Layers are Maps (so any name is safe); the writable ones change as
+  // scripts set and unset, so a later `get` in the phase sees the change.
+  const layer = (pairs) => new Map(pairs);
+  const vars = input.vars;
+  const local = layer(vars.local);
+  const runtimeEnv = layer(vars.runtimeEnv);
+  const runtimeCollection = layer(vars.runtimeCollection);
+  const secrets = layer(vars.secrets);
+  const envFile = layer(vars.environment);
+  const collectionFile = layer(vars.collection);
+  const envActive = vars.envName !== null && vars.envName !== undefined;
+
+  function stored(v) {
+    if (v === undefined) return "";
+    if (v !== null && typeof v === "object") return JSON.stringify(v);
+    return String(v);
+  }
+
+  // `layers`: highest priority first. `target`: the VarOp target of `set`.
+  function scope(layers, writes, target) {
+    const s = {
+      get(name) {
+        name = String(name);
+        for (const l of layers) if (l.has(name)) return l.get(name);
+        return undefined;
+      },
+      has(name) {
+        return s.get(name) !== undefined;
+      },
+      set(name, value) {
+        name = String(name);
+        const v = stored(value);
+        writes.set(name, v);
+        hostVar(target, name, v);
+      },
+      unset(name) {
+        name = String(name);
+        writes.delete(name);
+        hostVar(target, name, null);
+      },
+      toObject() {
+        const out = {};
+        for (let i = layers.length - 1; i >= 0; i--) for (const [k, v] of layers[i]) out[k] = v;
+        return out;
+      },
+    };
+    return s;
+  }
+
+  // With no active environment, `pm.environment` is the collection runtime
+  // set, but its writes are still recorded as "env": the caller maps them.
+  const environment = envActive
+    ? scope([runtimeEnv, secrets, envFile], runtimeEnv, "env")
+    : scope([runtimeCollection], runtimeCollection, "env");
+  environment.name = envActive ? vars.envName : undefined;
+  const collectionVariables = scope([runtimeCollection, collectionFile], runtimeCollection, "collection");
+  const globals = scope([runtimeCollection, collectionFile], runtimeCollection, "collection");
+  const variables = scope(
+    [local, runtimeEnv, runtimeCollection, secrets, envFile, collectionFile],
+    local,
+    "local"
+  );
+
+  // `{{name}}` interpolation with the full priority, as rc_core::vars does:
+  // recursive to depth 10, unknown names kept, dynamic built-ins included.
+  const MAX_DEPTH = 10;
+  const MAX_LEN = 1 << 20;
+  function nextRef(text, from) {
+    for (;;) {
+      const start = text.indexOf("{{", from);
+      if (start === -1) return null;
+      const end = text.indexOf("}}", start + 2);
+      if (end === -1) return null;
+      const inner = text.slice(start + 2, end);
+      if (inner.indexOf("{") !== -1) {
+        from = start + 1;
+        continue;
+      }
+      const name = inner.trim();
+      if (name === "") {
+        from = end + 2;
+        continue;
+      }
+      return { start, stop: end + 2, name };
+    }
+  }
+  function expand(text, depth) {
+    let out = "";
+    let copied = 0;
+    let ref;
+    while ((ref = nextRef(text, copied)) !== null) {
+      out += text.slice(copied, ref.start);
+      const value = out.length >= MAX_LEN ? undefined : expandName(ref.name, depth);
+      out += value === undefined ? text.slice(ref.start, ref.stop) : value;
+      copied = ref.stop;
+    }
+    return out + text.slice(copied);
+  }
+  function expandName(name, depth) {
+    if (depth >= MAX_DEPTH) return undefined;
+    if (name.charAt(0) === "$") {
+      const dynamic = hostDynamic(name);
+      if (dynamic !== undefined) return dynamic;
+    }
+    const raw = variables.get(name);
+    return raw === undefined ? undefined : expand(raw, depth + 1);
+  }
+  variables.replaceIn = function (text) {
+    return typeof text === "string" ? expand(text, 0) : text;
+  };
+
+  // -------------------------------------------------------------- request
+  // R9: the effective request in template form, writable in the pre phase.
+  const req = input.request;
+  const READ_ONLY = "pm.request is read-only after the request is sent";
+  function mutable() {
+    if (!isPre) throw new TypeError(READ_ONLY);
+  }
+  function bodyMutable() {
+    mutable();
+    if (req.body.mode === "formdata" || req.body.mode === "file") {
+      throw new TypeError("pm.request.body is read-only for formdata and file bodies");
+    }
+  }
+
+  // `:name` path params, as rc_core::path_params scans them.
+  function pathParamNames(url) {
+    const names = [];
+    const skipBraces = (i) => {
+      const e = url.indexOf("}}", i + 2);
+      return e === -1 ? url.length : e + 2;
+    };
+    let i = 0;
+    let start = 0;
+    while (i < url.length) {
+      if (url.startsWith("{{", i)) i = skipBraces(i);
+      else if (url[i] === "?" || url[i] === "#") break;
+      else if (url.startsWith("://", i)) {
+        start = i + 3;
+        break;
+      } else i++;
+    }
+    const isStart = (c) => c !== undefined && /[A-Za-z_]/.test(c);
+    const isRest = (c) => c !== undefined && /[A-Za-z0-9_]/.test(c);
+    for (i = start; i < url.length; ) {
+      if (url.startsWith("{{", i)) {
+        i = skipBraces(i);
+        continue;
+      }
+      if (url[i] === "?" || url[i] === "#") break;
+      if (url[i] === "/" && url[i + 1] === ":" && isStart(url[i + 2])) {
+        let end = i + 3;
+        while (isRest(url[end])) end++;
+        const name = url.slice(i + 2, end);
+        if (names.indexOf(name) === -1) names.push(name);
+        i = end;
+        continue;
+      }
+      i++;
+    }
+    return names;
+  }
+
+  // Form decoding: `+` is a space, bad `%` escapes stay as written.
+  function formDecode(s) {
+    s = s.replace(/\+/g, " ");
+    return s.replace(/(%[0-9A-Fa-f]{2})+/g, (run) => {
+      try {
+        return decodeURIComponent(run);
+      } catch (e) {
+        return run;
+      }
+    });
+  }
+
+  // The cURL rule: drop the fragment, move the query into params.
+  function setUrl(text) {
+    mutable();
+    text = String(text);
+    const hash = text.indexOf("#");
+    if (hash !== -1) text = text.slice(0, hash);
+    const q = text.indexOf("?");
+    const query = [];
+    if (q !== -1) {
+      for (const pair of text.slice(q + 1).split("&")) {
+        if (pair === "") continue;
+        const eq = pair.indexOf("=");
+        const key = eq === -1 ? pair : pair.slice(0, eq);
+        const value = eq === -1 ? "" : pair.slice(eq + 1);
+        query.push({ key: formDecode(key), value: formDecode(value), disabled: false });
+      }
+      text = text.slice(0, q);
+    }
+    const old = req.variables;
+    req.url = text;
+    req.query = query;
+    req.variables = pathParamNames(text).map((name) => {
+      const m = old.find((x) => x.key === name);
+      return { key: name, value: m === undefined ? "" : m.value, disabled: false };
+    });
+  }
+
+  const query = propertyList(() => req.query, { guard: mutable });
+  const pathVariables = propertyList(() => req.variables, { guard: mutable, fixed: true });
+  const headers = propertyList(() => req.headers, { guard: mutable, header: true });
+
+  function urlText() {
+    const q = req.query
+      .filter((m) => !m.disabled)
+      .map((m) => m.key + "=" + m.value)
+      .join("&");
+    return q === "" ? req.url : req.url + "?" + q;
+  }
+  const url = {
+    toString: urlText,
+    update: setUrl,
+    query,
+    variables: pathVariables,
+    toJSON: urlText,
+  };
+
+  function contentLanguage() {
+    const type = (headers.get("content-type") || "").toLowerCase();
+    if (type.indexOf("json") !== -1) return "json";
+    if (type.indexOf("xml") !== -1) return "xml";
+    return "text";
+  }
+  function setRaw(text, language) {
+    bodyMutable();
+    const keep = req.body.mode === "raw" ? req.body.language : contentLanguage();
+    req.body = { mode: "raw", raw: stored(text), language: language || keep };
+  }
+  function setUrlencoded(list) {
+    bodyMutable();
+    const items = list !== null && typeof list === "object" && typeof list.all === "function" ? list.all() : list;
+    if (!Array.isArray(items)) throw new TypeError("pm.request.body.urlencoded takes a list");
+    req.body = { mode: "urlencoded", urlencoded: items.map((m) => memberOf(m, false)) };
+  }
+  const urlencoded = propertyList(() => req.body.urlencoded, { guard: bodyMutable });
+  const formdata = propertyList(
+    () =>
+      req.body.formdata.map((p) => ({
+        key: p.key,
+        value: p.type === "file" ? p.src : p.value,
+        disabled: p.disabled,
+      })),
+    { guard: bodyMutable }
+  );
+  const body = {
+    update(next) {
+      if (typeof next === "string") return setRaw(next);
+      const mode = next !== null && typeof next === "object" ? next.mode : undefined;
+      if (mode === "raw") {
+        const options = next.options && next.options.raw;
+        const language = options && ["json", "xml", "text"].indexOf(options.language) !== -1 ? options.language : undefined;
+        return setRaw(next.raw, language);
+      }
+      if (mode === "urlencoded") return setUrlencoded(next.urlencoded);
+      bodyMutable();
+      throw new TypeError("pm.request.body.update takes text, or a raw or urlencoded body");
+    },
+    toString() {
+      return req.body.mode === "raw" ? req.body.raw : "";
+    },
+    toJSON() {
+      const out = { mode: body.mode };
+      if (req.body.mode === "raw") out.raw = req.body.raw;
+      if (req.body.mode === "urlencoded") out.urlencoded = urlencoded.all();
+      if (req.body.mode === "formdata") out.formdata = req.body.formdata;
+      if (req.body.mode === "file") out.file = req.body.file;
+      return out;
+    },
+  };
+  def(body, "mode", () => (req.body.mode === null ? undefined : req.body.mode));
+  def(body, "raw", () => (req.body.mode === "raw" ? req.body.raw : undefined), (v) => setRaw(v));
+  def(body, "urlencoded", () => (req.body.mode === "urlencoded" ? urlencoded : undefined), setUrlencoded);
+  def(body, "formdata", () => (req.body.mode === "formdata" ? formdata : undefined));
+  def(body, "file", () => (req.body.mode === "file" ? { src: req.body.file.src } : undefined));
+
+  const request = {
+    toJSON() {
+      return { name: req.name, method: req.method, url: urlText(), headers: headers.all(), body: body.toJSON() };
+    },
+  };
+  def(request, "name", () => req.name);
+  def(request, "url", () => url, setUrl);
+  def(
+    request,
+    "method",
+    () => req.method,
+    (m) => {
+      mutable();
+      req.method = String(m).toUpperCase();
+    }
+  );
+  def(request, "headers", () => headers);
+  def(request, "body", () => body);
+
+  // ------------------------------------------------------------- response
+  class JSONError extends Error {
+    constructor(message) {
+      super(message);
+      this.name = "JSONError";
+    }
+  }
+  let bodyText;
+  function responseText() {
+    if (bodyText === undefined) bodyText = hostBody();
+    return bodyText;
+  }
+  let response;
+  if (input.response !== null) {
+    const res = input.response;
+    response = {
+      code: res.code,
+      status: res.status,
+      responseTime: res.responseTime,
+      responseSize: res.responseSize,
+      headers: propertyList(() => res.headers, {
+        header: true,
+        guard() {
+          throw new TypeError("pm.response.headers is read-only");
+        },
+      }),
+      text: responseText,
+      json() {
+        const text = responseText();
+        try {
+          return JSON.parse(text);
+        } catch (e) {
+          if (e instanceof SyntaxError) throw new JSONError(e.message);
+          throw e;
+        }
+      },
+    };
+  }
+
+  // ---------------------------------------------------------------- tests
+  function failureMessage(e) {
+    try {
+      if (e instanceof Error) {
+        if (e.name === "AssertionError") return String(e.message);
+        return e.message ? e.name + ": " + e.message : String(e.name);
+      }
+      return String(e);
+    } catch (inner) {
+      return "an exception was thrown";
+    }
+  }
+  function noop() {}
+
+  // A test whose function returns a promise is recorded when it settles.
+  function test(name, fn) {
+    name = String(name);
+    if (typeof fn !== "function") {
+      hostTest(name, false, null, true);
+      return pm;
+    }
+    let result;
+    try {
+      result = fn.length > 0 ? fn(noop) : fn();
+    } catch (e) {
+      hostTest(name, false, failureMessage(e), false);
+      return pm;
+    }
+    if (result !== null && typeof result === "object" && typeof result.then === "function") {
+      result.then(
+        () => hostTest(name, true, null, false),
+        (e) => hostTest(name, false, failureMessage(e), false)
+      );
+    } else {
+      hostTest(name, true, null, false);
+    }
+    return pm;
+  }
+  test.skip = function (name) {
+    hostTest(String(name), false, null, true);
+    return pm;
+  };
+
+  // ------------------------------------------------------------------- pm
+  const pm = {
+    test,
+    info: {
+      eventName: isPre ? "prerequest" : "test",
+      requestName: input.requestName,
+      iteration: 0,
+    },
+    environment,
+    collectionVariables,
+    globals,
+    variables,
+    request,
+    response,
+    sendRequest() {
+      throw new Error("pm.sendRequest is not supported (no network access from scripts)");
+    },
+  };
+  globalThis.pm = pm;
+
+  // ------------------------------------------------------- legacy globals
+  globalThis.tests = {};
+  globalThis.postman = {
+    setEnvironmentVariable: (name, value) => environment.set(name, value),
+    getEnvironmentVariable: (name) => environment.get(name),
+    clearEnvironmentVariable: (name) => environment.unset(name),
+    setGlobalVariable: (name, value) => globals.set(name, value),
+    getGlobalVariable: (name) => globals.get(name),
+    clearGlobalVariable: (name) => globals.unset(name),
+  };
+  // Snapshots, taken again before each script.
+  function snapshots() {
+    globalThis.environment = environment.toObject();
+    globalThis.globals = globals.toObject();
+    globalThis.request = { url: urlText(), method: req.method, headers: headers.toObject(), name: req.name };
+  }
+  snapshots();
+  if (response === undefined) {
+    globalThis.responseBody = undefined;
+    globalThis.responseCode = undefined;
+    globalThis.responseTime = undefined;
+    globalThis.responseHeaders = undefined;
+  } else {
+    Object.defineProperty(globalThis, "responseBody", {
+      get: responseText,
+      enumerable: true,
+      configurable: true,
+    });
+    globalThis.responseCode = { code: response.code, name: response.status };
+    globalThis.responseTime = response.responseTime;
+    globalThis.responseHeaders = response.headers.toObject();
+  }
+  // The Postman legacy sandbox's string helper.
+  Object.defineProperty(String.prototype, "has", {
+    value: function has(s) {
+      return String(this).indexOf(s) !== -1;
+    },
+    writable: true,
+    configurable: true,
+  });
+
+  // --------------------------------------------------------------- output
+  // Called by the host after each script: the request state and the legacy
+  // `tests[...]` results (in key order), then `tests` starts empty again.
+  globalThis.__rc_take = function () {
+    const t = globalThis.tests;
+    const legacyTests = [];
+    if (t !== null && typeof t === "object") {
+      for (const name of Object.keys(t)) legacyTests.push({ name, passed: !!t[name] });
+    }
+    globalThis.tests = {};
+    snapshots();
+    return { request: req, legacyTests };
+  };
 })();

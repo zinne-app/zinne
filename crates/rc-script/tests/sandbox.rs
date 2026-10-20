@@ -434,3 +434,28 @@ fn handled_rejections_are_not_failures() {
         assert_eq!(texts(&out), vec!["caught r"], "{code}");
     }
 }
+
+#[test]
+fn odd_error_objects_are_errors_not_out_of_memory() {
+    for (code, start) in [
+        ("const e = new Error('x'); e.name = 5; throw e", "5: x"),
+        (
+            "const e = new Error('m'); Object.defineProperty(e, 'stack', { get() { throw 1 } }); throw e",
+            "Error: m",
+        ),
+        (
+            "const e = new Error('m'); Object.defineProperty(e, 'name', { get() { throw 1 } }); throw e",
+            "m",
+        ),
+    ] {
+        let out = run_phase(input(vec![
+            script("request", code),
+            script("next", "console.log('ran')"),
+        ]));
+        assert_eq!(out.failures.len(), 1, "{code}: {:?}", out.failures);
+        let f = &out.failures[0];
+        assert_eq!(f.kind, FailureKind::Error, "{code}");
+        assert!(f.message.starts_with(start), "{code}: {}", f.message);
+        assert_eq!(texts(&out), vec!["ran"], "{code}");
+    }
+}

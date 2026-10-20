@@ -1,0 +1,266 @@
+//! What crosses between the host and the bootstrap's `pm` object: the
+//! phase's input JSON, the `__rc_*` host functions, and reading back the
+//! request and the legacy `tests[...]` after each script.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use indexmap::IndexMap;
+use rc_core::model::{Body, KeyValue, Method, PartValue, Request};
+use rc_core::path_params::path_param_rows;
+use rc_core::vars::dynamic_value;
+use rquickjs::{Ctx, Function};
+use serde_json::{Value as Json, json};
+
+use crate::types::*;
+
+/// The host side of one phase's `pm` object.
+pub(crate) struct Bridge {
+    phase: Phase,
+    /// The script running now, for its test results.
+    pub(crate) origin: RefCell<String>,
+    tests: RefCell<Vec<TestResult>>,
+    ops: RefCell<Vec<VarOp>>,
+    /// Crosses into JS only on the first `__rc_body()` call (lazy body).
+    body: bytes::Bytes,
+    /// The request as the bootstrap received it, and the one it started from.
+    request_json: Json,
+    request: Request,
+}
+
+impl Bridge {
+    pub(crate) fn new(input: &PhaseInput) -> Bridge {
+        Bridge {
+            phase: input.phase,
+            origin: RefCell::new(String::new()),
+            tests: RefCell::new(Vec::new()),
+            ops: RefCell::new(Vec::new()),
+            body: input
+                .response
+                .as_ref()
+                .map(|r| r.body.clone())
+                .unwrap_or_default(),
+            request_json: request_json(&input.request),
+            request: input.request.clone(),
+        }
+    }
+
+    /// The one JSON string the bootstrap parses: `{phase, requestName, request, response, vars}`.
+    pub(crate) fn input_json(&self, input: &PhaseInput) -> String {
+        let phase = match input.phase {
+            Phase::Pre => "pre",
+            Phase::Post => "post",
+        };
+        json!({
+            "phase": phase,
+            "requestName": input.request.name,
+            "request": self.request_json,
+            "response": input.response.as_ref().map(response_json),
+            "vars": vars_json(&input.vars),
+        })
+        .to_string()
+    }
+
+    fn record_test(&self, name: String, outcome: TestOutcome) {
+        self.tests.borrow_mut().push(TestResult {
+            phase: self.phase,
+            origin: self.origin.borrow().clone(),
+            name,
+            outcome,
+        });
+    }
+
+    /// Read back what `__rc_take()` returned (as JSON text): records the
+    /// legacy tests, and returns the request when a pre-phase script changed it.
+    pub(crate) fn take(&self, taken: &str) -> Option<Request> {
+        let taken: Json = serde_json::from_str(taken).ok()?;
+        for t in taken["legacyTests"].as_array().into_iter().flatten() {
+            let name = t["name"].as_str().unwrap_or_default().to_owned();
+            let outcome = if t["passed"].as_bool() == Some(true) {
+                TestOutcome::Passed
+            } else {
+                TestOutcome::Failed("false".into())
+            };
+            self.record_test(name, outcome);
+        }
+        let request = &taken["request"];
+        if self.phase == Phase::Post || *request == self.request_json {
+            return None;
+        }
+        Some(apply_request(&self.request, request))
+    }
+
+    pub(crate) fn finish(&self) -> (Vec<TestResult>, Vec<VarOp>) {
+        (self.tests.take(), self.ops.take())
+    }
+}
+
+/// Install `__rc_test`, `__rc_var`, `__rc_dynamic` and `__rc_body`.
+pub(crate) fn install<'js>(ctx: &Ctx<'js>, bridge: &Rc<Bridge>) -> rquickjs::Result<()> {
+    let globals = ctx.globals();
+    let b = bridge.clone();
+    globals.set(
+        "__rc_test",
+        Function::new(
+            ctx.clone(),
+            move |name: String, passed: bool, message: Option<String>, skipped: bool| {
+                let outcome = if skipped {
+                    TestOutcome::Skipped
+                } else if passed {
+                    TestOutcome::Passed
+                } else {
+                    TestOutcome::Failed(message.unwrap_or_default())
+                };
+                b.record_test(name, outcome);
+            },
+        )?,
+    )?;
+    let b = bridge.clone();
+    globals.set(
+        "__rc_var",
+        Function::new(
+            ctx.clone(),
+            move |target: String, name: String, value: Option<String>| {
+                let target = match target.as_str() {
+                    "env" => VarTarget::Env,
+                    "local" => VarTarget::Local,
+                    _ => VarTarget::Collection,
+                };
+                b.ops.borrow_mut().push(VarOp {
+                    target,
+                    name,
+                    value,
+                });
+            },
+        )?,
+    )?;
+    globals.set(
+        "__rc_dynamic",
+        Function::new(ctx.clone(), |name: String| dynamic_value(&name))?,
+    )?;
+    let b = bridge.clone();
+    globals.set(
+        "__rc_body",
+        Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
+            rquickjs::String::from_str(ctx, &String::from_utf8_lossy(&b.body))
+        })?,
+    )?;
+    Ok(())
+}
+
+fn list_json(list: &[KeyValue]) -> Json {
+    list.iter()
+        .map(|kv| json!({"key": kv.name, "value": kv.value, "disabled": !kv.enabled}))
+        .collect()
+}
+
+fn pairs_json(map: &IndexMap<String, String>) -> Json {
+    // Pairs, not an object: JS objects reorder integer-like keys.
+    map.iter().map(|(k, v)| json!([k, v])).collect()
+}
+
+/// R9: the request in template form.
+fn request_json(r: &Request) -> Json {
+    let body = match &r.body {
+        Body::None => json!({"mode": null}),
+        Body::Json(raw) => json!({"mode": "raw", "raw": raw, "language": "json"}),
+        Body::Text(raw) => json!({"mode": "raw", "raw": raw, "language": "text"}),
+        Body::Xml(raw) => json!({"mode": "raw", "raw": raw, "language": "xml"}),
+        Body::FormUrlEncoded(list) => json!({"mode": "urlencoded", "urlencoded": list_json(list)}),
+        Body::Multipart(parts) => {
+            let parts: Vec<Json> = parts
+                .iter()
+                .map(|p| match &p.value {
+                    PartValue::Text(v) => {
+                        json!({"key": p.name, "type": "text", "value": v, "disabled": !p.enabled})
+                    }
+                    PartValue::File(src) => json!({
+                        "key": p.name, "type": "file", "src": src.to_string_lossy(), "disabled": !p.enabled
+                    }),
+                })
+                .collect();
+            json!({"mode": "formdata", "formdata": parts})
+        }
+        Body::File(src) => json!({"mode": "file", "file": {"src": src.to_string_lossy()}}),
+    };
+    json!({
+        "name": r.name,
+        "method": r.method.as_str(),
+        "url": r.url,
+        "query": list_json(&r.params),
+        "variables": list_json(&path_param_rows(&r.url, &r.path_params)),
+        "headers": list_json(&r.headers),
+        "body": body,
+    })
+}
+
+fn response_json(r: &ScriptResponse) -> Json {
+    let headers: Vec<Json> = r
+        .headers
+        .iter()
+        .map(|(k, v)| json!({"key": k, "value": v, "disabled": false}))
+        .collect();
+    json!({
+        "code": r.status,
+        "status": r.reason,
+        "responseTime": u64::try_from(r.elapsed.as_millis()).unwrap_or(u64::MAX),
+        "responseSize": r.body.len(),
+        "headers": headers,
+    })
+}
+
+fn vars_json(v: &Vars) -> Json {
+    json!({
+        "envName": v.env_name,
+        "local": pairs_json(&v.local),
+        "runtimeEnv": pairs_json(&v.runtime_env),
+        "runtimeCollection": pairs_json(&v.runtime_collection),
+        "secrets": pairs_json(&v.secrets),
+        "environment": pairs_json(&v.environment),
+        "collection": pairs_json(&v.collection),
+    })
+}
+
+fn str_of(v: &Json) -> String {
+    v.as_str().unwrap_or_default().to_owned()
+}
+
+fn list_of(v: &Json) -> Vec<KeyValue> {
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .map(|m| KeyValue {
+            name: str_of(&m["key"]),
+            value: str_of(&m["value"]),
+            enabled: m["disabled"].as_bool() != Some(true),
+        })
+        .collect()
+}
+
+/// `original` with the script's changes from the bootstrap's request state.
+/// Auth, asserts and the rest are not exposed and stay as they were.
+fn apply_request(original: &Request, v: &Json) -> Request {
+    let url = str_of(&v["url"]);
+    let body = &v["body"];
+    let raw = || str_of(&body["raw"]);
+    let body = match body["mode"].as_str() {
+        None => Body::None,
+        Some("raw") => match body["language"].as_str() {
+            Some("json") => Body::Json(raw()),
+            Some("xml") => Body::Xml(raw()),
+            _ => Body::Text(raw()),
+        },
+        Some("urlencoded") => Body::FormUrlEncoded(list_of(&body["urlencoded"])),
+        // Multipart and file bodies are read-only (R9).
+        Some(_) => original.body.clone(),
+    };
+    Request {
+        method: Method::from_name(&str_of(&v["method"])),
+        params: list_of(&v["query"]),
+        path_params: path_param_rows(&url, &list_of(&v["variables"])),
+        headers: list_of(&v["headers"]),
+        url,
+        body,
+        ..original.clone()
+    }
+}
