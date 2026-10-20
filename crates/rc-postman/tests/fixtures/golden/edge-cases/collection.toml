@@ -1,0 +1,8 @@
+version = 1
+name = "Edge Cases"
+
+[auth]
+type = "apikey"
+key = "X-Api-Key"
+value = "{{apiKey}}"
+in = "header"

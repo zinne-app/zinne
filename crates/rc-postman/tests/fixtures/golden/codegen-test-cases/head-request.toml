@@ -1,0 +1,6 @@
+name = "HEAD request"
+method = "HEAD"
+url = "https://www.postman-echo.com/head"
+
+[headers_disabled]
+hello = "helloagain"

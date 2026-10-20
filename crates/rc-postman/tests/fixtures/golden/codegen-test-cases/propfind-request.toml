@@ -1,0 +1,10 @@
+name = "PROPFIND request"
+method = "PROPFIND"
+url = "https://postman-echo.com/request"
+
+[headers]
+Content-Type = "text/plain"
+
+[body]
+type = "text"
+content = ""

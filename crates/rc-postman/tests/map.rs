@@ -264,6 +264,7 @@ fn codegen_fixture_shapes() {
             kind: ReportKind::ExamplesDropped,
             item: None,
             message: "3 saved response examples were dropped".into(),
+            request: None,
         }]
     );
 }

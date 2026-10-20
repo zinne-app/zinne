@@ -1,0 +1,6 @@
+name = "Disabled pre-request"
+method = "GET"
+url = "{{baseUrl}}/disabled"
+
+[script]
+post = "console.log('still runs');"

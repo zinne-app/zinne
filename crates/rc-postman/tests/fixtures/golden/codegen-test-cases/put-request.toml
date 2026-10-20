@@ -1,0 +1,29 @@
+name = "PUT Request"
+method = "PUT"
+url = "https://postman-echo.com/put"
+
+[headers]
+Content-Type = "text/plain"
+
+[body]
+type = "text"
+content = '''
+Etiam mi lacus, cursus vitae felis et, blandit pellentesque neque. Vestibulum eget nisi a tortor commodo dignissim.
+Quisque ipsum ligula, faucibus a felis a, commodo elementum nisl. Mauris vulputate sapien et tincidunt viverra. Donec vitae velit nec metus.'''
+
+[script]
+post = '''
+var responseJSON;
+
+try { 
+    responseJSON = JSON.parse(responseBody); 
+    tests['response is valid JSON'] = true;
+}
+catch (e) { 
+    responseJSON = {}; 
+    tests['response is valid JSON'] = false;
+}
+
+
+tests['response has PUT data'] = _.has(responseJSON, 'data');
+tests['response matches the data sent in request'] = (responseJSON.data && responseJSON.data.length === 256);'''

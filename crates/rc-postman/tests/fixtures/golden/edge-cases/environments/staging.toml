@@ -1,0 +1,5 @@
+secrets = ["apiToken", "dbPassword", "clientSecret", "token"]
+
+[vars]
+baseUrl = "https://staging.example.com"
+region = "eu-west-1"

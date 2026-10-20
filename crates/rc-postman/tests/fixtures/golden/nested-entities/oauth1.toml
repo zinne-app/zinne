@@ -1,0 +1,10 @@
+name = "OAuth1"
+method = "GET"
+url = "https://postman-echo.com/get"
+
+[auth]
+type = "none"
+
+[script]
+pre = "console.log('Request level pre request script');"
+post = "console.log('Request level test script');"

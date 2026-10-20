@@ -1,0 +1,9 @@
+name = "Random person"
+method = "GET"
+url = "{{baseUrl}}/people"
+
+[params]
+id = "{{$guid}}"
+
+[headers]
+X-First-Name = "{{$randomFirstName}}"

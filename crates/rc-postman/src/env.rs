@@ -31,6 +31,7 @@ fn map_values(file: &PostmanFile, scope: &str) -> (IndexMap<String, String>, Vec
             kind,
             item: Some(scope.to_string()),
             message,
+            request: None,
         });
     });
     (vars, report)

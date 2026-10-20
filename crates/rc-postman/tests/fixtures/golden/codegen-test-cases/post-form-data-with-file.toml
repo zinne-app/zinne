@@ -1,0 +1,45 @@
+name = "POST form data with file"
+method = "POST"
+url = "https://postman-echo.com/post"
+
+[headers_disabled]
+Content-Type = "application/x-www-form-urlencoded"
+content-type = "application/json"
+
+[body]
+type = "multipart"
+
+[[body.part]]
+name = "fdjks"
+value = "dsf"
+
+[[body.part]]
+name = "&^%"
+value = "helo"
+
+[[body.part]]
+name = "12"
+value = '"23"'
+
+[[body.part]]
+name = "'123'"
+value = ''''"23\"4\""''''
+
+[script]
+post = '''
+var responseJSON;
+
+try { 
+    responseJSON = JSON.parse(responseBody); 
+    tests['response is valid JSON'] = true;
+}
+catch (e) { 
+    responseJSON = {}; 
+    tests['response is valid JSON'] = false;
+}
+
+
+tests['response has post data'] = _.has(responseJSON, 'data');
+tests['response matches the data posted'] = (responseJSON.data && responseJSON.data.length === 256);
+
+tests["content-type equals text/plain"] = responseJSON && responseJSON.headers && (responseJSON.headers["content-type"] === 'text/plain');'''

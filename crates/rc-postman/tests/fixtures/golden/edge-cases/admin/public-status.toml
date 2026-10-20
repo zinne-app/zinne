@@ -1,0 +1,6 @@
+name = "Public status"
+method = "GET"
+url = "{{baseUrl}}/status"
+
+[auth]
+type = "none"

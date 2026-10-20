@@ -29,3 +29,5 @@ Hand-written fixtures added later are this project's own and say so here.
 `disabled-and-duplicates.postman_collection.json` moved here from `crates/rc-script/tests/fixtures/` (same bytes); rc-script's `pm_api.rs` includes this copy.
 
 `secrets.postman_environment.json` is hand-written for this project (this project's license, not Apache-2.0 from Postman); it has a `secret`-type value, secret-looking names and a disabled value.
+
+`edge-cases.v2.1.json` is hand-written for this project (this project's license, not Apache-2.0 from Postman); it covers collection `apikey` auth and a literal `token` variable, a folder with `bearer` auth and scripts, inherited and `noauth` requests, `pm.sendRequest`/`pm.cookies.get`, a `graphql` body, formdata file parts with a missing and an array `src`, `{{$randomFirstName}}`, `protocolProfileBehavior`, a disabled `prerequest` event and a saved example.

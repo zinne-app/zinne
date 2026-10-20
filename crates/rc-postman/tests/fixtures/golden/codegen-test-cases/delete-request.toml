@@ -1,0 +1,33 @@
+name = "DELETE Request"
+method = "DELETE"
+url = "https://postman-echo.com/delete"
+
+[headers]
+Content-Type = "application/x-www-form-urlencoded"
+
+[headers_disabled]
+Content-Length = "1000"
+
+[body]
+type = "form-urlencoded"
+
+[body.fields]
+dsfs = "sfdds"
+sfdsdf = "sdf"
+
+[script]
+post = '''
+var responseJSON;
+
+try { 
+    responseJSON = JSON.parse(responseBody); 
+    tests['response is valid JSON'] = true;
+}
+catch (e) { 
+    responseJSON = {}; 
+    tests['response is valid JSON'] = false;
+}
+
+
+tests['response has PUT data'] = _.has(responseJSON, 'data');
+tests['response matches the data sent in request'] = (responseJSON.data && responseJSON.data.length === 256);'''

@@ -1,0 +1,25 @@
+name = "Request Headers with disabled headers"
+method = "GET"
+url = "https://postman-echo.com/headers"
+
+[headers]
+my-sample-header = "Lorem ipsum dolor sit amet"
+not-disabled-header = "ENABLED"
+
+[headers_disabled]
+"disabled header" = "DISABLED"
+
+[script]
+post = '''
+var responseJSON;
+try {
+    tests["Body contains headers"] = responseBody.has("headers");
+    responseJSON = JSON.parse(responseBody);
+    tests["Header contains host"] = "host" in responseJSON.headers;
+    tests["Header contains test parameter sent as part of request header"] = "my-sample-header" in responseJSON.headers;
+}
+catch (e) { }
+
+
+
+'''

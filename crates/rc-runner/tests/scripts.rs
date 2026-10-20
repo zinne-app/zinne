@@ -557,3 +557,80 @@ async fn no_scripts_no_report() {
     assert!(r.runtime_ops.is_empty());
     assert!(r.secret_values.is_empty(), "{:?}", r.secret_values);
 }
+
+/// Review Focus #3: a real Postman export, imported, then run.
+#[tokio::test]
+async fn imported_nested_entities_runs_scripts_in_order() {
+    let srv = rc_testserver::spawn().await;
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../rc-postman/tests/fixtures/postman/nested-entities.v2.1.json");
+    let plan = rc_postman::PostmanImport::prepare(&source, &[]).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = plan.write(&tmp.path().join("imported")).unwrap().root;
+    let echo = format!("{}/echo", srv.base_url);
+    for rel in ["f1/basic.toml", "oauth1.toml"] {
+        let p = root.join(rel);
+        let text = fs::read_to_string(&p).unwrap();
+        assert!(
+            text.contains("https://postman-echo.com/get"),
+            "{rel}: {text}"
+        );
+        fs::write(&p, text.replace("https://postman-echo.com/get", &echo)).unwrap();
+    }
+    let c = Collection::load(&root).unwrap();
+    assert!(c.problems.is_empty(), "{:?}", c.problems);
+    let texts = |r: &RunResult| -> Vec<String> {
+        r.scripts.console.iter().map(|e| e.text.clone()).collect()
+    };
+
+    let basic = run_req(&c, "f1/basic.toml", None, &RuntimeVars::default()).await;
+    assert!(
+        basic.scripts.failures.is_empty(),
+        "{:?}",
+        basic.scripts.failures
+    );
+    assert_eq!(
+        texts(&basic),
+        [
+            "Collection level pre request script",
+            "Folder level pre request script",
+            "Request level pre request script",
+            "Collection level test script",
+            "Folder level test script",
+            "Request level test script",
+        ]
+    );
+    let auth = echoed(&basic)["headers"]["authorization"]
+        .as_str()
+        .expect("an Authorization header")
+        .to_string();
+    use base64::Engine as _;
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(auth.strip_prefix("Basic ").expect("Basic auth"))
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(decoded).unwrap(),
+        "{{username}}:{{token}}"
+    );
+
+    let oauth = run_req(&c, "oauth1.toml", None, &RuntimeVars::default()).await;
+    assert!(
+        oauth.scripts.failures.is_empty(),
+        "{:?}",
+        oauth.scripts.failures
+    );
+    assert!(
+        echoed(&oauth)["headers"].get("authorization").is_none(),
+        "{}",
+        echoed(&oauth)
+    );
+    assert_eq!(
+        texts(&oauth),
+        [
+            "Collection level pre request script",
+            "Request level pre request script",
+            "Collection level test script",
+            "Request level test script",
+        ]
+    );
+}

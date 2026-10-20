@@ -1,0 +1,13 @@
+name = "GraphQL search"
+method = "POST"
+url = "{{baseUrl}}/graphql"
+
+[body]
+type = "json"
+content = '''
+{
+  "query": "query Users($limit: Int) { users(limit: $limit) { id name } }",
+  "variables": {
+    "limit": 10
+  }
+}'''

@@ -68,6 +68,8 @@ pub fn map_collection(file: &PostmanFile, base_dir: &Path) -> PmCollection {
         report: Vec::new(),
         vars: IndexMap::new(),
         examples: 0,
+        requests: 0,
+        current_request: None,
     };
     let name = json.pointer("/info/name").map(text_of).unwrap_or_default();
     m.variables(json.get("variable"), None);
@@ -145,7 +147,7 @@ fn non_empty_str(value: Option<&Value>) -> Option<String> {
 }
 
 /// `base`, else `base-2`, `base-3`, … — the first that isn't `taken`.
-fn unique(base: &str, taken: impl Fn(&str) -> bool) -> String {
+pub(crate) fn unique(base: &str, taken: impl Fn(&str) -> bool) -> String {
     if !taken(base) {
         return base.to_string();
     }
@@ -192,6 +194,10 @@ struct Mapper<'a> {
     report: Vec<ReportItem>,
     vars: IndexMap<String, String>,
     examples: usize,
+    /// Requests mapped so far: the next one's index in `PmCollection::requests()`.
+    requests: usize,
+    /// The index of the request being mapped, for its report entries.
+    current_request: Option<usize>,
 }
 
 impl Mapper<'_> {
@@ -200,6 +206,7 @@ impl Mapper<'_> {
             kind,
             item: item.map(str::to_string),
             message,
+            request: self.current_request,
         });
     }
 
@@ -243,7 +250,11 @@ impl Mapper<'_> {
                     children,
                 }));
             } else {
+                // Depth-first in item order, as `requests()` walks.
+                self.current_request = Some(self.requests);
                 let mut request = self.request(item, parent);
+                self.current_request = None;
+                self.requests += 1;
                 let stem = unique(&slugify(&request.request.name), |s| {
                     taken.iter().any(|t| t == s) || (root && s == RESERVED_ROOT_STEM)
                 });

@@ -1,0 +1,18 @@
+name = "Login"
+method = "POST"
+url = "{{baseUrl}}/login"
+
+[headers]
+Content-Type = "application/json"
+
+[body]
+type = "json"
+content = '{"user": "{{username}}"}'
+
+[script]
+post = '''
+pm.sendRequest('{{baseUrl}}/refresh', function (err, res) {
+    console.log(res.code);
+});
+const session = pm.cookies.get('session');
+pm.environment.set('session', session);'''

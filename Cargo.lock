@@ -6054,6 +6054,7 @@ dependencies = [
  "mime_guess",
  "rc-core",
  "rc-http",
+ "rc-postman",
  "rc-script",
  "rc-testserver",
  "regex",

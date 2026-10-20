@@ -1,0 +1,12 @@
+name = "Basic"
+method = "GET"
+url = "https://postman-echo.com/get"
+
+[auth]
+type = "basic"
+username = "{{username}}"
+password = "{{token}}"
+
+[script]
+pre = "console.log('Request level pre request script');"
+post = "console.log('Request level test script');"

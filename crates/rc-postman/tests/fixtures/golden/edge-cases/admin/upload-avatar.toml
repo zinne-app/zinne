@@ -1,0 +1,18 @@
+name = "Upload avatar"
+method = "POST"
+url = "{{baseUrl}}/upload"
+
+[body]
+type = "multipart"
+
+[[body.part]]
+name = "avatar"
+file = ""
+
+[[body.part]]
+name = "docs"
+file = "uploads/a.pdf"
+
+[[body.part]]
+name = "note"
+value = "hello"

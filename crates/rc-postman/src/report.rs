@@ -48,4 +48,6 @@ pub struct ReportItem {
     /// `Folder / Sub / Request`, or `environment <name>`.
     pub item: Option<String>,
     pub message: String,
+    /// For an entry about a request: its index in `PmCollection::requests()`.
+    pub request: Option<usize>,
 }

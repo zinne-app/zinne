@@ -1,0 +1,7 @@
+name = "No redirects"
+method = "GET"
+url = "{{baseUrl}}/redirect"
+
+[settings]
+follow_redirects = false
+skip_tls_verify = true

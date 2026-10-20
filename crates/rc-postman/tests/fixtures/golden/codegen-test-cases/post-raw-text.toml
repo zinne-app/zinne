@@ -1,0 +1,31 @@
+name = "POST Raw Text"
+method = "POST"
+url = "https://postman-echo.com/post"
+
+[headers]
+Content-Type = "text/plain"
+
+[body]
+type = "text"
+content = '''
+"'Duis posuere augue vel cursus pharetra. In luctus a ex nec pretium. Praesent neque quam, tincidunt nec leo eget, rutrum vehicula magna.
+Maecenas consequat elementum elit, "id" "se\"mper" sem tristique et. Integer pulvinar enim quis consectetur interdum volutpat.'"'''
+
+[script]
+post = '''
+var responseJSON;
+
+try { 
+    responseJSON = JSON.parse(responseBody); 
+    tests['response is valid JSON'] = true;
+}
+catch (e) { 
+    responseJSON = {}; 
+    tests['response is valid JSON'] = false;
+}
+
+
+tests['response has post data'] = _.has(responseJSON, 'data');
+tests['response matches the data posted'] = (responseJSON.data && responseJSON.data.length === 256);
+
+tests["content-type equals text/plain"] = responseJSON && responseJSON.headers && (responseJSON.headers["content-type"] === 'text/plain');'''

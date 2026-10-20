@@ -1,0 +1,12 @@
+order = ["list-users", "public-status", "login", "graphql-search", "upload-avatar", "random-person", "no-redirects", "disabled-pre-request", "with-example"]
+
+[auth]
+type = "bearer"
+token = "{{adminToken}}"
+
+[script]
+pre = "console.log('Admin pre-request script');"
+post = '''
+pm.test('status is 2xx', function () {
+    pm.expect(pm.response.code).to.be.below(300);
+});'''

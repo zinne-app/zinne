@@ -1,0 +1,10 @@
+name = "UNLINK request"
+method = "UNLINK"
+url = "https://postman-echo.com/request"
+
+[headers]
+Content-Type = "text/plain"
+
+[body]
+type = "text"
+content = ""

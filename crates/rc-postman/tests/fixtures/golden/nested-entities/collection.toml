@@ -1,0 +1,16 @@
+version = 1
+name = "auth-v1"
+
+[vars]
+collection = "variable"
+folder = "variable"
+request = "variable"
+
+[auth]
+type = "basic"
+username = "{{username}}"
+password = "{{token}}"
+
+[script]
+pre = "console.log('Collection level pre request script');"
+post = "console.log('Collection level test script');"

@@ -1,0 +1,8 @@
+[auth]
+type = "basic"
+username = "{{username}}"
+password = "{{token}}"
+
+[script]
+pre = "console.log('Folder level pre request script');"
+post = "console.log('Folder level test script');"

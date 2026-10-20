@@ -1,0 +1,3 @@
+name = "COPY Request"
+method = "COPY"
+url = "https://postman-echo.com/request"
