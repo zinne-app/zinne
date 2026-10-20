@@ -30,6 +30,7 @@ fn main() {
             cx.bind_keys(keymap());
             cx.bind_keys(rc_app::sidebar::key_bindings());
             cx.bind_keys(rc_app::openapi::sync_key_bindings());
+            cx.bind_keys(rc_app::postman::key_bindings());
             cx.set_global(RunnerGlobal(app_runner));
 
             let recent = env.collection_to_open(&start.settings);

@@ -9,6 +9,7 @@ pub mod finder;
 pub mod model;
 pub mod openapi;
 pub mod palette;
+pub mod postman;
 pub mod report;
 pub mod request;
 pub mod response;

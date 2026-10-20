@@ -26,10 +26,10 @@ use rc_workspace::workspace::{CollectionId, Conflict, RunState, TabId, Workspace
 
 use crate::actions::{
     Cancel, ClearCookies, ClearRuntimeValues, CloseTab, CommandPalette, CopyAsCurl,
-    EditEnvironment, FindRequest, FocusUrl, ImportOpenApi, NewRequest, NewRequestFromCurl, NextTab,
-    OpenCollection, PrevTab, Quit, ReloadFromDisk, Save, SaveAs, Send, ShowConsole, ShowCookies,
-    SwitchEnvironment, ThemeFrappe, ThemeLatte, ThemeMacchiato, ThemeMocha, ThemeSystem,
-    ToggleDockSide, ToggleSidebar, UpdateFromOpenApi, key_label,
+    EditEnvironment, FindRequest, FocusUrl, ImportOpenApi, ImportPostmanCollection, NewRequest,
+    NewRequestFromCurl, NextTab, OpenCollection, PrevTab, Quit, ReloadFromDisk, Save, SaveAs, Send,
+    ShowConsole, ShowCookies, SwitchEnvironment, ThemeFrappe, ThemeLatte, ThemeMacchiato,
+    ThemeMocha, ThemeSystem, ToggleDockSide, ToggleSidebar, UpdateFromOpenApi, key_label,
 };
 use crate::cookies::{CookiesView, clear_cookies};
 use crate::curl::{CurlDialog, copy_as_curl};
@@ -43,6 +43,7 @@ use crate::finder::Finder;
 use crate::model::{ModelEvent, WorkspaceModel};
 use crate::openapi::{ImportDialog, ReadingSpec, SyncView, prepare, updated_message};
 use crate::palette::Palette;
+use crate::postman::{PostmanImportDialog, ReadingPostman};
 use crate::report::ReportView;
 use crate::request::url_bar::UrlBar;
 use crate::request::{RequestEditor, TabBar, cycle_tab};
@@ -70,6 +71,7 @@ pub struct Shell {
     save_as: Option<WeakEntity<SaveAsDialog>>,
     curl_dialog: Option<WeakEntity<CurlDialog>>,
     import_dialog: Option<WeakEntity<ImportDialog>>,
+    postman_dialog: Option<WeakEntity<PostmanImportDialog>>,
     report_view: Option<WeakEntity<ReportView>>,
     sync_view: Option<WeakEntity<SyncView>>,
     /// Save All was picked on quit: the saves still running.
@@ -149,6 +151,7 @@ impl Shell {
             save_as: None,
             curl_dialog: None,
             import_dialog: None,
+            postman_dialog: None,
             report_view: None,
             sync_view: None,
             pending_quit: None,
@@ -201,6 +204,11 @@ impl Shell {
     /// The open "Import OpenAPI…" dialog, if any.
     pub fn import_dialog(&self) -> Option<Entity<ImportDialog>> {
         self.import_dialog.as_ref()?.upgrade()
+    }
+
+    /// The open "Import Postman Collection…" dialog, if any.
+    pub fn postman_import_dialog(&self) -> Option<Entity<PostmanImportDialog>> {
+        self.postman_dialog.as_ref()?.upgrade()
     }
 
     /// The open import report, if any.
@@ -447,6 +455,54 @@ impl Shell {
                         let me = cx.entity().downgrade();
                         let dialog = ImportDialog::open(plan, shell.model.clone(), me, window, cx);
                         shell.import_dialog = Some(dialog.downgrade());
+                    }
+                    Err(e) => {
+                        let note = error_note(format!("Could not import: {e}"));
+                        window.push_notification(note, cx);
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Ask for a Postman collection file, then import it.
+    fn import_postman_collection(
+        &mut self,
+        _: &ImportPostmanCollection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let options = PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Import Postman Collection".into()),
+        };
+        self.pick_path(options, "file", Shell::import_postman_from, window, cx);
+    }
+
+    /// Import the Postman collection at `file`: read and map it off the UI
+    /// thread, then open the import dialog; a file that can't be imported
+    /// (a v1 collection, not Postman) becomes an error notification.
+    pub fn import_postman_from(
+        &mut self,
+        file: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let prepared = crate::postman::prepare(file, window, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let prepared = prepared.await;
+            this.update_in(cx, |shell, window, cx| {
+                window.remove_notification::<ReadingPostman>(cx);
+                match prepared {
+                    Ok(import) => {
+                        let me = cx.entity().downgrade();
+                        let model = shell.model.clone();
+                        let dialog = PostmanImportDialog::open(import, model, me, window, cx);
+                        shell.postman_dialog = Some(dialog.downgrade());
                     }
                     Err(e) => {
                         let note = error_note(format!("Could not import: {e}"));
@@ -963,6 +1019,7 @@ impl Render for Shell {
             .on_action(cx.listener(Self::save_as))
             .on_action(cx.listener(Self::open_collection))
             .on_action(cx.listener(Self::import_openapi))
+            .on_action(cx.listener(Self::import_postman_collection))
             .on_action(cx.listener(Self::update_from_openapi))
             .on_action(cx.listener(Self::reload_from_disk))
             .on_action(cx.listener(Self::quit))

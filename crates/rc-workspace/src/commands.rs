@@ -42,12 +42,13 @@ pub enum CommandId {
     CopyAsCurl,
     ImportOpenApi,
     UpdateFromOpenApi,
+    ImportPostmanCollection,
     ShowConsole,
     Quit,
 }
 
 impl CommandId {
-    pub const ALL: [CommandId; 39] = [
+    pub const ALL: [CommandId; 40] = [
         CommandId::Send,
         CommandId::Cancel,
         CommandId::Save,
@@ -85,6 +86,7 @@ impl CommandId {
         CommandId::CopyAsCurl,
         CommandId::ImportOpenApi,
         CommandId::UpdateFromOpenApi,
+        CommandId::ImportPostmanCollection,
         CommandId::ShowConsole,
         CommandId::Quit,
     ];
@@ -266,6 +268,10 @@ pub const COMMANDS: &[CommandInfo] = &[
     plain(CommandId::CopyAsCurl, "Copy as cURL"),
     plain(CommandId::ImportOpenApi, "Import OpenAPI…"),
     plain(CommandId::UpdateFromOpenApi, "Update from OpenAPI…"),
+    plain(
+        CommandId::ImportPostmanCollection,
+        "Import Postman Collection…",
+    ),
     plain(CommandId::ShowConsole, "Show Console"),
     cmd(CommandId::Quit, "Quit", Some("cmd-q"), Some("ctrl-q"), None),
 ];

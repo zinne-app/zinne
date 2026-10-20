@@ -93,8 +93,18 @@ pub fn applies(id: CommandId, s: Situation) -> bool {
         }
         DuplicateItem => s.selected == Selected::Request,
         UpdateFromOpenApi => s.has_openapi,
-        FindRequest | CommandPalette | ToggleSidebar | ToggleDockSide | OpenCollection
-        | ThemeSystem | ThemeLatte | ThemeFrappe | ThemeMacchiato | ThemeMocha | ImportOpenApi
+        FindRequest
+        | CommandPalette
+        | ToggleSidebar
+        | ToggleDockSide
+        | OpenCollection
+        | ThemeSystem
+        | ThemeLatte
+        | ThemeFrappe
+        | ThemeMacchiato
+        | ThemeMocha
+        | ImportOpenApi
+        | ImportPostmanCollection
         | Quit => true,
     }
 }

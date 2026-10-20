@@ -64,7 +64,7 @@ pub fn import_summary(g: &Generated) -> String {
 
 /// Where the new collection goes by default: next to the current
 /// collection, else next to the spec (R20).
-fn default_destination(ws: &Workspace, spec: &Path) -> PathBuf {
+pub(crate) fn default_destination(ws: &Workspace, spec: &Path) -> PathBuf {
     current_collection(ws)
         .and_then(|c| ws.collection(c))
         .and_then(|o| o.collection.root.parent())
@@ -74,7 +74,7 @@ fn default_destination(ws: &Workspace, spec: &Path) -> PathBuf {
 }
 
 /// A single plain path component: no separators, no `.` or `..`.
-fn valid_folder_name(name: &str) -> bool {
+pub(crate) fn valid_folder_name(name: &str) -> bool {
     let mut parts = Path::new(name).components();
     matches!(parts.next(), Some(Component::Normal(_))) && parts.next().is_none()
 }
