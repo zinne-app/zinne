@@ -317,6 +317,43 @@ fn expect_table() {
             Failed("expected { a: 1 } to not have key 'a'"),
         ),
         ("pm.expect(new Map([['k', 1]])).to.have.keys('k')", Passed),
+        (
+            "pm.expect({1: 'x'}).to.have.keys(1); pm.expect([5, 6]).to.have.keys(0, 1)",
+            Passed,
+        ),
+        // chains after a callable getter (a function's own `length`/`name` must not shadow)
+        (
+            "pm.expect([1, 2]).to.be.an('array').that.has.length(2)",
+            Passed,
+        ),
+        (
+            "pm.expect([1, 2]).to.be.an('array').with.length.above(1)",
+            Passed,
+        ),
+        (
+            "pm.expect([1, 2]).to.include(1).and.have.lengthOf(2)",
+            Passed,
+        ),
+        (
+            "pm.expect('ab').to.be.a('string').with.length.above(1)",
+            Passed,
+        ),
+        (
+            "pm.expect([1, 2]).to.be.an('array').that.has.length(3)",
+            Failed("expected [ 1, 2 ] to have a length of 3 but got 2"),
+        ),
+        (
+            "pm.expect({a: 1, b: [1]}).to.include.keys('a').and.have.property('b').with.length(1)",
+            Passed,
+        ),
+        (
+            "pm.expect({a: [1, 2]}).to.have.property('a').that.is.an('array').with.lengthOf(2)",
+            Passed,
+        ),
+        (
+            "pm.expect([1, 2]).to.have.length.above(1).and.have.length(2)",
+            Passed,
+        ),
         // members
         ("pm.expect([1, 2, 3]).to.have.members([3, 2, 1])", Passed),
         (

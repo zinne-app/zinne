@@ -179,18 +179,23 @@
     }
     // Getters return `this`, or a callable that inherits from it, so that
     // `include`, `contain` and `length` work as a chain word and as a method.
+    // A function has its own `length` and `name`, which would shadow the
+    // assertions of that name, so everything called through the callable runs
+    // on, and returns, the real assertion (`target`).
     callable(fn) {
+      const target = this.target || this;
       const f = function () {
-        return fn.apply(f, arguments);
+        return fn.apply(target, arguments);
       };
-      Object.setPrototypeOf(f, this);
+      Object.setPrototypeOf(f, target);
+      Object.defineProperty(f, "target", { value: target });
       return f;
     }
   }
   for (const word of CHAINS) {
     Object.defineProperty(Chain.prototype, word, {
       get() {
-        return this;
+        return this.target || this;
       },
       configurable: true,
     });
@@ -199,7 +204,7 @@
     Object.defineProperty(Chain.prototype, flag, {
       get() {
         this.flags[flag] = true;
-        return this;
+        return this.target || this;
       },
       configurable: true,
     });
@@ -209,7 +214,7 @@
     for (const name of [].concat(names)) {
       Object.defineProperty(proto, name, {
         get() {
-          return fn.call(this);
+          return fn.call(this.target || this);
         },
         configurable: true,
       });
@@ -217,7 +222,10 @@
   }
   function methods(proto, names, fn) {
     for (const name of [].concat(names)) {
-      Object.defineProperty(proto, name, { value: fn, writable: true, configurable: true });
+      const value = function () {
+        return fn.apply(this.target || this, arguments);
+      };
+      Object.defineProperty(proto, name, { value, writable: true, configurable: true });
     }
   }
 
@@ -254,7 +262,7 @@
   methods(A, ["eql", "eqls"], function (v) {
     return this.check(deepEq(this.obj, v, []), "deeply equal " + show(v));
   });
-    function typeIs(type) {
+  function typeIs(type) {
     const want = String(type).toLowerCase();
     const article = /^[aeiou]/.test(want) ? "an " : "a ";
     return this.check(tagOf(this.obj).toLowerCase() === want, "be " + article + want);
@@ -276,15 +284,12 @@
   });
 
   // Containment.
-  function sameMember(self, x, y) {
-    return self.agree(x, y);
-  }
   function includeProperty(self, key, value) {
     const obj = self.obj;
     const o = Object(obj);
     const has = self.flags.own ? hasOwn.call(o, key) : key in o;
     const negate = self.flags.not === true;
-    const holds = has && sameMember(self, o[key], value);
+    const holds = has && self.agree(o[key], value);
     const what = "property " + show(key);
     if (negate ? !holds : holds) return;
     if (negate) fail("expected " + show(obj) + " to not have " + what + " of " + show(value));
@@ -353,6 +358,7 @@
       return fail("expected " + show(obj) + " to be an object");
     }
     const tag = tagOf(obj);
+    if (tag !== "Map" && tag !== "Set") names = names.map((n) => (typeof n === "symbol" ? n : String(n)));
     const actual = tag === "Map" ? [...obj.keys()] : tag === "Set" ? [...obj] : ownKeys(obj);
     const found = (n) => actual.some((k) => (typeof n === "string" || typeof k === "string" ? k === n : this.agree(k, n)));
     const any = this.flags.any === true;
@@ -426,7 +432,7 @@
     if (typeof n !== "number") fail("expected " + show(obj) + " to have property 'length'");
     return n;
   }
-  // `measure` yields the number under test: the value, or its length after `length`.
+  // The number under test is the value, or its length after `length`.
   function compare(name, pos, neg, test) {
     methods(A, name, function (n) {
       const sized = this.flags.size === true;
