@@ -49,6 +49,11 @@ pub struct WorkspaceModel {
     /// "Copy as cURL" was allowed to copy secret values. Session-only, so
     /// the prompt comes back at the next launch (R19).
     pub secret_copy_confirmed: bool,
+    /// A send queued a history insert not yet waited for.
+    history_pending: bool,
+    /// The one task waiting for queued history inserts to land is running,
+    /// so sends in flight share it instead of each holding a thread.
+    history_waiting: bool,
 }
 
 /// How far quitting got.
@@ -247,6 +252,8 @@ impl WorkspaceModel {
             quitting: false,
             exit: Exit::Running,
             secret_copy_confirmed: false,
+            history_pending: false,
+            history_waiting: false,
         }
     }
 
@@ -837,40 +844,63 @@ impl WorkspaceModel {
         cx.notify();
         cx.spawn(async move |this, cx| {
             let joined = join.await;
-            let history = this
-                .update(cx, |m, cx| {
-                    cx.notify();
-                    // Only a send that reached the network queued an insert.
-                    let mut queued = false;
-                    match joined {
-                        Ok(finished) => {
-                            queued = finished.result.sent.is_some();
-                            // Applied even when the tab is gone: the send
-                            // still belongs to its request's session list.
-                            let c = m.ws.tab(tab).map(|t| t.collection);
-                            let (_, save) =
-                                m.ws.apply_run_result(tab, run_id, env_at_send, key, finished);
-                            if let (Some(save), Some(c)) = (save, c) {
-                                m.save_runtime(c, save, cx);
-                            }
-                        }
-                        Err(e) => {
-                            if m.ws.abandon_run(tab, run_id) {
-                                cx.emit(ModelEvent::RunFailed {
-                                    tab,
-                                    message: e.to_string(),
-                                });
-                            }
+            this.update(cx, |m, cx| {
+                cx.notify();
+                // Only a send that reached the network queued an insert.
+                let mut queued = false;
+                match joined {
+                    Ok(finished) => {
+                        queued = finished.result.sent.is_some();
+                        // Applied even when the tab is gone: the send
+                        // still belongs to its request's session list.
+                        let c = m.ws.tab(tab).map(|t| t.collection);
+                        let (_, save) =
+                            m.ws.apply_run_result(tab, run_id, env_at_send, key, finished);
+                        if let (Some(save), Some(c)) = (save, c) {
+                            m.save_runtime(c, save, cx);
                         }
                     }
-                    m.ws.history().filter(|_| queued).cloned()
-                })
-                .ok()
-                .flatten();
-            // The insert is queued on the history worker; once it has been
-            // applied, report its failure (once per session). The wait is
-            // off the UI thread.
-            if let Some(history) = history {
+                    Err(e) => {
+                        if m.ws.abandon_run(tab, run_id) {
+                            cx.emit(ModelEvent::RunFailed {
+                                tab,
+                                message: e.to_string(),
+                            });
+                        }
+                    }
+                }
+                if queued && m.ws.history().is_some() {
+                    m.wait_for_history(cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Note that a send queued a history insert, and start the waiter if it
+    /// isn't running: it flushes the worker off the UI thread, reports the
+    /// first write failure (once per session) and tells the panels, then
+    /// goes again while more inserts were queued meanwhile. One waiter
+    /// serves every send in flight.
+    fn wait_for_history(&mut self, cx: &mut Context<Self>) {
+        self.history_pending = true;
+        if self.history_waiting {
+            return;
+        }
+        self.history_waiting = true;
+        cx.spawn(async move |this, cx| {
+            loop {
+                let next = this.update(cx, |m, _| {
+                    let history = m.ws.history().filter(|_| m.history_pending).cloned();
+                    m.history_pending = false;
+                    m.history_waiting = history.is_some();
+                    history
+                });
+                let Ok(Some(history)) = next else {
+                    break;
+                };
+                // Every insert queued before this flush has landed when it answers.
                 let applied = history.flush();
                 cx.background_spawn(async move {
                     let _ = applied.recv();

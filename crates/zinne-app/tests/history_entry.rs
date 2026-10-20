@@ -436,6 +436,11 @@ fn read_only_applicability() {
     assert!(applies(CommandId::OpenAsDraft, read_only));
     assert!(!applies(CommandId::OpenAsDraft, tab));
     assert!(!applies(CommandId::OpenAsDraft, Situation::default()));
+    let gone = Situation {
+        folder_gone: true,
+        ..read_only
+    };
+    assert!(!applies(CommandId::OpenAsDraft, gone));
     assert!(applies(CommandId::CloseTab, read_only));
 }
 
@@ -552,6 +557,15 @@ fn missing_collection_folder_disables(cx: &mut TestAppContext) {
     assert_eq!(tab_count(&mut s), tabs, "a disabled button opens nothing");
     assert_eq!(active_tab(&mut s), entry);
     assert!(s.notes.borrow().is_empty(), "the button did not even try");
+    // The palette lists Open as Draft disabled, from the same check.
+    press(&mut s, CommandId::CommandPalette);
+    s.vcx.simulate_input("Open as Draft");
+    s.vcx.run_until_parked();
+    let row = palette_rows(&mut s)[0].clone();
+    assert_eq!(row.id, CommandId::OpenAsDraft);
+    assert!(!row.enabled, "Open as Draft applies with the folder gone");
+    s.vcx.simulate_keystrokes("escape");
+    s.vcx.run_until_parked();
     // The command still works only through the shell's own checks: it
     // reports the folder instead of opening anything.
     s.model.update(s.vcx, |m, cx| m.open_as_draft(entry, cx));

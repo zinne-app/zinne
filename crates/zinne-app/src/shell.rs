@@ -47,7 +47,7 @@ use crate::history::entry::HistoryEntryView;
 use crate::history::panel::{HistoryPanel, confirm_clear_all};
 use crate::model::{ModelEvent, WorkspaceModel};
 use crate::openapi::{ImportDialog, ReadingSpec, SyncView, prepare, updated_message};
-use crate::palette::Palette;
+use crate::palette::{Palette, PaletteSources};
 use crate::postman::{
     EnvImportDialog, PostmanImportDialog, ReadingPostman, ReadingPostmanEnv, env_imported_message,
 };
@@ -283,9 +283,12 @@ impl Shell {
 
     fn command_palette(&mut self, _: &CommandPalette, window: &mut Window, cx: &mut Context<Self>) {
         let palette = Palette::open(
-            self.model.clone(),
-            self.sidebar.clone(),
-            self.response_dock.clone(),
+            PaletteSources {
+                model: self.model.clone(),
+                sidebar: self.sidebar.clone(),
+                dock: self.response_dock.clone(),
+                entry: self.history_entry.clone(),
+            },
             self.focus.clone(),
             self.history_panel.read(cx).is_focused(window, cx),
             window,
@@ -1250,8 +1253,14 @@ pub(crate) fn empty_state(id: &'static str, text: String, cx: &App) -> AnyElemen
 
 impl Render for Shell {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let has_collection = !self.model.read(cx).ws.collections().is_empty();
-        crate::startup::shell_rendered(has_collection, cx);
+        let (has_collection, history_opened) = {
+            let ws = &self.model.read(cx).ws;
+            (
+                !ws.collections().is_empty(),
+                ws.history().is_some_and(|h| h.opened()),
+            )
+        };
+        crate::startup::shell_rendered(has_collection, history_opened, cx);
         let (sidebar_visible, history_visible) = {
             let settings = self.model.read(cx).ws.settings();
             (settings.sidebar_visible, settings.history_visible)

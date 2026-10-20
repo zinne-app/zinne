@@ -1,8 +1,9 @@
 //! Startup options from the environment, and the startup-time probe.
 //!
 //! - `ZINNE_OPEN=<dir>` opens that collection instead of the most recent one.
-//! - `ZINNE_MEASURE_STARTUP=1` prints `startup_ms=<n>` once the app is
-//!   interactive, then quits. It never writes the settings.
+//! - `ZINNE_MEASURE_STARTUP=1` prints `history_opened=<bool>` and
+//!   `startup_ms=<n>` once the app is interactive, then quits. It never
+//!   writes the settings.
 
 use std::io::Write as _;
 use std::path::PathBuf;
@@ -78,8 +79,9 @@ impl StartupProbe {
 }
 
 /// Called by the shell on every render: the first one that counts prints
-/// `startup_ms=<n>` and quits the app.
-pub(crate) fn shell_rendered(has_collection: bool, cx: &mut App) {
+/// `history_opened=<bool>` (whether the history worker had started), then
+/// `startup_ms=<n>`, and quits the app.
+pub(crate) fn shell_rendered(has_collection: bool, history_opened: bool, cx: &mut App) {
     let Some(probe) = cx.try_global::<StartupProbe>() else {
         return;
     };
@@ -89,6 +91,7 @@ pub(crate) fn shell_rendered(has_collection: bool, cx: &mut App) {
     let ms = probe.start.elapsed().as_millis() as u64;
     cx.global_mut::<StartupProbe>().reported = Some(ms);
     let mut out = std::io::stdout().lock();
+    writeln!(out, "history_opened={history_opened}").ok();
     writeln!(out, "startup_ms={ms}").ok();
     out.flush().ok();
     cx.defer(|cx| cx.quit());

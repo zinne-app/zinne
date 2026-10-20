@@ -19,6 +19,7 @@ use zinne_workspace::workspace::{RunState, Workspace};
 use crate::actions::{action_for, default_key};
 use crate::env::current_collection;
 use crate::finder::bold_text;
+use crate::history::entry::HistoryEntryView;
 use crate::model::WorkspaceModel;
 use crate::response::ResponseDock;
 use crate::sidebar::{RowKey, RowKind, Sidebar};
@@ -52,6 +53,9 @@ pub struct Situation {
     pub read_only: bool,
     /// Focus was in the History panel's list when the palette opened.
     pub history_row: bool,
+    /// The active read-only history tab's collection folder was found gone
+    /// (the once-made check its Open as draft button uses).
+    pub folder_gone: bool,
 }
 
 impl Situation {
@@ -80,6 +84,7 @@ impl Situation {
             viewing_send,
             read_only: active.is_some_and(|t| t.history_entry.is_some()),
             history_row: false,
+            folder_gone: false,
         }
     }
 }
@@ -95,7 +100,7 @@ pub fn applies(id: CommandId, s: Situation) -> bool {
         // On a History panel row it clears that row's request.
         ClearRequestHistory => (s.has_tab && !s.read_only) || s.history_row,
         CloseTab | NextTab | PrevTab | FindInBody | ShowConsole => s.has_tab,
-        OpenAsDraft => s.has_tab && s.read_only,
+        OpenAsDraft => s.has_tab && s.read_only && !s.folder_gone,
         BackToLatest => s.has_tab && s.viewing_send,
         Cancel => s.running,
         SwitchEnvironment
@@ -171,10 +176,20 @@ fn info(id: CommandId) -> &'static CommandInfo {
         .expect("every command is in COMMANDS")
 }
 
+/// The views whose state decides which commands apply.
+pub struct PaletteSources {
+    pub model: Entity<WorkspaceModel>,
+    pub sidebar: Entity<Sidebar>,
+    pub dock: Entity<ResponseDock>,
+    /// Holds whether a history tab's collection folder exists.
+    pub entry: Entity<HistoryEntryView>,
+}
+
 pub struct Palette {
     model: Entity<WorkspaceModel>,
     sidebar: Entity<Sidebar>,
     dock: Entity<ResponseDock>,
+    entry: Entity<HistoryEntryView>,
     state: Entity<CommandState>,
     matches: Vec<(CommandId, Vec<usize>)>,
     /// Highlight the top row on the next render (the query changed).
@@ -189,14 +204,18 @@ impl Palette {
     /// Opens the palette as a modal dialog. A command runs where focus was
     /// before, or on `restore` when nothing was focused.
     pub fn open(
-        model: Entity<WorkspaceModel>,
-        sidebar: Entity<Sidebar>,
-        dock: Entity<ResponseDock>,
+        sources: PaletteSources,
         restore: FocusHandle,
         history_row: bool,
         window: &mut Window,
         cx: &mut App,
     ) -> Entity<Self> {
+        let PaletteSources {
+            model,
+            sidebar,
+            dock,
+            entry,
+        } = sources;
         let state = cx.new(|cx| {
             let mut state = CommandState::new(window, cx);
             // Start with no highlight, so gpui-kit doesn't scroll to its own
@@ -210,10 +229,12 @@ impl Palette {
                 cx.observe(&model, |_, _, cx| cx.notify()),
                 cx.observe(&sidebar, |_, _, cx| cx.notify()),
                 cx.observe(&dock, |_, _, cx| cx.notify()),
+                cx.observe(&entry, |_, _, cx| cx.notify()),
             ],
             model,
             sidebar,
             dock,
+            entry,
             state: state.clone(),
             matches: Vec::new(),
             select_top: true,
@@ -227,10 +248,19 @@ impl Palette {
 
     /// The listed commands, best match first.
     pub fn rows(&self, cx: &App) -> Vec<PaletteRow> {
+        let ws = &self.model.read(cx).ws;
+        let entry = ws
+            .active_tab()
+            .and_then(|t| ws.tab(t))
+            .and_then(|t| t.history_entry.as_ref())
+            .map(|(id, _)| *id);
+        let folder_gone =
+            entry.is_some_and(|id| self.entry.read(cx).root_exists(id) == Some(false));
         let situation = Situation {
             history_row: self.history_row,
+            folder_gone,
             ..Situation::of(
-                &self.model.read(cx).ws,
+                ws,
                 self.sidebar.read(cx),
                 self.dock.read(cx).viewing().is_some(),
             )

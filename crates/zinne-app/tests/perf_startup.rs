@@ -262,11 +262,15 @@ fn measure_once(open: Option<&Path>, history_visible: bool) -> u64 {
     });
     let deadline = Instant::now() + Duration::from_secs(30);
     let mut startup = None;
+    let mut history_opened = None;
     let mut lines = Vec::new();
     while startup.is_none() {
         let left = deadline.saturating_duration_since(Instant::now());
         match rx.recv_timeout(left) {
             Ok(line) => {
+                if let Some(b) = line.strip_prefix("history_opened=") {
+                    history_opened = Some(b == "true");
+                }
                 startup = line.strip_prefix("startup_ms=").map(|n| n.parse().unwrap());
                 lines.push(line);
             }
@@ -283,6 +287,13 @@ fn measure_once(open: Option<&Path>, history_visible: bool) -> u64 {
     }
     let ms = startup.unwrap_or_else(|| panic!("no startup_ms; output: {lines:?}"));
     assert!(exited, "zinne did not quit after measuring");
+    // Printed with startup_ms: whether the history worker (and so its
+    // file) had started by the measured frame.
+    assert_eq!(
+        history_opened,
+        Some(false),
+        "history opened before the first interactive frame; output: {lines:?}"
+    );
     let written: Vec<_> = walk(home.path())
         .into_iter()
         .filter(|p| Some(p) != seeded.as_ref())
@@ -399,9 +410,10 @@ fn startup_with_500_requests_under_500ms() {
     }
 }
 
-/// The History panel remembered open must not create the history file before
-/// the first frame is interactive (nothing under HOME is written by the end of
-/// the run), and the cold-start bound still holds.
+/// With the History panel remembered open, the history worker has not
+/// started at the measured frame (the probe's `history_opened=false`) and
+/// no history file exists under HOME after the measured run exits; the
+/// cold-start bound still holds.
 #[test]
 #[ignore = "perf job: needs a display, run with --release"]
 fn cold_start_creates_no_history_file() {

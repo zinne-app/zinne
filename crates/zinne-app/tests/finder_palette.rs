@@ -255,6 +255,7 @@ fn applicability_rule() {
         viewing_send: false,
         read_only: false,
         history_row: false,
+        folder_gone: false,
     };
     let running = Situation {
         running: true,
