@@ -343,9 +343,14 @@ impl Sandbox {
         }
         let rejections = std::mem::take(&mut *self.host.rejections.borrow_mut());
         for r in rejections {
-            let failure = self.context.with(|ctx| match r.reason.restore(&ctx) {
-                Ok(reason) => thrown_fault(&ctx, &script.origin, reason),
-                Err(e) => (FailureKind::Error, e.to_string()),
+            let failure = self.context.with(|ctx| {
+                let failure = match r.reason.restore(&ctx) {
+                    Ok(reason) => thrown_fault(&ctx, &script.origin, reason),
+                    Err(e) => (FailureKind::Error, e.to_string()),
+                };
+                // Reading the reason runs its getters, which the guard may
+                // have interrupted: that is the failure, as in `fault`.
+                stop_fault(limits, guard).unwrap_or(failure)
             });
             if failure.0 != FailureKind::Error {
                 return vec![failure];

@@ -459,3 +459,26 @@ fn odd_error_objects_are_errors_not_out_of_memory() {
         assert_eq!(texts(&out), vec!["ran"], "{code}");
     }
 }
+
+/// M1: a rejection reason whose getter loops is interrupted; that is the
+/// phase's timeout, not an unreadable field, and the guard's stop isn't left
+/// to fail the next script.
+#[test]
+fn looping_getter_on_a_rejection_times_out() {
+    let code = "const e = new Error('m');\n\
+                Object.defineProperty(e, 'stack', { get() { while(true){} } });\n\
+                Promise.reject(e)";
+    let mut inp = input(vec![
+        script("request", code),
+        script("next", "console.log('never')"),
+    ]);
+    inp.limits.timeout = Duration::from_millis(200);
+    let start = Instant::now();
+    let out = run_phase(inp);
+    assert!(start.elapsed() < Duration::from_secs(1));
+    assert_eq!(out.failures.len(), 2, "{:?}", out.failures);
+    assert_eq!(out.failures[0].kind, FailureKind::Timeout);
+    assert_eq!(out.failures[0].message, "timed out after 200 ms");
+    assert_eq!(out.failures[1].kind, FailureKind::Skipped);
+    assert!(out.console.is_empty());
+}
