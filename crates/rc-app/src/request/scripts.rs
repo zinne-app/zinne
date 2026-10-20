@@ -99,14 +99,17 @@ impl ScriptsEditor {
         }
     }
 
+    /// `<ix>` in the ids is the index among the levels that set a script for
+    /// this phase.
+    ///
     /// One block per level that sets a script for `phase`: its header, the
     /// script read-only (3 lines unless expanded) and a toggle for the rest.
     fn blocks(&self, phase: Phase, cx: &mut Context<Self>) -> Vec<gpui_kit::AnyElement> {
         let theme = cx.theme();
         let (muted, mono) = (theme.muted_foreground, theme.mono_font_family.clone());
-        let (id, toggle_id) = match phase {
-            Phase::Pre => ("inherited-pre", "inherited-pre-toggle"),
-            Phase::Post => ("inherited-post", "inherited-post-toggle"),
+        let (id, name) = match phase {
+            Phase::Pre => ("inherited-pre", "inherited-pre"),
+            Phase::Post => ("inherited-post", "inherited-post"),
         };
         let mut out = Vec::new();
         for (ix, level) in self
@@ -138,14 +141,15 @@ impl ScriptsEditor {
                         .child(shown),
                 );
             if long {
+                let toggle_id = SharedString::from(format!("{name}-{ix}-toggle"));
                 let label = if full { "Show less" } else { "Show all" };
                 block = block.child(
                     div()
-                        .id((toggle_id, ix))
+                        .id(toggle_id.clone())
                         .aria_label(label)
                         .test_support()
                         .child(
-                            Button::new(SharedString::from(format!("{toggle_id}-{ix}-button")))
+                            Button::new(SharedString::from(format!("{toggle_id}-button")))
                                 .label(label)
                                 .ghost()
                                 .xsmall()

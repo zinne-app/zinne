@@ -697,7 +697,7 @@ fn path_value_reachable_by_keyboard(cx: &mut TestAppContext) {
     let mut presses = 0;
     while !focused(&mut s) {
         assert!(presses < 10, "Tab never reached the path value");
-        s.vcx.simulate_keystrokes("shift-tab shift-tab");
+        s.vcx.simulate_keystrokes("tab");
         s.vcx.run_until_parked();
         presses += 1;
     }
@@ -749,7 +749,7 @@ fn script_tab_no_note(cx: &mut TestAppContext) {
     select(&mut s, SubTab::Script);
     assert!(label(&mut s, "script-note").is_none());
     assert!(label(&mut s, ("inherited-pre", 0usize)).is_none());
-    assert!(label(&mut s, ("inherited-pre-toggle", 0usize)).is_none());
+    assert!(label(&mut s, "inherited-pre-0-toggle").is_none());
 }
 
 fn press_key(s: &mut Setup, key: &str) {
@@ -781,7 +781,7 @@ fn inherited_toggle_by_keyboard(cx: &mut TestAppContext) {
         Some("From collection\na();\nb();\nc();")
     );
     assert_eq!(
-        label(&mut s, ("inherited-pre-toggle", 0usize)).as_deref(),
+        label(&mut s, "inherited-pre-0-toggle").as_deref(),
         Some("Show all")
     );
     // Tab from the URL field reaches the toggle, and Enter presses it.
@@ -798,8 +798,8 @@ fn inherited_toggle_by_keyboard(cx: &mut TestAppContext) {
         reached = s.vcx.update(|window, cx| {
             window.render_frame(cx);
             window
-                .within(("inherited-pre-toggle", 0usize))
-                .try_find("inherited-pre-toggle-0-button")
+                .within("inherited-pre-0-toggle")
+                .try_find("inherited-pre-0-toggle-button")
                 .is_some_and(|b| b.focused() == Some(true))
         });
         if reached {
@@ -813,7 +813,52 @@ fn inherited_toggle_by_keyboard(cx: &mut TestAppContext) {
         Some("From collection\na();\nb();\nc();\nd();\ne();")
     );
     assert_eq!(
-        label(&mut s, ("inherited-pre-toggle", 0usize)).as_deref(),
+        label(&mut s, "inherited-pre-0-toggle").as_deref(),
         Some("Show less")
     );
+}
+
+#[gpui_kit::test]
+fn inherited_script_follows_a_reload(cx: &mut TestAppContext) {
+    let mut s = open(cx, inherit_scripts);
+    let t = open_tab(&mut s, "auth/login.toml");
+    select(&mut s, SubTab::Script);
+    assert_eq!(
+        label(&mut s, ("inherited-post", 0usize)).as_deref(),
+        Some("From auth\nconsole.log('f')")
+    );
+    rewrite(
+        s.dir.path(),
+        "auth/_folder.toml",
+        "console.log('f')",
+        "console.log('g')",
+    );
+    s.model.update(s.vcx, |m, cx| {
+        let c = m.ws.tab(t).unwrap().collection;
+        m.ws.reload_collection(c).unwrap();
+        cx.notify();
+    });
+    s.vcx.run_until_parked();
+    assert_eq!(
+        label(&mut s, ("inherited-post", 0usize)).as_deref(),
+        Some("From auth\nconsole.log('g')")
+    );
+}
+
+#[gpui_kit::test]
+fn draft_inherits_only_the_collection_scripts(cx: &mut TestAppContext) {
+    let mut s = open(cx, inherit_scripts);
+    let c = s.c;
+    s.model.update(s.vcx, |m, cx| {
+        m.ws.new_draft(c);
+        cx.notify();
+    });
+    s.vcx.run_until_parked();
+    select(&mut s, SubTab::Script);
+    assert_eq!(
+        label(&mut s, ("inherited-pre", 0usize)).as_deref(),
+        Some("From collection\nconsole.log('c')")
+    );
+    // The folder's post script is not inherited.
+    assert!(label(&mut s, ("inherited-post", 0usize)).is_none());
 }
