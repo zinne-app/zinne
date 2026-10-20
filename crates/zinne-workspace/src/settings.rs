@@ -1,5 +1,6 @@
-//! App settings in `dirs::config_dir()/zinne/settings.toml`.
+//! App settings in `~/.config/zinne/settings.toml` (or `$XDG_CONFIG_HOME/zinne/`).
 
+use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -241,10 +242,23 @@ impl From<FileSettings> for Settings {
 }
 
 impl Settings {
-    /// `dirs::config_dir()/zinne/settings.toml`, if the platform has a
-    /// config directory.
+    /// `~/.config/zinne/settings.toml` (or under `$XDG_CONFIG_HOME`) on every
+    /// platform, macOS included, like Zed: one hand-editable path.
     pub fn default_path() -> Option<PathBuf> {
-        dirs::config_dir().map(|d| d.join(APP_DIR_NAME).join(SETTINGS_FILE))
+        Self::path_for(
+            std::env::var_os("XDG_CONFIG_HOME").as_deref(),
+            dirs::home_dir().as_deref(),
+        )
+    }
+
+    /// The settings path for these environment values. An empty or relative
+    /// `XDG_CONFIG_HOME` is ignored, as the XDG spec says.
+    pub fn path_for(xdg_config_home: Option<&OsStr>, home: Option<&Path>) -> Option<PathBuf> {
+        let config = match xdg_config_home.map(Path::new) {
+            Some(xdg) if xdg.is_absolute() => xdg.to_path_buf(),
+            _ => home?.join(".config"),
+        };
+        Some(config.join(APP_DIR_NAME).join(SETTINGS_FILE))
     }
 
     /// Read the settings file; a missing file means the defaults.

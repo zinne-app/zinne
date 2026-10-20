@@ -83,7 +83,7 @@ Everything else (`pm.sendRequest`, `require`, `setTimeout`, `setInterval`, `xml2
 
 **Variable scopes.** `get` returns the raw, uninterpolated value, as in Postman. `replaceIn` on `pm.environment`, `pm.collectionVariables` and `pm.globals` interpolates with that scope's own view only; `pm.variables.replaceIn` uses the full priority, dynamic variables included. `pm.environment` writes the active environment's runtime values and `pm.collectionVariables` and `pm.globals` write the collection's runtime values; nothing a script sets is ever written to a committed file. `pm.variables.set` is run-local: the value lives for this run only (pre, request, post) and is never persisted. `unset` removes only the runtime value, so a value from a committed file shows through again.
 
-**Limits.** The script timeout and memory limit are in `settings.toml`, in the `[scripts]` table (there is no settings UI yet). A value is written only when it differs from the default:
+**Limits.** The script timeout and memory limit are in `~/.config/zinne/settings.toml` (or `$XDG_CONFIG_HOME/zinne/settings.toml`), in the `[scripts]` table (there is no settings UI yet). A value is written only when it differs from the default:
 
 ```toml
 [scripts]

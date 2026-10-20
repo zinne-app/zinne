@@ -1,6 +1,7 @@
+use std::ffi::OsStr;
 use std::fs;
 use std::io::ErrorKind;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use tempfile::TempDir;
@@ -206,4 +207,36 @@ fn script_limits_clamped() {
     assert_eq!(limits.memory_bytes, 8 * 1024 * 1024);
     let d = Settings::default().script_limits();
     assert_eq!(d, zinne_runner::Limits::default());
+}
+
+#[test]
+fn settings_path_is_dot_config_under_home() {
+    let path = Settings::path_for(None, Some(Path::new("/home/me")));
+    assert_eq!(
+        path,
+        Some(PathBuf::from("/home/me/.config/zinne/settings.toml"))
+    );
+}
+
+#[test]
+fn settings_path_follows_absolute_xdg_config_home() {
+    let path = Settings::path_for(Some(OsStr::new("/xdg")), Some(Path::new("/home/me")));
+    assert_eq!(path, Some(PathBuf::from("/xdg/zinne/settings.toml")));
+}
+
+#[test]
+fn settings_path_ignores_empty_or_relative_xdg_config_home() {
+    for xdg in ["", "relative/dir"] {
+        let path = Settings::path_for(Some(OsStr::new(xdg)), Some(Path::new("/home/me")));
+        assert_eq!(
+            path,
+            Some(PathBuf::from("/home/me/.config/zinne/settings.toml")),
+            "{xdg:?}"
+        );
+    }
+}
+
+#[test]
+fn settings_path_needs_a_home_without_xdg_config_home() {
+    assert_eq!(Settings::path_for(None, None), None);
 }
