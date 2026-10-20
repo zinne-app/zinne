@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/rc-core", "crates/rc-http", "crates/rc-runner", "crates/rc-curl", "crates/rc-openapi", "crates/rc-workspace", "crates/rc-testserver", "crates/rc-app"]
+members = ["crates/rc-core", "crates/rc-http", "crates/rc-runner", "crates/rc-curl", "crates/rc-openapi", "crates/rc-script", "crates/rc-workspace", "crates/rc-testserver", "crates/rc-app"]
 
 [workspace.package]
 edition = "2024"
@@ -13,6 +13,7 @@ rc-http = { path = "crates/rc-http" }
 rc-runner = { path = "crates/rc-runner" }
 rc-curl = { path = "crates/rc-curl" }
 rc-openapi = { path = "crates/rc-openapi" }
+rc-script = { path = "crates/rc-script" }
 rc-workspace = { path = "crates/rc-workspace" }
 rc-testserver = { path = "crates/rc-testserver" }
 
@@ -38,6 +39,7 @@ mime_guess = "2.0.5"
 fuzzy-matcher = "0.3.7"
 dirs = "6"
 flate2 = "=1.1.10"
+rquickjs = "=0.14.0"
 serde-saphyr = { version = "=1.3.0", default-features = false, features = ["deserialize"] }
 
 # dev-dependencies
