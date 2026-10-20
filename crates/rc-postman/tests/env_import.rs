@@ -308,6 +308,7 @@ fn global_secret_goes_to_existing_environments() {
     let conflicts = kinds(&summary, "Variable conflict");
     assert_eq!(conflicts.len(), 1, "{conflicts:?}");
     assert!(conflicts[0].contains("password") && !conflicts[0].contains("g-pw"));
+    assert!(conflicts[0].contains("globals value"), "{conflicts:?}");
     assert_eq!(kinds(&summary, "Secret moved").len(), 3);
     assert_eq!(
         col.environments,
@@ -366,4 +367,111 @@ fn global_secret_without_environments_creates_default() {
     let meta =
         parse_collection(&fs::read_to_string(root.join("collection.toml")).unwrap()).unwrap();
     assert!(!meta.vars.contains_key("apiToken"));
+}
+
+#[test]
+fn secrets_file_appearing_after_load_writes_nothing() {
+    let (_tmp, root, inputs) = sample();
+    let path = write_env(&inputs, "qa", &[("baseUrl", "http://qa")]);
+    let import = EnvImport::prepare(&[path]).unwrap();
+    let mut col = Collection::load(&root).unwrap();
+    fs::write(root.join(".local/secrets/qa.toml"), "[vars]\nx = \"1\"\n").unwrap();
+
+    // Names come from the loaded collection alone (no disk on the UI thread).
+    assert_eq!(import.planned_names(&col), ["qa"]);
+    let err = import.apply(&mut col).unwrap_err();
+
+    assert_eq!(
+        changed_on_disk(&err).map(|p| p.as_str().to_string()),
+        Some(".local/secrets/qa.toml".to_string())
+    );
+    assert_eq!(env_files(&root), ["local.toml", "staging.toml"]);
+    assert_eq!(
+        fs::read_to_string(root.join(".local/secrets/qa.toml")).unwrap(),
+        "[vars]\nx = \"1\"\n"
+    );
+}
+
+#[test]
+fn planned_names_answer_without_the_collection_on_disk() {
+    let (_tmp, root, inputs) = sample();
+    fs::write(root.join(".local/secrets/qa.toml"), "[vars]\nx = \"1\"\n").unwrap();
+    let a = write_env(&inputs, "local", &[("a", "1")]);
+    let b = write_env(&inputs, "qa", &[("b", "2")]);
+    let import = EnvImport::prepare(&[a, b]).unwrap();
+    let col = Collection::load(&root).unwrap();
+    fs::remove_dir_all(&root).unwrap();
+
+    assert_eq!(import.planned_names(&col), ["local-2", "qa-2"]);
+}
+
+#[test]
+fn added_vars_omits_a_global_every_env_shadows() {
+    let (_tmp, root, inputs) = sample();
+    let env = write_env(&inputs, "qa", &[("apiToken", "env-tok")]);
+    let globals = write_globals(&inputs, &[("apiToken", "g-tok"), ("newVar", "1")]);
+    let import = EnvImport::prepare(&[env, globals]).unwrap();
+    let mut col = Collection::load(&root).unwrap();
+
+    let summary = import.apply(&mut col).unwrap();
+
+    assert_eq!(summary.added_vars, ["newVar"]);
+    let conflicts = kinds(&summary, "Variable conflict");
+    assert!(
+        conflicts
+            .iter()
+            .all(|c| !c.contains("collection value") && !c.contains("collection's value")),
+        "{conflicts:?}"
+    );
+    assert!(
+        conflicts
+            .iter()
+            .any(|c| c.contains("globals value was dropped")),
+        "{conflicts:?}"
+    );
+}
+
+#[test]
+fn existing_secrets_file_with_a_problem_is_refused() {
+    let (_tmp, root, inputs) = sample();
+    let bad = "vars = \"oops\"\n";
+    fs::write(root.join(".local/secrets/staging.toml"), bad).unwrap();
+    let path = write_globals(&inputs, &[("apiToken", "g-tok"), ("newVar", "1")]);
+    let import = EnvImport::prepare(&[path]).unwrap();
+    let mut col = Collection::load(&root).unwrap();
+    let local_before = fs::read(root.join("environments/local.toml")).unwrap();
+    let toml_before = fs::read(root.join("collection.toml")).unwrap();
+
+    let err = import.apply(&mut col).unwrap_err();
+
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData, "{err}");
+    assert_eq!(
+        fs::read_to_string(root.join(".local/secrets/staging.toml")).unwrap(),
+        bad
+    );
+    assert_eq!(
+        fs::read(root.join("environments/local.toml")).unwrap(),
+        local_before
+    );
+    assert_eq!(fs::read(root.join("collection.toml")).unwrap(), toml_before);
+}
+
+/// Ruling T13a: a new environment's secrets are written before the
+/// environment, so a failed write never leaves it declaring lost secrets.
+#[cfg(unix)]
+#[test]
+fn new_env_secrets_are_written_before_the_env() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_tmp, root, _inputs) = sample();
+    let import = EnvImport::prepare(&[fixture("secrets.postman_environment.json")]).unwrap();
+    let mut col = Collection::load(&root).unwrap();
+    let envs = root.join("environments");
+    fs::set_permissions(&envs, fs::Permissions::from_mode(0o555)).unwrap();
+
+    let result = import.apply(&mut col);
+    fs::set_permissions(&envs, fs::Permissions::from_mode(0o755)).unwrap();
+
+    assert!(result.is_err());
+    assert!(!root.join("environments/staging-2.toml").exists());
+    assert!(root.join(".local/secrets/staging-2.toml").exists());
 }

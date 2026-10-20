@@ -197,7 +197,12 @@ impl PostmanImport {
             .into_iter()
             .map(|name| (name, merged.get(name).map_or("", String::as_str)))
             .collect();
-        let (mut out, conflicts) = environments_out(&self.environments, &self.secrets, &shared);
+        let (mut out, conflicts, _) = environments_out(
+            &self.environments,
+            &self.secrets,
+            &shared,
+            SharedFrom::Collection,
+        );
         if out.is_empty() && !shared.is_empty() {
             out.push(EnvOut {
                 file_name: DEFAULT_ENV.to_string(),
@@ -319,14 +324,40 @@ pub(crate) fn conflict(message: String, context: Option<String>) -> ReportEntry 
     }
 }
 
-/// Ruling T12a: environment `env` defines `name` itself, so the collection's
+/// Where a shared (collection-scope) secret's value came from, for the report.
+#[derive(Clone, Copy)]
+pub(crate) enum SharedFrom {
+    Collection,
+    Globals,
+}
+
+/// Ruling T12a: environment `env` defines `name` itself, so the shared
 /// value was not copied there. Never carries a value.
-pub(crate) fn shadowed(name: &str, env: &str, context: Option<String>) -> ReportEntry {
+pub(crate) fn shadowed(
+    name: &str,
+    env: &str,
+    from: SharedFrom,
+    context: Option<String>,
+) -> ReportEntry {
+    let whose = match from {
+        SharedFrom::Collection => "the collection's value",
+        SharedFrom::Globals => "the globals value",
+    };
     conflict(
-        format!(
-            "`{name}`: environment {env} defines its own value; the collection's value was not copied there"
-        ),
+        format!("`{name}`: environment {env} defines its own value; {whose} was not copied there"),
         context,
+    )
+}
+
+/// Ruling T12a: no environment took the shared value of `name`.
+pub(crate) fn dropped(name: &str, from: SharedFrom) -> ReportEntry {
+    let noun = match from {
+        SharedFrom::Collection => "collection",
+        SharedFrom::Globals => "globals",
+    };
+    conflict(
+        format!("`{name}`'s {noun} value was dropped: every environment defines its own"),
+        None,
     )
 }
 
@@ -358,12 +389,15 @@ pub(crate) fn report_entries(items: &[ReportItem], paths: &[RelPath]) -> Vec<Rep
 /// secret it doesn't define itself. Also returns a `VariableConflict` entry
 /// for each environment that keeps its own value of a shared secret (Ruling
 /// T12a), and one more when that leaves a shared value in no environment.
+/// `from` names where `shared` came from in those entries. Also returns the
+/// `shared` names some environment took.
 /// No environments → no entries; the caller decides where `shared` goes.
 pub(crate) fn environments_out<'a>(
     environments: &'a [PmEnvironment],
     secrets: &'a [SecretCandidate],
     shared: &[(&'a str, &'a str)],
-) -> (Vec<EnvOut<'a>>, Vec<ReportEntry>) {
+    from: SharedFrom,
+) -> (Vec<EnvOut<'a>>, Vec<ReportEntry>, Vec<&'a str>) {
     let owners = candidate_owners(environments, secrets);
     let mut conflicts: Vec<ReportEntry> = Vec::new();
     let mut placed: Vec<&str> = Vec::new();
@@ -384,10 +418,12 @@ pub(crate) fn environments_out<'a>(
             // The environment's own value of a name wins there (Postman priority).
             for &(name, value) in shared {
                 if env.vars.contains_key(name) {
-                    conflicts.push(shadowed(name, &env.name, context.clone()));
+                    conflicts.push(shadowed(name, &env.name, from, context.clone()));
                 } else {
                     env_secrets.push((name, value));
-                    placed.push(name);
+                    if !placed.contains(&name) {
+                        placed.push(name);
+                    }
                 }
             }
             EnvOut {
@@ -401,16 +437,11 @@ pub(crate) fn environments_out<'a>(
     if !out.is_empty() {
         for &(name, _) in shared {
             if !placed.contains(&name) {
-                conflicts.push(conflict(
-                    format!(
-                        "`{name}`'s collection value was dropped: every environment defines its own"
-                    ),
-                    None,
-                ));
+                conflicts.push(dropped(name, from));
             }
         }
     }
-    (out, conflicts)
+    (out, conflicts, placed)
 }
 
 /// An environment's file name before de-duplication: its slug, or

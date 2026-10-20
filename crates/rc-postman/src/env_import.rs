@@ -14,8 +14,8 @@ use rc_core::report::ReportEntry;
 
 use crate::collection::unique;
 use crate::import::{
-    EnvOut, collection_secrets, conflict, env_base, environments_out, read_extras, report_entries,
-    secret_moved, shadowed,
+    EnvOut, SharedFrom, collection_secrets, conflict, dropped, env_base, environments_out,
+    read_extras, report_entries, secret_moved, shadowed,
 };
 use crate::{
     PmEnvironment, PostmanError, ReportItem, ReportKind, SecretCandidate, secret_candidates,
@@ -100,45 +100,59 @@ impl EnvImport {
     pub fn apply(&self, col: &mut Collection) -> io::Result<EnvImportSummary> {
         let plan = self.plan(col);
 
-        // Pre-check every target; any failure writes nothing.
+        // Pre-check every target against the disk; any failure writes
+        // nothing. New files must be absent and never recorded (as `save_*`
+        // requires); a file that appeared since the load → `ChangedOnDisk`.
         for env in &plan.new_envs {
             for rel in [
                 Collection::environment_file(&env.file_name)?,
                 Collection::secrets_file(&env.file_name)?,
             ] {
-                if fingerprint_file(&rel.to_path(&col.root))?.is_some() {
+                if col.fingerprint(&rel).is_some()
+                    || fingerprint_file(&rel.to_path(&col.root))?.is_some()
+                {
                     return Err(io::Error::other(ChangedOnDisk(rel)));
                 }
             }
         }
         for (env, _) in &plan.existing {
+            let secrets = Collection::secrets_file(&env.name)?;
+            // A secrets file that failed to load would lose its entries.
+            if col.problems.iter().any(|p| p.path == secrets) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("{} is malformed, not overwriting", secrets.as_str()),
+                ));
+            }
             col.ensure_unchanged(&Collection::environment_file(&env.name)?)?;
-            col.ensure_unchanged(&Collection::secrets_file(&env.name)?)?;
+            col.ensure_unchanged(&secrets)?;
         }
         if plan.meta.is_some() {
             col.ensure_unchanged(&RelPath::from(COLLECTION_FILE))?;
         }
 
-        // Environments, their secrets, existing environments' secret
-        // declarations, then `collection.toml`.
+        // New environments (each one's secrets before its file, Ruling
+        // T13a, so a failed write never leaves an environment declaring
+        // secrets whose values were lost), then existing environments'
+        // secrets and declarations, in the same order, then `collection.toml`.
         for env in &plan.new_envs {
+            if !env.secrets.is_empty() {
+                let values: IndexMap<String, String> = env
+                    .secrets
+                    .iter()
+                    .map(|(n, v)| (n.to_string(), v.to_string()))
+                    .collect();
+                col.save_secrets(&env.file_name, &values)?;
+            }
             col.save_environment(&Environment {
                 name: env.file_name.clone(),
                 vars: env.vars.clone(),
                 secret_names: env.secrets.iter().map(|s| s.0.to_string()).collect(),
             })?;
         }
-        for env in plan.new_envs.iter().filter(|e| !e.secrets.is_empty()) {
-            let values: IndexMap<String, String> = env
-                .secrets
-                .iter()
-                .map(|(n, v)| (n.to_string(), v.to_string()))
-                .collect();
-            col.save_secrets(&env.file_name, &values)?;
-        }
         for (env, secrets) in &plan.existing {
-            col.save_environment(env)?;
             col.save_secrets(&env.name, secrets)?;
+            col.save_environment(env)?;
         }
         if let Some(meta) = &plan.meta {
             col.save_collection_meta(meta)?;
@@ -175,8 +189,12 @@ impl EnvImport {
             .map(|n| (n, self.globals[n].as_str()))
             .collect();
 
-        let (mut new_envs, conflicts) =
-            environments_out(&self.environments, &self.secrets, &shared);
+        let (mut new_envs, conflicts, mut placed) = environments_out(
+            &self.environments,
+            &self.secrets,
+            &shared,
+            SharedFrom::Globals,
+        );
         report.extend(conflicts);
 
         // R21: a taken file name is renamed `<n>-2`, `<n>-3`, … The base is
@@ -204,10 +222,6 @@ impl EnvImport {
         // environments (each one that doesn't define the name itself), or to
         // a new `default` when the collection has none (R19).
         let mut existing = Vec::new();
-        let mut placed: Vec<&str> = new_envs
-            .iter()
-            .flat_map(|e| e.secrets.iter().map(|s| s.0))
-            .collect();
         if new_envs.is_empty() && !shared.is_empty() {
             if col.environments.is_empty() {
                 new_envs.push(EnvOut {
@@ -225,7 +239,12 @@ impl EnvImport {
                 let mut added = Vec::new();
                 for &(name, value) in &shared {
                     if env.vars.contains_key(name) || env.secret_names.iter().any(|s| s == name) {
-                        report.push(shadowed(name, &env.name, context.clone()));
+                        report.push(shadowed(
+                            name,
+                            &env.name,
+                            SharedFrom::Globals,
+                            context.clone(),
+                        ));
                     } else {
                         updated.secret_names.push(name.to_string());
                         secrets.insert(name.to_string(), value.to_string());
@@ -247,10 +266,7 @@ impl EnvImport {
             }
             for &(name, _) in &shared {
                 if !placed.contains(&name) {
-                    report.push(conflict(
-                        format!("`{name}`'s globals value was dropped: every environment defines its own"),
-                        None,
-                    ));
+                    report.push(dropped(name, SharedFrom::Globals));
                 }
             }
         }
@@ -294,8 +310,9 @@ impl EnvImport {
 }
 
 /// R21: `name` is taken by a loaded environment or secrets, or by an
-/// `environments/<n>.toml` or `.local/secrets/<n>.toml` that is recorded or
-/// on disk (an unreadable one counts as taken).
+/// `environments/<n>.toml` or `.local/secrets/<n>.toml` the load recorded or
+/// failed to read. In memory only: the dialog calls this on the UI thread;
+/// `apply`'s pre-check catches a file that appeared since the load.
 fn name_taken(col: &Collection, name: &str) -> bool {
     if col.environments.iter().any(|e| e.name == name) || col.secrets.contains_key(name) {
         return true;
@@ -307,8 +324,7 @@ fn name_taken(col: &Collection, name: &str) -> bool {
         // An invalid name is refused by `apply`'s pre-check.
         return false;
     };
-    [env, secrets].iter().any(|rel| {
-        col.fingerprint(rel).is_some()
-            || !matches!(fingerprint_file(&rel.to_path(&col.root)), Ok(None))
-    })
+    [env, secrets]
+        .iter()
+        .any(|rel| col.fingerprint(rel).is_some() || col.problems.iter().any(|p| &p.path == rel))
 }
