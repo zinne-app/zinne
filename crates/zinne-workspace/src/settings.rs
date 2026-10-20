@@ -94,6 +94,8 @@ pub struct Settings {
     pub theme: ThemeChoice,
     pub dock: DockSide,
     pub sidebar_visible: bool,
+    /// The History panel under the sidebar.
+    pub history_visible: bool,
     /// Most recent first. Stored as strings, so a non-UTF-8 path is saved
     /// lossily (invalid bytes become U+FFFD).
     pub recent_collections: Vec<PathBuf>,
@@ -107,6 +109,7 @@ impl Default for Settings {
             theme: ThemeChoice::System,
             dock: DockSide::Right,
             sidebar_visible: true,
+            history_visible: false,
             recent_collections: Vec::new(),
             http: HttpPrefs::default(),
             scripts: ScriptPrefs::default(),
@@ -121,6 +124,7 @@ struct FileSettings {
     theme: ThemeChoice,
     dock: DockSide,
     sidebar_visible: bool,
+    history_visible: bool,
     recent_collections: Vec<String>,
     http: FileHttp,
     /// Only values that differ from the defaults are written (R10).
@@ -188,6 +192,7 @@ impl From<&Settings> for FileSettings {
             theme: s.theme,
             dock: s.dock,
             sidebar_visible: s.sidebar_visible,
+            history_visible: s.history_visible,
             recent_collections: s.recent_collections.iter().map(|p| lossy(p)).collect(),
             http: FileHttp::from(&s.http),
             scripts: FileScripts::from(&s.scripts),
@@ -217,6 +222,7 @@ impl From<FileSettings> for Settings {
             theme: f.theme,
             dock: f.dock,
             sidebar_visible: f.sidebar_visible,
+            history_visible: f.history_visible,
             recent_collections: f
                 .recent_collections
                 .into_iter()
@@ -365,7 +371,13 @@ impl Schema for SettingsSchema {
         match path {
             [] => matches!(
                 key,
-                "theme" | "dock" | "sidebar_visible" | "recent_collections" | "http" | "scripts"
+                "theme"
+                    | "dock"
+                    | "sidebar_visible"
+                    | "history_visible"
+                    | "recent_collections"
+                    | "http"
+                    | "scripts"
             ),
             ["scripts"] => matches!(key, "timeout_ms" | "memory_mb"),
             ["http"] => matches!(
@@ -385,6 +397,7 @@ impl Schema for SettingsSchema {
             ([], "theme") => item.as_str() == Some("system"),
             ([], "dock") => item.as_str() == Some("right"),
             ([], "sidebar_visible") => item.as_bool() == Some(true),
+            ([], "history_visible") => item.as_bool() == Some(false),
             ([], "recent_collections") => item.as_array().is_some_and(|a| a.is_empty()),
             (["http"], "timeout_ms") => item.as_integer() == Some(DEFAULT_TIMEOUT_MS as i64),
             (["http"], "proxy") => item.as_str() == Some("system"),

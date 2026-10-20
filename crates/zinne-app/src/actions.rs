@@ -50,6 +50,8 @@ actions!(
         ClearRequestHistory,
         BackToLatest,
         OpenAsDraft,
+        ToggleHistory,
+        ClearAllHistory,
         Quit,
     ]
 );
@@ -100,6 +102,8 @@ pub fn action_for(id: CommandId) -> Box<dyn Action> {
         CommandId::ClearRequestHistory => Box::new(ClearRequestHistory),
         CommandId::BackToLatest => Box::new(BackToLatest),
         CommandId::OpenAsDraft => Box::new(OpenAsDraft),
+        CommandId::ToggleHistory => Box::new(ToggleHistory),
+        CommandId::ClearAllHistory => Box::new(ClearAllHistory),
         CommandId::Quit => Box::new(Quit),
     }
 }

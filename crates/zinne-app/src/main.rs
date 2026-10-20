@@ -11,8 +11,9 @@ use zinne_app::model::{RunnerGlobal, WorkspaceModel};
 use zinne_app::shell::Shell;
 use zinne_app::startup::{StartupEnv, StartupProbe, startup_settings};
 use zinne_app::theme::load_themes;
+use zinne_history::HistoryHandle;
 use zinne_workspace::runs::Runner;
-use zinne_workspace::settings::Settings;
+use zinne_workspace::settings::{Settings, default_history_path};
 use zinne_workspace::workspace::Workspace;
 
 fn main() {
@@ -29,6 +30,7 @@ fn main() {
             load_themes(cx);
             cx.bind_keys(keymap());
             cx.bind_keys(zinne_app::sidebar::key_bindings());
+            cx.bind_keys(zinne_app::history::panel::key_bindings());
             cx.bind_keys(zinne_app::response::history_tab::key_bindings());
             cx.bind_keys(zinne_app::openapi::sync_key_bindings());
             cx.bind_keys(zinne_app::postman::key_bindings());
@@ -40,7 +42,13 @@ fn main() {
                 // not part of a cold start.
                 cx.set_global(StartupProbe::new(started, env.open.is_some()));
             }
-            let model = cx.new(|_| WorkspaceModel::new(Workspace::new(start.settings), start.path));
+            let mut workspace = Workspace::new(start.settings);
+            // Only the path is wired here: the file is opened on first use,
+            // after the first frame.
+            if let Some(path) = default_history_path() {
+                workspace.set_history(HistoryHandle::new(path));
+            }
+            let model = cx.new(|_| WorkspaceModel::new(workspace, start.path));
             let bounds = Bounds::centered(None, size(px(1200.), px(800.)), cx);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),

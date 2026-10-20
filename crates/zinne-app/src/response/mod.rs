@@ -255,6 +255,7 @@ impl ResponseDock {
         self.model.update(cx, |m, cx| {
             if let Some(key) = m.ws.active_tab().and_then(|t| m.ws.history_key(t)) {
                 m.ws.clear_request_history(&key);
+                m.history_changed(cx);
                 cx.notify();
             }
         });

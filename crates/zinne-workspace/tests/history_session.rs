@@ -2,7 +2,7 @@ mod common;
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use bytes::Bytes;
 use tempfile::TempDir;
@@ -14,7 +14,7 @@ use zinne_http::{HttpResponse, PreparedBody, PreparedRequest};
 use zinne_runner::RunResult;
 use zinne_testserver::TestServer;
 use zinne_workspace::history::{
-    HistoryKey, SESSION_BODY_BUDGET, SESSION_PER_REQUEST, SessionHistory, SessionSend,
+    HistoryKey, SESSION_BODY_BUDGET, SESSION_PER_REQUEST, SessionHistory, SessionSend, ago,
 };
 use zinne_workspace::sent_mask::{MASK, SentMask};
 use zinne_workspace::settings::{ProxyPref, Settings};
@@ -693,4 +693,16 @@ async fn draft_saved_then_closed_in_flight_lands_on_the_request() {
     let rows = list(&s.h);
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].meta.owner, Owner::Request("late2.toml".into()));
+}
+
+#[test]
+fn ago_buckets() {
+    let now = SystemTime::UNIX_EPOCH + Duration::from_secs(10_000_000);
+    let back = |secs: u64| ago(now, now - Duration::from_secs(secs));
+    assert_eq!(back(30), "just now");
+    assert_eq!(back(5 * 60), "5 min ago");
+    assert_eq!(back(3 * 3600), "3 h ago");
+    assert_eq!(back(2 * 86400), "2 d ago");
+    // A clock that went backwards is not in the future.
+    assert_eq!(ago(now, now + Duration::from_secs(60)), "just now");
 }

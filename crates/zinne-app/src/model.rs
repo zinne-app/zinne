@@ -9,10 +9,12 @@ use std::time::Duration;
 
 use gpui_kit::{AppContext as _, AsyncApp, Context, EventEmitter, Global, Task, WeakEntity};
 use zinne_core::collection::{Collection, Folder, LoadError, Node, RelPath};
+use zinne_history::Owner;
 use zinne_openapi::{ApplySummary, Choices, SyncPlan};
 use zinne_postman::{EnvImport, EnvImportSummary};
 use zinne_workspace::disk::DiskSnapshot;
 use zinne_workspace::env_edit::EnvEdit;
+use zinne_workspace::history::HistoryKey;
 use zinne_workspace::runs::{RunTicket, Runner, RuntimeSave};
 use zinne_workspace::settings::Settings;
 use zinne_workspace::workspace::{
@@ -144,6 +146,10 @@ pub enum ModelEvent {
     /// Opening a saved send, or turning it into a draft, hit something the
     /// user should read; `error` picks the notification's kind.
     HistoryNote { message: String, error: bool },
+    /// The saved history changed (a send was recorded, something was
+    /// cleared, rows were re-keyed or detached): panels showing it list it
+    /// again.
+    HistoryChanged,
 }
 
 impl EventEmitter<ModelEvent> for WorkspaceModel {}
@@ -465,6 +471,7 @@ impl WorkspaceModel {
                         m.reload_next(c, Vec::new());
                     }
                     cx.emit(ModelEvent::SaveFinished { tab, result });
+                    m.history_changed(cx);
                     cx.notify();
                 }
                 m.next_disk_op(cx);
@@ -638,6 +645,7 @@ impl WorkspaceModel {
                         collection: c,
                         result,
                     });
+                    m.history_changed(cx);
                     cx.notify();
                 }
                 m.next_disk_op(cx);
@@ -872,9 +880,68 @@ impl WorkspaceModel {
                     this.update(cx, |_, cx| cx.emit(ModelEvent::HistorySaveFailed { error }))
                         .ok();
                 }
+                this.update(cx, |_, cx| cx.emit(ModelEvent::HistoryChanged))
+                    .ok();
             }
         })
         .detach();
+    }
+
+    /// Tell panels showing the saved history that it changed (when there is
+    /// one).
+    pub(crate) fn history_changed(&self, cx: &mut Context<Self>) {
+        if self.ws.history().is_some() {
+            cx.emit(ModelEvent::HistoryChanged);
+        }
+    }
+
+    /// Forget all history: every session list now, the saved file on its
+    /// worker. A failure to clear the file is reported as a
+    /// [`ModelEvent::HistoryNote`]; the file is cleared or recreated even when
+    /// it could not be read.
+    pub fn clear_all_history(&mut self, cx: &mut Context<Self>) {
+        let rx = self.ws.clear_all_history();
+        cx.notify();
+        let Some(rx) = rx else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let done = cx.background_spawn(async move { rx.recv() }).await;
+            this.update(cx, |_, cx| {
+                match done {
+                    Ok(Err(e)) => cx.emit(ModelEvent::HistoryNote {
+                        message: format!("History couldn't be cleared: {e}"),
+                        error: true,
+                    }),
+                    Err(_) => cx.emit(ModelEvent::HistoryNote {
+                        message: "History couldn't be cleared: the history worker stopped."
+                            .to_string(),
+                        error: true,
+                    }),
+                    Ok(Ok(())) => {}
+                }
+                cx.emit(ModelEvent::HistoryChanged);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Forget every saved send of the request at `root` / `owner`, and its
+    /// session list when the collection is open.
+    pub fn clear_history_of(&mut self, root: PathBuf, owner: Owner, cx: &mut Context<Self>) {
+        match self.ws.collection_at(&root) {
+            Some(collection) => self
+                .ws
+                .clear_request_history(&HistoryKey { collection, owner }),
+            None => {
+                if let Some(h) = self.ws.history() {
+                    h.clear_owner(root, owner);
+                }
+            }
+        }
+        cx.notify();
+        self.history_changed(cx);
     }
 
     /// Open saved send `id` in a read-only tab. It is read on the history

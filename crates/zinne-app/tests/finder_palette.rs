@@ -254,6 +254,7 @@ fn applicability_rule() {
         has_openapi: false,
         viewing_send: false,
         read_only: false,
+        history_row: false,
     };
     let running = Situation {
         running: true,

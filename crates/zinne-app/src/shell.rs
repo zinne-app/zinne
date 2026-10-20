@@ -26,12 +26,13 @@ use zinne_workspace::settings::{DockSide, Settings, ThemeChoice};
 use zinne_workspace::workspace::{CollectionId, Conflict, RunState, TabId, WorkspaceError};
 
 use crate::actions::{
-    BackToLatest, Cancel, ClearCookies, ClearRequestHistory, ClearRuntimeValues, CloseTab,
-    CommandPalette, CopyAsCurl, EditEnvironment, FindRequest, FocusUrl, ImportOpenApi,
+    BackToLatest, Cancel, ClearAllHistory, ClearCookies, ClearRequestHistory, ClearRuntimeValues,
+    CloseTab, CommandPalette, CopyAsCurl, EditEnvironment, FindRequest, FocusUrl, ImportOpenApi,
     ImportPostmanCollection, ImportPostmanEnvironment, NewRequest, NewRequestFromCurl, NextTab,
     OpenAsDraft, OpenCollection, PrevTab, Quit, ReloadFromDisk, Save, SaveAs, Send, ShowConsole,
     ShowCookies, ShowRequestHistory, SwitchEnvironment, ThemeFrappe, ThemeLatte, ThemeMacchiato,
-    ThemeMocha, ThemeSystem, ToggleDockSide, ToggleSidebar, UpdateFromOpenApi, key_label,
+    ThemeMocha, ThemeSystem, ToggleDockSide, ToggleHistory, ToggleSidebar, UpdateFromOpenApi,
+    key_label,
 };
 use crate::cookies::{CookiesView, clear_cookies};
 use crate::curl::{CurlDialog, copy_as_curl};
@@ -43,6 +44,7 @@ use crate::env::editor::EnvEditor;
 use crate::env::switcher::EnvSwitcher;
 use crate::finder::Finder;
 use crate::history::entry::HistoryEntryView;
+use crate::history::panel::{HistoryPanel, confirm_clear_all};
 use crate::model::{ModelEvent, WorkspaceModel};
 use crate::openapi::{ImportDialog, ReadingSpec, SyncView, prepare, updated_message};
 use crate::palette::Palette;
@@ -57,6 +59,8 @@ use crate::sidebar::Sidebar;
 use crate::theme::apply_theme;
 
 const SIDEBAR_WIDTH: f32 = 240.;
+/// The History panel's height under the sidebar's tree.
+const HISTORY_PANEL_HEIGHT: f32 = 220.;
 /// How many recent collections the empty state lists.
 const RECENT_SHOWN: usize = 5;
 
@@ -68,6 +72,7 @@ pub struct Shell {
     url_bar: Entity<UrlBar>,
     request_editor: Entity<RequestEditor>,
     history_entry: Entity<HistoryEntryView>,
+    history_panel: Entity<HistoryPanel>,
     response_dock: Entity<ResponseDock>,
     env_switcher: Entity<EnvSwitcher>,
     finder: Option<WeakEntity<Finder>>,
@@ -101,6 +106,15 @@ impl Shell {
         let url_bar = cx.new(|cx| UrlBar::new(model.clone(), window, cx));
         let request_editor = cx.new(|cx| RequestEditor::new(model.clone(), window, cx));
         let history_entry = cx.new(|cx| HistoryEntryView::new(model.clone(), cx));
+        let history_panel = cx.new(|cx| HistoryPanel::new(model.clone(), cx));
+        if model.read(cx).ws.settings().history_visible {
+            // Remembered as shown: the file is first read once the window has
+            // drawn, so it stays out of the cold start.
+            let panel = history_panel.clone();
+            window.on_next_frame(move |_, cx| {
+                panel.update(cx, |p, cx| p.set_visible(true, cx));
+            });
+        }
         let response_dock = cx.new(|cx| ResponseDock::new(model.clone(), window, cx));
         let env_switcher = cx.new(|cx| EnvSwitcher::new(model.clone(), window, cx));
         let subscriptions = vec![
@@ -154,6 +168,7 @@ impl Shell {
             url_bar,
             request_editor,
             history_entry,
+            history_panel,
             response_dock,
             env_switcher,
             finder: None,
@@ -188,6 +203,10 @@ impl Shell {
 
     pub fn history_entry(&self) -> &Entity<HistoryEntryView> {
         &self.history_entry
+    }
+
+    pub fn history_panel(&self) -> &Entity<HistoryPanel> {
+        &self.history_panel
     }
 
     pub fn response_dock(&self) -> &Entity<ResponseDock> {
@@ -268,6 +287,7 @@ impl Shell {
             self.sidebar.clone(),
             self.response_dock.clone(),
             self.focus.clone(),
+            self.history_panel.read(cx).is_focused(window, cx),
             window,
             cx,
         );
@@ -337,9 +357,14 @@ impl Shell {
     fn clear_request_history(
         &mut self,
         _: &ClearRequestHistory,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // On a History panel row it clears that row's request.
+        if self.history_panel.read(cx).is_focused(window, cx) {
+            self.history_panel.update(cx, |p, cx| p.clear_selected(cx));
+            return;
+        }
         self.response_dock
             .update(cx, |dock, cx| dock.clear_history(cx));
     }
@@ -986,6 +1011,32 @@ impl Shell {
         self.update_settings(window, cx, |s| s.sidebar_visible = !s.sidebar_visible);
     }
 
+    /// Show or hide the History panel. Showing it focuses its list; hiding
+    /// it hands focus back to the active tab's editor.
+    fn toggle_history(&mut self, _: &ToggleHistory, window: &mut Window, cx: &mut Context<Self>) {
+        let show = !self.model.read(cx).ws.settings().history_visible;
+        self.history_panel
+            .update(cx, |p, cx| p.set_visible(show, cx));
+        if show {
+            self.history_panel.focus_handle(cx).focus(window, cx);
+        } else if self.history_panel.read(cx).is_focused(window, cx) {
+            match self.active_tab(cx).filter(|&t| !self.is_read_only(t, cx)) {
+                Some(_) => self.url_bar.update(cx, |bar, cx| bar.focus_url(window, cx)),
+                None => self.focus.focus(window, cx),
+            }
+        }
+        self.update_settings(window, cx, |s| s.history_visible = show);
+    }
+
+    fn clear_all_history(
+        &mut self,
+        _: &ClearAllHistory,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        confirm_clear_all(self.model.clone(), window, cx);
+    }
+
     fn toggle_dock_side(
         &mut self,
         _: &ToggleDockSide,
@@ -1201,7 +1252,22 @@ impl Render for Shell {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let has_collection = !self.model.read(cx).ws.collections().is_empty();
         crate::startup::shell_rendered(has_collection, cx);
-        let sidebar_visible = self.model.read(cx).ws.settings().sidebar_visible;
+        let (sidebar_visible, history_visible) = {
+            let settings = self.model.read(cx).ws.settings();
+            (settings.sidebar_visible, settings.history_visible)
+        };
+        let left = match (sidebar_visible, history_visible) {
+            (true, true) => v_resizable("left")
+                .child(resizable_panel().child(self.sidebar.clone()))
+                .child(
+                    resizable_panel()
+                        .size(px(HISTORY_PANEL_HEIGHT))
+                        .child(self.history_panel.clone()),
+                )
+                .into_any_element(),
+            (false, true) => self.history_panel.clone().into_any_element(),
+            _ => self.sidebar.clone().into_any_element(),
+        };
         let theme = cx.theme();
         let (background, foreground) = (theme.background, theme.foreground);
         v_flex()
@@ -1212,6 +1278,8 @@ impl Render for Shell {
             .bg(background)
             .text_color(foreground)
             .on_action(cx.listener(Self::toggle_sidebar))
+            .on_action(cx.listener(Self::toggle_history))
+            .on_action(cx.listener(Self::clear_all_history))
             .on_action(cx.listener(Self::toggle_dock_side))
             .on_action(cx.listener(Self::send))
             .on_action(cx.listener(Self::cancel))
@@ -1265,8 +1333,8 @@ impl Render for Shell {
                         .child(
                             resizable_panel()
                                 .size(px(SIDEBAR_WIDTH))
-                                .visible(sidebar_visible)
-                                .child(self.sidebar.clone()),
+                                .visible(sidebar_visible || history_visible)
+                                .child(left),
                         )
                         .child(resizable_panel().child(self.render_main(cx))),
                 ),

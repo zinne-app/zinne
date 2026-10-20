@@ -256,3 +256,27 @@ fn history_path_rules() {
     );
     assert_eq!(history_path(None, None), None);
 }
+
+#[test]
+fn history_visible_round_trips() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("settings.toml");
+    let mut s = Settings::default();
+    assert!(!s.history_visible);
+    s.history_visible = true;
+    s.save(&path).unwrap();
+    assert!(
+        fs::read_to_string(&path)
+            .unwrap()
+            .contains("history_visible = true")
+    );
+    assert!(Settings::load(&path).unwrap().history_visible);
+
+    // A hand-written file keeps its own formatting around the new key.
+    let text = HANDWRITTEN.replace("extra = 1", "history_visible = true\nextra = 1");
+    fs::write(&path, &text).unwrap();
+    let loaded = Settings::load(&path).unwrap();
+    assert!(loaded.history_visible);
+    loaded.save(&path).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), text);
+}

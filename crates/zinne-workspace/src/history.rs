@@ -467,3 +467,16 @@ impl SessionHistory {
         self.lists.clear();
     }
 }
+
+/// How long before `now` something happened, for the History panel:
+/// `just now` (under a minute), `{n} min ago`, `{n} h ago`, `{n} d ago`.
+/// A time after `now` counts as `just now`.
+pub fn ago(now: SystemTime, at: SystemTime) -> String {
+    let secs = now.duration_since(at).map(|d| d.as_secs()).unwrap_or(0);
+    match secs {
+        0..=59 => "just now".to_string(),
+        60..=3599 => format!("{} min ago", secs / 60),
+        3600..=86399 => format!("{} h ago", secs / 3600),
+        _ => format!("{} d ago", secs / 86400),
+    }
+}

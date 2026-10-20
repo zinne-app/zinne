@@ -1031,7 +1031,7 @@ pub(crate) fn message_element(id: &'static str, text: SharedString) -> impl Into
         .child(text)
 }
 
-fn confirm_footer(ok: &'static str) -> impl IntoElement {
+pub(crate) fn confirm_footer(ok: &'static str) -> impl IntoElement {
     DialogFooter::new()
         .child(DialogClose::new().trigger(|b| b.label("Cancel")))
         .child(DialogAction::new().child(Button::new("confirm").danger().label(ok)))

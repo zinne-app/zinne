@@ -50,6 +50,8 @@ pub struct Situation {
     pub viewing_send: bool,
     /// The active tab is a read-only history tab.
     pub read_only: bool,
+    /// Focus was in the History panel's list when the palette opened.
+    pub history_row: bool,
 }
 
 impl Situation {
@@ -77,6 +79,7 @@ impl Situation {
             has_openapi: current_collection(ws).is_some_and(|c| !ws.openapi_sources(c).is_empty()),
             viewing_send,
             read_only: active.is_some_and(|t| t.history_entry.is_some()),
+            history_row: false,
         }
     }
 }
@@ -86,9 +89,11 @@ impl Situation {
 pub fn applies(id: CommandId, s: Situation) -> bool {
     use CommandId::*;
     match id {
-        Send | Save | SaveAs | CopyAsCurl | FocusUrl | ShowRequestHistory | ClearRequestHistory => {
+        Send | Save | SaveAs | CopyAsCurl | FocusUrl | ShowRequestHistory => {
             s.has_tab && !s.read_only
         }
+        // On a History panel row it clears that row's request.
+        ClearRequestHistory => (s.has_tab && !s.read_only) || s.history_row,
         CloseTab | NextTab | PrevTab | FindInBody | ShowConsole => s.has_tab,
         OpenAsDraft => s.has_tab && s.read_only,
         BackToLatest => s.has_tab && s.viewing_send,
@@ -113,6 +118,8 @@ pub fn applies(id: CommandId, s: Situation) -> bool {
         FindRequest
         | CommandPalette
         | ToggleSidebar
+        | ToggleHistory
+        | ClearAllHistory
         | ToggleDockSide
         | OpenCollection
         | ThemeSystem
@@ -173,6 +180,8 @@ pub struct Palette {
     /// Highlight the top row on the next render (the query changed).
     select_top: bool,
     restore: FocusHandle,
+    /// The History panel's list had focus when the palette opened.
+    history_row: bool,
     _observe: Vec<Subscription>,
 }
 
@@ -184,6 +193,7 @@ impl Palette {
         sidebar: Entity<Sidebar>,
         dock: Entity<ResponseDock>,
         restore: FocusHandle,
+        history_row: bool,
         window: &mut Window,
         cx: &mut App,
     ) -> Entity<Self> {
@@ -208,6 +218,7 @@ impl Palette {
             matches: Vec::new(),
             select_top: true,
             restore: restore.clone(),
+            history_row,
         });
         palette.update(cx, |p, cx| p.set_query("", cx));
         open_command_dialog("palette", palette.clone(), state, restore, window, cx);
@@ -216,11 +227,14 @@ impl Palette {
 
     /// The listed commands, best match first.
     pub fn rows(&self, cx: &App) -> Vec<PaletteRow> {
-        let situation = Situation::of(
-            &self.model.read(cx).ws,
-            self.sidebar.read(cx),
-            self.dock.read(cx).viewing().is_some(),
-        );
+        let situation = Situation {
+            history_row: self.history_row,
+            ..Situation::of(
+                &self.model.read(cx).ws,
+                self.sidebar.read(cx),
+                self.dock.read(cx).viewing().is_some(),
+            )
+        };
         self.matches
             .iter()
             .map(|(id, indices)| {
