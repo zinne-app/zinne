@@ -12,8 +12,9 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
     App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement,
-    ParentElement as _, PathPromptOptions, Render, SharedString, Styled as _, Subscription, Task,
-    TestSupportExt as _, WeakEntity, Window, div, prelude::FluentBuilder as _, px,
+    KeyBinding, NoAction, ParentElement as _, PathPromptOptions, Render, SharedString, Styled as _,
+    Subscription, Task, TestSupportExt as _, WeakEntity, Window, div, prelude::FluentBuilder as _,
+    px,
 };
 use rc_postman::{ImportResult, ImportSummary, PostmanError, PostmanImport, SecretCandidate};
 use rc_workspace::workspace::CollectionId;
@@ -25,6 +26,14 @@ use crate::openapi::{default_destination, valid_folder_name};
 use crate::report::ReportView;
 use crate::shell::Shell;
 use crate::sidebar::message_element;
+
+const BUTTONS_CONTEXT: &str = "PostmanButtons";
+
+/// Around Choose… and Add environments… Enter is unbound, so it presses the
+/// focused button instead of the dialog's Import.
+pub fn key_bindings() -> Vec<KeyBinding> {
+    vec![KeyBinding::new("enter", NoAction, Some(BUTTONS_CONTEXT))]
+}
 
 /// The id of the `Reading <file>…` notification.
 pub(crate) struct ReadingPostman;
@@ -176,7 +185,7 @@ impl PostmanImportDialog {
     }
 
     /// The secret candidates with the user's choices.
-    pub fn secrets(&self, _: &App) -> Vec<SecretCandidate> {
+    pub fn secrets(&self) -> Vec<SecretCandidate> {
         self.import.secrets.clone()
     }
 
@@ -408,6 +417,7 @@ impl Render for PostmanImportDialog {
             .child("Destination")
             .child(
                 h_flex()
+                    .key_context(BUTTONS_CONTEXT)
                     .gap_2()
                     .child(
                         div()
@@ -428,6 +438,7 @@ impl Render for PostmanImportDialog {
             .child(Input::new(&self.name))
             .child(
                 h_flex()
+                    .key_context(BUTTONS_CONTEXT)
                     .gap_2()
                     .child(
                         div().id("postman-add-envs").test_support().child(

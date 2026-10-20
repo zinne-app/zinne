@@ -9,4 +9,14 @@ mod secrets;
 
 pub use import::{PostmanImportDialog, imported_message, postman_summary};
 pub(crate) use import::{ReadingPostman, prepare};
-pub use secrets::{SecretToggled, SecretsSection, key_bindings, secret_row_text};
+pub use secrets::{SecretToggled, SecretsSection, secret_row_text};
+
+use gpui_kit::KeyBinding;
+
+/// Enter presses the focused button or toggle in the Postman dialogs
+/// instead of confirming them (the `SyncDetail` precedent).
+pub fn key_bindings() -> Vec<KeyBinding> {
+    let mut bindings = secrets::key_bindings();
+    bindings.extend(import::key_bindings());
+    bindings
+}

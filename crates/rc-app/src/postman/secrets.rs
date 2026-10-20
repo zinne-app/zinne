@@ -44,8 +44,12 @@ pub struct SecretToggled {
 /// preparing again.
 pub struct SecretsSection {
     candidates: Vec<SecretCandidate>,
+    /// The section itself: holds the focus when the focused toggle goes.
+    focus_handle: FocusHandle,
     /// One per toggle, so each is a tab stop the keyboard can reach.
     focus: Vec<FocusHandle>,
+    /// Toggles dropped by a shorter list; render moves the focus off them.
+    dropped: Vec<FocusHandle>,
     /// While an import is being written the choices are fixed.
     disabled: bool,
 }
@@ -56,7 +60,9 @@ impl SecretsSection {
     pub fn new(candidates: Vec<SecretCandidate>, cx: &mut Context<Self>) -> Self {
         let mut section = SecretsSection {
             candidates: Vec::new(),
+            focus_handle: cx.focus_handle(),
             focus: Vec::new(),
+            dropped: Vec::new(),
             disabled: false,
         };
         section.set_candidates(candidates, cx);
@@ -72,6 +78,10 @@ impl SecretsSection {
         while self.focus.len() < candidates.len() {
             self.focus.push(cx.focus_handle().tab_stop(true));
         }
+        if self.focus.len() > candidates.len() {
+            let gone = self.focus.split_off(candidates.len());
+            self.dropped.extend(gone);
+        }
         self.candidates = candidates;
         cx.notify();
     }
@@ -86,6 +96,16 @@ impl SecretsSection {
         if let Some(handle) = self.focus.get(ix) {
             handle.focus(window, cx);
         }
+    }
+
+    /// The toggle that has the keyboard focus, if any.
+    pub fn focused_toggle(&self, window: &Window) -> Option<usize> {
+        self.focus.iter().position(|f| f.is_focused(window))
+    }
+
+    /// Whether the focus is on the section or one of its toggles.
+    pub fn contains_focus(&self, window: &Window, cx: &App) -> bool {
+        self.focus_handle.contains_focused(window, cx)
     }
 
     fn toggle(&mut self, ix: usize, cx: &mut Context<Self>) {
@@ -104,8 +124,17 @@ impl SecretsSection {
 
 impl Render for SecretsSection {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // A toggle that went had the focus: the last remaining toggle takes
+        // it, or the section itself, so it stays inside the dialog.
+        if std::mem::take(&mut self.dropped)
+            .iter()
+            .any(|f| f.is_focused(window))
+        {
+            let next = self.focus.last().unwrap_or(&self.focus_handle).clone();
+            window.defer(cx, move |window, cx| next.focus(window, cx));
+        }
         if self.candidates.is_empty() {
-            return div().into_any_element();
+            return div().track_focus(&self.focus_handle).into_any_element();
         }
         let theme = cx.theme();
         let (muted, ring) = (theme.muted_foreground, theme.ring);
@@ -153,6 +182,7 @@ impl Render for SecretsSection {
         v_flex()
             .id("postman-secrets")
             .key_context(SECRETS_CONTEXT)
+            .track_focus(&self.focus_handle)
             .gap_1()
             .child("Secrets")
             .child(

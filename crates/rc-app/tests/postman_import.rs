@@ -211,7 +211,7 @@ fn add_files(s: &mut Setup, files: Vec<PathBuf>) {
 
 fn secrets(s: &mut Setup) -> Vec<SecretCandidate> {
     let dialog = import_dialog(s);
-    s.vcx.update(|_, cx| dialog.read(cx).secrets(cx))
+    s.vcx.update(|_, cx| dialog.read(cx).secrets())
 }
 
 fn collection_at(s: &mut Setup, root: &Path) -> Option<CollectionId> {
@@ -598,4 +598,117 @@ fn existing_folder_shows_error(cx: &mut TestAppContext) {
     assert_eq!(inside.len(), 1);
     assert_eq!(s.model.read_with(s.vcx, |m, _| m.ws.collections().len()), 1);
     assert!(report_view(&mut s).is_none());
+}
+
+/// Which secret toggle has the keyboard focus, if any.
+fn focused_toggle(s: &mut Setup) -> Option<usize> {
+    let dialog = import_dialog(s);
+    s.vcx.update(|window, cx| {
+        window.render_frame(cx);
+        let section = dialog.read(cx).secrets_section().clone();
+        section.read(cx).focused_toggle(window)
+    })
+}
+
+fn dir_names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+#[gpui_kit::test]
+fn enter_on_add_envs_and_choose_presses_them(cx: &mut TestAppContext) {
+    let mut s = open(cx, true);
+    let file = stage(&s, EDGE);
+    import_from(&mut s, file);
+    // The destination is the open collection's parent folder.
+    let before = dir_names(s.dir.path());
+
+    // The folder name has the focus; Tab reaches Add environments….
+    s.vcx.simulate_keystrokes("tab");
+    s.vcx.run_until_parked();
+    press_key(&mut s, "enter");
+    settle(&mut s);
+    assert!(
+        s.vcx.did_prompt_for_paths(),
+        "Enter pressed Add environments…"
+    );
+    s.vcx.simulate_path_prompt_response(|options| {
+        assert!(options.files && options.multiple);
+        None
+    });
+    s.vcx.run_until_parked();
+    assert!(dialog_open(&mut s), "Enter did not confirm the dialog");
+    assert_eq!(dir_names(s.dir.path()), before, "nothing written");
+
+    // Shift-Tab twice: back past the folder name to Choose….
+    s.vcx.simulate_keystrokes("shift-tab shift-tab");
+    s.vcx.run_until_parked();
+    press_key(&mut s, "enter");
+    settle(&mut s);
+    assert!(s.vcx.did_prompt_for_paths(), "Enter pressed Choose…");
+    s.vcx.simulate_path_prompt_response(|options| {
+        assert!(options.directories && !options.files);
+        None
+    });
+    s.vcx.run_until_parked();
+    assert!(dialog_open(&mut s), "Enter did not confirm the dialog");
+    assert_eq!(dir_names(s.dir.path()), before, "nothing written");
+}
+
+#[gpui_kit::test]
+fn tab_from_folder_name_reaches_secret_toggle(cx: &mut TestAppContext) {
+    let mut s = open(cx, true);
+    let file = stage(&s, EDGE);
+    import_from(&mut s, file);
+    assert_eq!(focused_toggle(&mut s), None);
+
+    // Folder name → Add environments… → the first toggle.
+    s.vcx.simulate_keystrokes("tab tab");
+    s.vcx.run_until_parked();
+    assert_eq!(focused_toggle(&mut s), Some(0));
+    press_key(&mut s, "space");
+    assert!(!secrets(&mut s)[0].secret);
+}
+
+#[gpui_kit::test]
+fn shrinking_candidates_keeps_focus_in_section(cx: &mut TestAppContext) {
+    let mut s = open(cx, true);
+    let file = stage(&s, EDGE);
+    let env = stage(&s, SECRETS_ENV);
+    import_from(&mut s, file);
+    add_files(&mut s, vec![env]);
+    let all = secrets(&mut s);
+    assert_eq!(all.len(), 4);
+
+    let dialog = import_dialog(&mut s);
+    let section = s
+        .vcx
+        .update(|_, cx| dialog.read(cx).secrets_section().clone());
+    s.vcx
+        .update(|window, cx| section.update(cx, |sec, cx| sec.focus_toggle(3, window, cx)));
+    assert_eq!(focused_toggle(&mut s), Some(3));
+
+    // The focused toggle goes: the last remaining one takes the focus.
+    let two = all[..2].to_vec();
+    s.vcx
+        .update(|_, cx| section.update(cx, |sec, cx| sec.set_candidates(two, cx)));
+    s.vcx.run_until_parked();
+    assert_eq!(focused_toggle(&mut s), Some(1));
+    assert!(label(&mut s, "secret-toggle-3").is_none());
+
+    // None left: the section itself keeps the focus inside the dialog.
+    s.vcx
+        .update(|_, cx| section.update(cx, |sec, cx| sec.set_candidates(Vec::new(), cx)));
+    s.vcx.run_until_parked();
+    assert_eq!(focused_toggle(&mut s), None);
+    let held = s.vcx.update(|window, cx| {
+        window.render_frame(cx);
+        section.read(cx).contains_focus(window, cx)
+    });
+    assert!(held);
+    assert!(dialog_open(&mut s));
 }
