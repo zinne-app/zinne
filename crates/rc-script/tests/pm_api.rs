@@ -438,6 +438,28 @@ fn pm_api_table() {
             assert_eq!(guid.matches('-').count(), 4, "{first}");
             assert_eq!(out.console[1].text, "{{zz}} {{loop}}");
         }),
+        Row::new(
+            "scope replaceIn uses that scope's view",
+            "console.log(pm.environment.replaceIn('{{e}} {{c}} {{l}} {{n}}')); \
+             console.log(pm.collectionVariables.replaceIn('{{e}} {{c}} {{l}}')); \
+             console.log(pm.globals.replaceIn('{{c}}-{{$randomBoolean}}').slice(0, 5)); \
+             console.log(pm.variables.replaceIn('{{e}} {{c}} {{l}}')); \
+             console.log(pm.environment.replaceIn(5))",
+        )
+        .vars(Vars {
+            env_name: Some("dev".into()),
+            local: map(&[("l", "local")]),
+            environment: map(&[("e", "env"), ("n", "{{e}}!")]),
+            collection: map(&[("c", "coll")]),
+            ..Vars::default()
+        })
+        .console(&[
+            "env {{c}} {{l}} env!",
+            "{{e}} coll {{l}}",
+            "coll-",
+            "env coll local",
+            "5",
+        ]),
         // --- pm.request ---
         Row::new(
             "pm.request is the template",

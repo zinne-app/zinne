@@ -48,6 +48,26 @@ fn analyze_table() {
             &["xml2Json@1", "cheerio@1", "CryptoJS@1"],
         ),
         ("pm?.iterationData.get('a')", &["pm.iterationData.get@1"]),
+        // Unterminated strings end at the line; later lines stay right.
+        (
+            "var r = /\"/.test(x);\nvar y = 1;\npm.cookies.get('a')",
+            &["pm.cookies.get@3"],
+        ),
+        ("a = 'x\ny\npm.vault.get()", &["pm.vault.get@3"]),
+        // A backslash-newline (also CRLF) continues a string.
+        ("'a\\\r\nb'; pm.vault.get()", &["pm.vault.get@2"]),
+        ("'a\\\nb'; pm.vault.get()", &["pm.vault.get@2"]),
+        // A spread before a chain is not member access.
+        ("f(...pm.cookies.get())", &["pm.cookies.get@1"]),
+        // Accepted misses (R20, report-only) and a documented false positive.
+        ("pm['sendRequest']()", &[]),
+        ("pm\n .cookies.get()", &[]),
+        ("const {sendRequest} = pm", &[]),
+        ("window.setTimeout(f, 1)", &[]),
+        (
+            "pm.environment.get.call(null, 'a')",
+            &["pm.environment.get.call@1"],
+        ),
         (
             "pm.cookies.get('a');\npm.cookies.get('a');",
             &["pm.cookies.get@1"],
@@ -109,4 +129,52 @@ fn supported_paths_exist() {
             assert_eq!(t.outcome, TestOutcome::Passed, "{} ({phase:?})", t.name);
         }
     }
+}
+
+/// Every member a real `pm` and its variable namespaces expose is in
+/// `SUPPORTED`, except those deliberately flagged.
+#[test]
+fn supported_covers_the_bootstrap() {
+    // Members the bootstrap defines on purpose but the importer flags.
+    let flagged = ["pm.sendRequest"];
+    let code = "const out = [];\n\
+        const keys = (n, o) => Object.keys(o).forEach((k) => out.push(n + '.' + k));\n\
+        keys('pm', pm);\n\
+        for (const n of ['environment', 'collectionVariables', 'globals', 'variables']) keys('pm.' + n, pm[n]);\n\
+        pm.test(JSON.stringify(out), () => {});";
+    let out = run_phase(PhaseInput {
+        phase: Phase::Post,
+        scripts: vec![Script {
+            origin: "request".into(),
+            code: code.into(),
+        }],
+        request: Request::default(),
+        response: Some(ScriptResponse {
+            status: 200,
+            reason: "OK".into(),
+            headers: vec![],
+            body: bytes::Bytes::new(),
+            elapsed: std::time::Duration::from_millis(1),
+        }),
+        vars: Vars {
+            env_name: Some("dev".into()),
+            ..Vars::default()
+        },
+        limits: Limits::default(),
+        cancelled: Arc::new(|| false),
+    });
+    assert!(out.failures.is_empty(), "{:?}", out.failures);
+    let paths: Vec<String> = serde_json::from_str(&out.tests[0].name).unwrap();
+    assert!(paths.len() > 20, "{paths:?}");
+    let missing: Vec<&String> = paths
+        .iter()
+        .filter(|p| !flagged.contains(&p.as_str()))
+        .filter(|p| {
+            !SUPPORTED.iter().any(|e| match e.strip_suffix(".*") {
+                Some(base) => p.as_str() == base || p.starts_with(&format!("{base}.")),
+                None => e == p || e.starts_with(&format!("{p}.")),
+            })
+        })
+        .collect();
+    assert!(missing.is_empty(), "not in SUPPORTED: {missing:?}");
 }

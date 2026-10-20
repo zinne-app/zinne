@@ -18,16 +18,19 @@ pub const SUPPORTED: &[&str] = &[
     "pm.environment.has",
     "pm.environment.toObject",
     "pm.environment.name",
+    "pm.environment.replaceIn",
     "pm.collectionVariables.get",
     "pm.collectionVariables.set",
     "pm.collectionVariables.unset",
     "pm.collectionVariables.has",
     "pm.collectionVariables.toObject",
+    "pm.collectionVariables.replaceIn",
     "pm.globals.get",
     "pm.globals.set",
     "pm.globals.unset",
     "pm.globals.has",
     "pm.globals.toObject",
+    "pm.globals.replaceIn",
     "pm.variables.get",
     "pm.variables.set",
     "pm.variables.unset",
@@ -79,7 +82,10 @@ fn ident_part(c: char) -> bool {
 /// Distinct calls outside the subset, in first-seen order (R20).
 ///
 /// Comments, `'…'`/`"…"` strings and template literals (`${}` included) are
-/// skipped; regex literals are not recognised.
+/// skipped; regex literals are not recognised. Report-only misses (R20):
+/// `pm['sendRequest']()`, a chain broken by a line break (`pm\n.cookies.get()`),
+/// destructuring (`const {sendRequest} = pm`) and `window.setTimeout(`. A false
+/// positive: `pm.environment.get.call(…)` is flagged as `pm.environment.get.call`.
 pub fn analyze(code: &str) -> Vec<UnsupportedCall> {
     let s: Vec<char> = code.chars().collect();
     let mut out: Vec<UnsupportedCall> = vec![];
@@ -118,6 +124,10 @@ pub fn analyze(code: &str) -> Vec<UnsupportedCall> {
                 while i < s.len() && s[i] != c {
                     if s[i] == '\\' {
                         i += 1;
+                        // A backslash before a line break continues the string.
+                        if s.get(i) == Some(&'\r') && s.get(i + 1) == Some(&'\n') {
+                            i += 1;
+                        }
                         if s.get(i) == Some(&'\n') {
                             line += 1;
                         }
@@ -130,7 +140,11 @@ pub fn analyze(code: &str) -> Vec<UnsupportedCall> {
                     }
                     i += 1;
                 }
-                i = (i + 1).min(s.len());
+                // An unterminated '…' or "…" stops at the line break, which stays
+                // for the main loop to count.
+                if s.get(i) == Some(&c) {
+                    i += 1;
+                }
                 prev = Some(c);
             }
             _ if ident_start(c) => {
@@ -180,7 +194,14 @@ pub fn analyze(code: &str) -> Vec<UnsupportedCall> {
                 }
             }
             _ => {
-                if !c.is_whitespace() {
+                if c == '.' {
+                    // `...` is a spread, not member access; ':' marks "not a member dot".
+                    prev = Some(if matches!(prev, Some('.' | ':')) {
+                        ':'
+                    } else {
+                        '.'
+                    });
+                } else if !c.is_whitespace() {
                     prev = Some(c);
                 }
                 i += 1;

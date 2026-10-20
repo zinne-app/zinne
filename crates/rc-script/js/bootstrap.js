@@ -233,6 +233,10 @@
         for (let i = layers.length - 1; i >= 0; i--) for (const [k, v] of layers[i]) out[k] = v;
         return out;
       },
+      // Interpolates with this scope's own view (what its `get` reads).
+      replaceIn(text) {
+        return typeof text === "string" ? expand(text, 0, s.get) : text;
+      },
     };
     return s;
   }
@@ -274,30 +278,27 @@
       return { start, stop: end + 2, name };
     }
   }
-  function expand(text, depth) {
+  function expand(text, depth, get) {
     let out = "";
     let copied = 0;
     let ref;
     while ((ref = nextRef(text, copied)) !== null) {
       out += text.slice(copied, ref.start);
-      const value = out.length >= MAX_LEN ? undefined : expandName(ref.name, depth);
+      const value = out.length >= MAX_LEN ? undefined : expandName(ref.name, depth, get);
       out += value === undefined ? text.slice(ref.start, ref.stop) : value;
       copied = ref.stop;
     }
     return out + text.slice(copied);
   }
-  function expandName(name, depth) {
+  function expandName(name, depth, get) {
     if (depth >= MAX_DEPTH) return undefined;
     if (name.charAt(0) === "$") {
       const dynamic = hostDynamic(name);
       if (dynamic !== undefined) return dynamic;
     }
-    const raw = variables.get(name);
-    return raw === undefined ? undefined : expand(raw, depth + 1);
+    const raw = get(name);
+    return raw === undefined ? undefined : expand(raw, depth + 1, get);
   }
-  variables.replaceIn = function (text) {
-    return typeof text === "string" ? expand(text, 0) : text;
-  };
 
   // -------------------------------------------------------------- request
   // R9: the effective request in template form, writable in the pre phase.
