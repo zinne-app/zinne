@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- Zinne: a Z with three solid towers on its diagonal (the Drei Zinnen, the middle one tallest).
+       Drawn on a 100-unit grid, placed on the macOS icon grid (824 px tile, 100 px margin). -->
+  <g transform="translate(100 100) scale(8.24)">
+    <rect width="100" height="100" rx="22" fill="#000"/>
+    <path d="M24 28 L76 28 L24 72 L76 72"
+          fill="none" stroke="#fff" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M56 46 L59 35 L63 41 Z M45 55 L49 34 L54 48 Z M35 63 L38 47 L43 57 Z"
+          fill="#fff" stroke="#fff" stroke-width="2" stroke-linejoin="round"/>
+  </g>
+</svg>
