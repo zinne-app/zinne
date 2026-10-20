@@ -634,3 +634,61 @@ async fn imported_nested_entities_runs_scripts_in_order() {
         ]
     );
 }
+
+/// Review Focus #3: an imported request inherits its folder's auth at run
+/// time, and a `noauth` request under that folder sends none.
+#[tokio::test]
+async fn imported_edge_cases_inherit_folder_auth() {
+    let srv = rc_testserver::spawn().await;
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../rc-postman/tests/fixtures/postman/edge-cases.v2.1.json");
+    let plan = rc_postman::PostmanImport::prepare(&source, &[]).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = plan.write(&tmp.path().join("imported")).unwrap().root;
+    let echo = format!("{}/echo", srv.base_url);
+    for (rel, url) in [
+        ("admin/list-users.toml", "{{baseUrl}}/admin/users"),
+        ("admin/public-status.toml", "{{baseUrl}}/status"),
+    ] {
+        let p = root.join(rel);
+        let text = fs::read_to_string(&p).unwrap();
+        assert!(text.contains(url), "{rel}: {text}");
+        fs::write(&p, text.replace(url, &echo)).unwrap();
+    }
+    let c = Collection::load(&root).unwrap();
+    assert!(c.problems.is_empty(), "{:?}", c.problems);
+
+    let inherited = run_req(&c, "admin/list-users.toml", None, &RuntimeVars::default()).await;
+    assert!(
+        inherited.scripts.failures.is_empty(),
+        "{:?}",
+        inherited.scripts.failures
+    );
+    let headers = &echoed(&inherited)["headers"];
+    assert_eq!(
+        headers["authorization"], "Bearer {{adminToken}}",
+        "{headers}"
+    );
+    assert!(
+        headers.get("x-api-key").is_none(),
+        "folder auth replaces the collection's: {headers}"
+    );
+    let texts: Vec<&str> = inherited
+        .scripts
+        .console
+        .iter()
+        .map(|e| e.text.as_str())
+        .collect();
+    assert_eq!(texts, ["Admin pre-request script"]);
+
+    let public = run_req(
+        &c,
+        "admin/public-status.toml",
+        None,
+        &RuntimeVars::default(),
+    )
+    .await;
+    let headers = &echoed(&public)["headers"];
+    assert!(headers.get("authorization").is_none(), "{headers}");
+    assert!(headers.get("x-api-key").is_none(), "{headers}");
+}

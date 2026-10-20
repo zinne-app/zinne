@@ -48,7 +48,8 @@ pub struct PostmanImport {
     pub globals: IndexMap<String, String>,
     /// R19 candidates in `secret_candidates` order; `secret` is the user's choice.
     pub secrets: Vec<SecretCandidate>,
-    /// Everything prepare noticed: the collection's report, then each extra file's.
+    /// Everything prepare noticed: the collection's report (moved here, so
+    /// `collection.report` is empty), then each extra file's.
     pub report: Vec<ReportItem>,
 }
 
@@ -93,8 +94,9 @@ impl PostmanImport {
             });
         }
         let base_dir = collection.parent().unwrap_or(Path::new(""));
-        let mapped = map_collection(&file, base_dir);
-        let mut report = mapped.report.clone();
+        let mut mapped = map_collection(&file, base_dir);
+        // One source of truth: the collection's report moves into `report`.
+        let mut report = std::mem::take(&mut mapped.report);
 
         let mut environments: Vec<PmEnvironment> = Vec::new();
         let mut globals: IndexMap<String, String> = IndexMap::new();
@@ -236,13 +238,27 @@ impl PostmanImport {
     }
 
     /// The environments to write, R19 applied.
-    fn environments_out<'a>(&'a self, merged: &'a IndexMap<String, String>) -> Vec<EnvOut<'a>> {
+    /// Also returns a `VariableConflict` entry for each environment that keeps
+    /// its own value of a collection secret (Ruling T12a), and one more when
+    /// that leaves the collection's value in no environment. Never with values.
+    fn environments_out<'a>(
+        &'a self,
+        merged: &'a IndexMap<String, String>,
+    ) -> (Vec<EnvOut<'a>>, Vec<ReportEntry>) {
         let owners = self.candidate_owners();
         let shared: Vec<(&str, &str)> = self
             .collection_secrets()
             .into_iter()
             .map(|name| (name, merged.get(name).map_or("", String::as_str)))
             .collect();
+        let mut conflicts: Vec<ReportEntry> = Vec::new();
+        let mut placed: Vec<&str> = Vec::new();
+        let conflict = |message: String, context: Option<String>| ReportEntry {
+            kind: ReportKind::VariableConflict.label().to_string(),
+            message,
+            context,
+            request: None,
+        };
         let mut out: Vec<EnvOut> = self
             .environments
             .iter()
@@ -258,10 +274,19 @@ impl PostmanImport {
                         vars.shift_remove(&c.name);
                     }
                 }
-                // The environment's own value of a name shadows the collection's.
+                // The environment's own value of a name wins there (Postman priority).
                 for &(name, value) in &shared {
-                    if !env.vars.contains_key(name) {
+                    if env.vars.contains_key(name) {
+                        conflicts.push(conflict(
+                            format!(
+                                "`{name}`: environment {} defines its own value; the collection's value was not copied there",
+                                env.name
+                            ),
+                            context.clone(),
+                        ));
+                    } else {
                         secrets.push((name, value));
+                        placed.push(name);
                     }
                 }
                 EnvOut {
@@ -279,8 +304,17 @@ impl PostmanImport {
                 vars: IndexMap::new(),
                 secrets: shared,
             });
+        } else {
+            for &(name, _) in &shared {
+                if !placed.contains(&name) {
+                    conflicts.push(conflict(
+                        format!("`{name}`'s collection value was dropped: every environment defines its own"),
+                        None,
+                    ));
+                }
+            }
         }
-        out
+        (out, conflicts)
     }
 
     /// Fill `dir`, the temp sibling `write_new_collection` renames into place.
@@ -314,7 +348,8 @@ impl PostmanImport {
         }
 
         let mut moved: Vec<ReportEntry> = Vec::new();
-        for env in self.environments_out(&merged) {
+        let (envs, conflicts) = self.environments_out(&merged);
+        for env in envs {
             let env_file = Collection::environment_file(&env.file_name)?;
             let e = Environment {
                 name: env.file_name.clone(),
@@ -353,6 +388,7 @@ impl PostmanImport {
                 request: item.request.and_then(|ix| paths.get(ix).cloned()),
             })
             .collect();
+        report.extend(conflicts);
         report.extend(moved);
         Ok(ImportResult {
             root: dir.to_path_buf(),
@@ -390,6 +426,10 @@ fn write_folders(dir: &Path, folder: &PmFolder, at: &RelPath) -> io::Result<()> 
             order,
         }
     };
+    if !at.is_root() {
+        // An empty folder still gets its directory, matching `summary().folders`.
+        std::fs::create_dir_all(at.to_path(dir))?;
+    }
     if meta != FolderMeta::default() {
         let path = at.join("_folder.toml").to_path(dir);
         write_atomic(&path, &write_folder(&meta, None))?;

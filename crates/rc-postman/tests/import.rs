@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 use pretty_assertions::assert_eq;
 use rc_core::collection::{Collection, Folder, Node, RelPath};
 use rc_core::format::meta::{parse_collection, parse_environment, parse_secrets};
-use rc_postman::{ImportResult, ImportSummary, PostmanError, PostmanImport, ReportKind};
+use rc_postman::{
+    ImportResult, ImportSummary, PostmanError, PostmanImport, ReportKind, SecretScope,
+};
 use tempfile::TempDir;
 
 fn fixture(name: &str) -> PathBuf {
@@ -522,4 +524,107 @@ fn globals_follow_collection_vars_and_secrets_move() {
     assert_eq!(env.secret_names, ["apiKey"]);
     let secrets = parse_secrets(&read(&root, ".local/secrets/default.toml")).unwrap();
     assert_eq!(secrets.get("apiKey").map(String::as_str), Some("g-key-1"));
+}
+
+#[test]
+fn env_value_wins_over_collection_secret_and_is_reported() {
+    let tmp = TempDir::new().unwrap();
+    let env_file = tmp.path().join("prod.postman_environment.json");
+    fs::write(
+        &env_file,
+        r#"{"name": "Prod", "values": [{"key": "token", "value": "env-tok-77"}, {"key": "baseUrl", "value": "https://prod.example.com"}]}"#,
+    )
+    .unwrap();
+    let plan = PostmanImport::prepare(&fixture("edge-cases.v2.1.json"), &[env_file]).unwrap();
+    let scopes: Vec<_> = plan
+        .secrets
+        .iter()
+        .map(|c| (c.scope.clone(), c.name.as_str(), c.secret))
+        .collect();
+    assert_eq!(
+        scopes,
+        [
+            (SecretScope::Environment("Prod".into()), "token", true),
+            (SecretScope::Collection, "token", true),
+        ]
+    );
+    let (_t, root, result) = write_result(&plan);
+    let env = parse_environment("prod", &read(&root, "environments/prod.toml")).unwrap();
+    assert_eq!(env.secret_names, ["token"]);
+    let secrets = parse_secrets(&read(&root, ".local/secrets/prod.toml")).unwrap();
+    assert_eq!(
+        secrets.into_iter().collect::<Vec<_>>(),
+        [("token".to_string(), "env-tok-77".to_string())]
+    );
+    for (rel, bytes) in files(&root) {
+        if rel.starts_with(".local/") {
+            continue;
+        }
+        let text = String::from_utf8_lossy(&bytes);
+        for v in ["env-tok-77", "coll-tok-9f3e"] {
+            assert!(!text.contains(v), "{rel} contains {v}");
+        }
+    }
+    let conflict = ReportKind::VariableConflict.label();
+    let shadowed: Vec<_> = result
+        .report
+        .iter()
+        .filter(|e| e.kind == conflict && e.message.contains("`token`"))
+        .collect();
+    assert_eq!(shadowed.len(), 2, "{:#?}", result.report);
+    assert_eq!(shadowed[0].context.as_deref(), Some("environment Prod"));
+    assert!(
+        shadowed[0]
+            .message
+            .contains("environment Prod defines its own value")
+    );
+    assert_eq!(shadowed[1].context, None);
+    assert!(shadowed[1].message.contains("collection value was dropped"));
+    for e in &result.report {
+        for v in ["env-tok-77", "coll-tok-9f3e"] {
+            assert!(!e.message.contains(v), "{e:?}");
+        }
+    }
+    let moved: Vec<&str> = result
+        .report
+        .iter()
+        .filter(|e| e.kind == ReportKind::SecretMoved.label())
+        .map(|e| e.message.as_str())
+        .collect();
+    assert_eq!(moved, ["token moved to .local/secrets/prod.toml"]);
+}
+
+#[test]
+fn empty_folder_is_written() {
+    let tmp = TempDir::new().unwrap();
+    let src = tmp.path().join("c.json");
+    fs::write(
+        &src,
+        r#"{"info": {"name": "E"}, "item": [
+            {"name": "Empty", "item": []},
+            {"name": "R", "request": {"method": "GET", "url": "https://example.com"}}
+        ]}"#,
+    )
+    .unwrap();
+    let plan = PostmanImport::prepare(&src, &[]).unwrap();
+    assert_eq!(plan.summary().folders, 1);
+    let (_t, root) = write(&plan);
+    assert!(root.join("empty").is_dir());
+    let c = Collection::load(&root).unwrap();
+    assert!(c.problems.is_empty(), "{:?}", c.problems);
+    assert!(
+        c.tree
+            .children
+            .iter()
+            .any(|n| matches!(n, Node::Folder(f) if f.name == "empty"))
+    );
+}
+
+#[test]
+fn report_has_one_source() {
+    let plan = prepare("codegen-test-cases.v2.1.json", &[]);
+    assert!(plan.collection.report.is_empty(), "moved into plan.report");
+    assert_eq!(plan.report.len(), 1);
+    let (_t, _root, result) = write_result(&plan);
+    assert_eq!(result.report.len(), 1);
 }
