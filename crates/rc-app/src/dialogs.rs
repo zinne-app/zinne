@@ -5,6 +5,7 @@ use std::cell::Cell;
 use std::collections::HashSet;
 use std::rc::Rc;
 
+use gpui_kit::base::actions::Confirm;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
 use gpui_kit::component::input::{Input, InputState};
@@ -12,9 +13,9 @@ use gpui_kit::component::notification::{Notification, NotificationType};
 use gpui_kit::component::select::{Select, SelectState};
 use gpui_kit::component::{IndexPath, WindowExt as _, v_flex};
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _, Window, div, px,
+    App, AppContext as _, Context, Div, Entity, Focusable as _, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, TestSupportExt as _, Window, div, px,
 };
 use rc_core::collection::{Folder, Node, RelPath};
 use rc_core::fsops::slugify;
@@ -22,6 +23,15 @@ use rc_workspace::workspace::{TabId, WorkspaceError};
 
 use crate::model::{WorkspaceModel, parent_of};
 use crate::sidebar::message_element;
+
+/// A select inside a dialog. Enter on the closed select opens it, then
+/// gpui-kit lets the Confirm through to the dialog: stop it here, so Enter
+/// on the select never confirms the dialog.
+pub(crate) fn dialog_select(select: impl IntoElement) -> Div {
+    div()
+        .on_action(|_: &Confirm, _, cx| cx.stop_propagation())
+        .child(select)
+}
 
 /// An error notification. Its message is an element with the id
 /// `notification-message` and the message as its label.
@@ -182,7 +192,9 @@ impl Render for SaveAsDialog {
             .test_support()
             .gap_2()
             .child("Folder")
-            .child(Select::new(&self.folder).accessibility_label("Folder"))
+            .child(dialog_select(
+                Select::new(&self.folder).accessibility_label("Folder"),
+            ))
             .child("Name")
             .child(Input::new(&self.name))
     }

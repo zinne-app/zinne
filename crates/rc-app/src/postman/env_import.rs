@@ -9,7 +9,6 @@ use std::cell::Cell;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use gpui_kit::base::actions::Confirm;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
@@ -23,7 +22,7 @@ use rc_postman::{EnvImport, EnvImportSummary, PostmanError, SecretCandidate};
 use rc_workspace::workspace::CollectionId;
 
 use super::secrets::{SecretToggled, SecretsSection};
-use crate::dialogs::info_note;
+use crate::dialogs::{dialog_select, info_note};
 use crate::env::current_collection;
 use crate::model::WorkspaceModel;
 use crate::sidebar::message_element;
@@ -264,18 +263,11 @@ impl Render for EnvImportDialog {
             .test_support()
             .gap_2()
             .child("Collection")
-            .child(
-                // Enter on the closed select opens it, then gpui-kit lets the
-                // Confirm through to the dialog: stop it here, so Enter never
-                // imports from the select.
-                div()
-                    .on_action(|_: &Confirm, _, cx| cx.stop_propagation())
-                    .child(
-                        Select::new(&self.select)
-                            .id("env-import-collection")
-                            .accessibility_label("Collection"),
-                    ),
-            )
+            .child(dialog_select(
+                Select::new(&self.select)
+                    .id("env-import-collection")
+                    .accessibility_label("Collection"),
+            ))
             .when(!self.planned.is_empty(), |el| {
                 el.child("Environments").children(rows)
             })

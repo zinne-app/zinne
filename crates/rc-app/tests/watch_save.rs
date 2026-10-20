@@ -443,6 +443,41 @@ fn save_draft_as(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn enter_on_folder_select_does_not_save(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    press(&mut s, CommandId::NewRequest);
+    press(&mut s, CommandId::Save);
+    assert!(dialog_open(&mut s));
+    wait_still(&mut s, "save-as");
+    let t = s
+        .model
+        .read_with(s.vcx, |m, _| m.ws.active_tab())
+        .expect("a draft");
+
+    // The name has the focus; Shift-Tab moves it to the folder select.
+    // Enter opens its menu, it doesn't confirm the dialog.
+    s.vcx.simulate_keystrokes("shift-tab");
+    s.vcx.run_until_parked();
+    s.vcx.simulate_keystrokes("enter");
+    s.vcx.run_until_parked();
+    s.vcx.update(|window, cx| window.render_frame(cx));
+    assert!(dialog_open(&mut s), "Enter on the select saved");
+
+    // Enter again picks the highlighted folder in the open menu; still no
+    // save.
+    s.vcx.simulate_keystrokes("enter");
+    s.vcx.run_until_parked();
+    s.vcx.update(|window, cx| window.render_frame(cx));
+    assert!(dialog_open(&mut s), "Enter in the menu saved");
+    s.vcx.executor().advance_clock(Duration::from_millis(500));
+    s.vcx.run_until_parked();
+    let location = s
+        .model
+        .read_with(s.vcx, |m, _| m.ws.tab(t).unwrap().location.clone());
+    assert_eq!(location, None, "nothing written");
+}
+
+#[gpui_kit::test]
 fn open_non_collection_dir_errors(cx: &mut TestAppContext) {
     let mut s = open(cx);
     let plain = TempDir::new().unwrap();

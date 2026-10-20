@@ -120,6 +120,11 @@ impl Setup<'_> {
 /// `<tmp>/v1.yaml` imported into `<tmp>/c`, the user's edit of `limit` to
 /// 15, then opened in the shell; `<tmp>/v2.yaml` next to it.
 fn open(cx: &mut TestAppContext) -> Setup<'_> {
+    open_with(cx, |_| {})
+}
+
+/// `open`, with `edit` run on the collection root before it is opened.
+fn open_with(cx: &mut TestAppContext, edit: impl FnOnce(&Path)) -> Setup<'_> {
     cx.update(|cx| {
         gpui_kit::init(cx);
         load_themes(cx);
@@ -135,6 +140,7 @@ fn open(cx: &mut TestAppContext) -> Setup<'_> {
     let list = RelPath::from(LIST).to_path(&root);
     let edited = fs::read_to_string(&list).unwrap().replace("10", "15");
     fs::write(&list, edited).unwrap();
+    edit(&root);
     let mut ws = Workspace::new(Settings::default());
     let c = ws.open_collection(&root).unwrap();
     let model = cx.new(|_| WorkspaceModel::new(ws, None));
@@ -746,6 +752,55 @@ fn enter_on_a_pick_presses_it_and_does_not_apply(cx: &mut TestAppContext) {
     assert!(!dialog_open(&mut s));
     let list = read(&s.root(), LIST);
     assert!(list.contains("20") && !list.contains("15"), "{list}");
+}
+
+#[gpui_kit::test]
+fn enter_on_source_select_does_not_preview(cx: &mut TestAppContext) {
+    // A second source, so the source step shows its select.
+    let mut s = open_with(cx, |root| {
+        let meta = root.join("collection.toml");
+        let text = fs::read_to_string(&meta).unwrap();
+        let shop = text.find("[[openapi]]").expect("the shop source");
+        let other = text[shop..].replacen("\"shop\"", "\"other\"", 1).replacen(
+            "../v1.yaml",
+            "../v2.yaml",
+            1,
+        );
+        fs::write(&meta, format!("{text}\n{other}")).unwrap();
+    });
+    press(&mut s, CommandId::CommandPalette);
+    s.vcx.simulate_input("Update from OpenAPI");
+    s.vcx.run_until_parked();
+    s.vcx.simulate_keystrokes("enter");
+    s.vcx.run_until_parked();
+    settle(&mut s);
+    assert!(dialog_open(&mut s));
+    assert_eq!(label(&mut s, "sync-source").as_deref(), Some(SOURCE));
+
+    // Tab reaches the source select; Enter opens its menu, it doesn't
+    // preview.
+    s.vcx.simulate_keystrokes("tab");
+    press_key(&mut s, "enter");
+    settle(&mut s);
+    let view = sync_view(&mut s);
+    let previewed = |s: &mut Setup| {
+        s.vcx.update(|_, cx| view.read(cx).plan().is_some())
+            || label(s, "sync-up-to-date").is_some()
+    };
+    assert!(!previewed(&mut s), "Enter on the select previewed");
+
+    // Down and Enter pick the other source in the open menu; still no
+    // preview.
+    press_key(&mut s, "down");
+    press_key(&mut s, "enter");
+    settle(&mut s);
+    assert!(!previewed(&mut s), "Enter in the menu previewed");
+    assert_eq!(label(&mut s, "sync-source").as_deref(), Some("other"));
+
+    // Outside the select Enter is still the dialog's Preview.
+    click(&mut s, "sync-preview");
+    settle(&mut s);
+    assert!(previewed(&mut s));
 }
 
 #[gpui_kit::test]

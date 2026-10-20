@@ -26,7 +26,7 @@ use rc_openapi::{
 };
 use rc_workspace::workspace::{CollectionId, WorkspaceError};
 
-use crate::dialogs::error_note;
+use crate::dialogs::{dialog_select, error_note};
 use crate::model::WorkspaceModel;
 use crate::sidebar::message_element;
 
@@ -515,7 +515,9 @@ impl SyncView {
                         .id("sync-source")
                         .aria_label(SharedString::from(self.source.clone()))
                         .test_support()
-                        .child(Select::new(&select).accessibility_label("Source")),
+                        .child(dialog_select(
+                            Select::new(&select).accessibility_label("Source"),
+                        )),
                 )
             })
             .child("Spec")
