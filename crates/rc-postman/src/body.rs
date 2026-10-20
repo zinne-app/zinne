@@ -1,6 +1,6 @@
 //! Postman bodies → [`Body`] (R16).
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use rc_core::model::{Body, KeyValue, Part, PartValue};
 use serde_json::{Map, Value};
@@ -9,12 +9,11 @@ use crate::ReportKind;
 use crate::collection::text_of;
 
 /// Maps a request `body`. `headers` steer a raw body and may gain the
-/// Content-Type Postman sends for JavaScript and HTML. File `src`s are checked
-/// relative to `base_dir`.
+/// Content-Type Postman sends for JavaScript and HTML. File `src`s are
+/// checked by [`file_src`].
 pub(crate) fn map_body(
     body: Option<&Value>,
     headers: &mut Vec<KeyValue>,
-    base_dir: &Path,
     note: &mut dyn FnMut(ReportKind, String),
 ) -> Body {
     let Some(body) = body else {
@@ -36,7 +35,7 @@ pub(crate) fn map_body(
             rows(field("formdata"))
                 .map(|(name, value, enabled, row)| {
                     let value = if row.get("type").and_then(Value::as_str) == Some("file") {
-                        PartValue::File(file_src(row.get("src"), &name, base_dir, note))
+                        PartValue::File(file_src(row.get("src"), &name, note))
                     } else {
                         PartValue::Text(text_of(value.unwrap_or(&Value::Null)))
                     };
@@ -50,7 +49,7 @@ pub(crate) fn map_body(
         ),
         Some("file") => {
             let src = field("file").and_then(|f| f.get("src"));
-            Body::File(file_src(src, "body", base_dir, note))
+            Body::File(file_src(src, "body", note))
         }
         Some("graphql") => {
             let gql = field("graphql");
@@ -137,14 +136,13 @@ fn rows(list: Option<&Value>) -> impl Iterator<Item = (String, Option<&Value>, b
         })
 }
 
-/// A file `src` as written: an array takes its first item (`MultipleFiles`);
-/// an empty `src`, or one missing relative to `base_dir`, is `MissingFile`.
-fn file_src(
-    src: Option<&Value>,
-    what: &str,
-    base_dir: &Path,
-    note: &mut dyn FnMut(ReportKind, String),
-) -> PathBuf {
+/// A file `src` (Ruling F1): an array takes its first item
+/// (`MultipleFiles`). An empty `src` is `MissingFile`. A relative one is kept
+/// as written and reported `MissingFile` too: it is resolved against the new
+/// collection's folder when sending, and the import copies no files. An
+/// absolute one, or one that climbs out of the collection, is written empty
+/// and reported `UnsafeFilePath`.
+fn file_src(src: Option<&Value>, what: &str, note: &mut dyn FnMut(ReportKind, String)) -> PathBuf {
     let src = match src {
         Some(Value::Array(list)) => {
             if list.len() > 1 {
@@ -163,11 +161,42 @@ fn file_src(
             ReportKind::MissingFile,
             format!("`{what}` has no file; choose one before sending"),
         );
-    } else if !base_dir.join(&src).exists() {
+    } else if escapes_collection(&src) {
+        note(
+            ReportKind::UnsafeFilePath,
+            format!("`{src}` points outside the collection; pick the file again if you trust it"),
+        );
+        return PathBuf::new();
+    } else {
         note(
             ReportKind::MissingFile,
-            format!("`{src}` (for `{what}`) wasn't found next to the collection file"),
+            format!(
+                "`{src}` is resolved against the collection folder when sending; copy the file there"
+            ),
         );
     }
     PathBuf::from(src)
+}
+
+/// Whether `src`, read as text on any platform, is absolute (`/x`, `\x`, a
+/// UNC `\\host\share`, a drive `C:\x` or `C:x`) or has a `..` that climbs
+/// above the collection root. `/` and `\` both separate components.
+fn escapes_collection(src: &str) -> bool {
+    let bytes = src.as_bytes();
+    let drive = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
+    if src.starts_with(['/', '\\']) || drive {
+        return true;
+    }
+    let mut depth: usize = 0;
+    for part in src.split(['/', '\\']) {
+        match part {
+            "" | "." => {}
+            ".." => match depth.checked_sub(1) {
+                Some(d) => depth = d,
+                None => return true,
+            },
+            _ => depth += 1,
+        }
+    }
+    false
 }

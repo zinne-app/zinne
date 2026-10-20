@@ -3,8 +3,6 @@
 //! The output depends only on the input: lists keep Postman's item order and
 //! nothing is read back out of a hash map.
 
-use std::path::Path;
-
 use indexmap::IndexMap;
 use rc_core::collection::RelPath;
 use rc_core::fsops::slugify;
@@ -60,11 +58,10 @@ pub struct PmCollection {
 const RESERVED_ROOT_STEM: &str = "collection";
 const RESERVED_ROOT_DIR: &str = "environments";
 
-/// Maps a collection. `base_dir` resolves file `src`s for the MissingFile check (R16).
-pub fn map_collection(file: &PostmanFile, base_dir: &Path) -> PmCollection {
+/// Maps a collection.
+pub fn map_collection(file: &PostmanFile) -> PmCollection {
     let json = &file.json;
     let mut m = Mapper {
-        base_dir,
         report: Vec::new(),
         vars: IndexMap::new(),
         examples: 0,
@@ -189,8 +186,7 @@ pub(crate) fn enabled_variables(
     local
 }
 
-struct Mapper<'a> {
-    base_dir: &'a Path,
+struct Mapper {
     report: Vec<ReportItem>,
     vars: IndexMap<String, String>,
     examples: usize,
@@ -200,7 +196,7 @@ struct Mapper<'a> {
     current_request: Option<usize>,
 }
 
-impl Mapper<'_> {
+impl Mapper {
     fn note(&mut self, kind: ReportKind, item: Option<&str>, message: String) {
         self.report.push(ReportItem {
             kind,
@@ -294,11 +290,9 @@ impl Mapper<'_> {
             Auth::Inherit,
             &mut self.notes(Some(&item_path)),
         );
-        let base_dir = self.base_dir;
         let body = map_body(
             field("body"),
             &mut headers,
-            base_dir,
             &mut self.notes(Some(&item_path)),
         );
         let request = Request {
@@ -340,8 +334,9 @@ impl Mapper<'_> {
             }
             match self.vars.get(&name) {
                 Some(first) if *first != value => {
+                    // No values: either may be a secret candidate.
                     let message =
-                        format!("`{name}` keeps its first value `{first}`; `{value}` was dropped");
+                        format!("`{name}` keeps its first value; a later one was dropped");
                     self.note(ReportKind::VariableConflict, item, message);
                 }
                 Some(_) => {}

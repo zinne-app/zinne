@@ -18,7 +18,7 @@ fn fixture_dir() -> PathBuf {
 
 fn map_fixture(name: &str) -> PmCollection {
     let file = read_file(&fixture_dir().join(name)).unwrap();
-    map_collection(&file, &fixture_dir())
+    map_collection(&file)
 }
 
 fn map_json(json: Value) -> PmCollection {
@@ -27,7 +27,7 @@ fn map_json(json: Value) -> PmCollection {
         kind: FileKind::Collection(SchemaVersion::V2_1),
         json,
     };
-    map_collection(&file, Path::new("/nonexistent-base-dir"))
+    map_collection(&file)
 }
 
 fn kv(name: &str, value: &str, enabled: bool) -> KeyValue {
@@ -79,7 +79,7 @@ fn test_script(json: &Value, name: &str) -> String {
 #[test]
 fn codegen_fixture_shapes() {
     let file = read_file(&fixture_dir().join("codegen-test-cases.v2.1.json")).unwrap();
-    let c = map_collection(&file, &fixture_dir());
+    let c = map_collection(&file);
     let json = &file.json;
     assert_eq!(c.name, "Code-Gen Test Cases");
     assert_eq!(c.root.children.len(), 23);
@@ -542,6 +542,9 @@ fn unknown_dynamic_in_folder_and_collection_auth() {
     assert!(folder[0].contains("$foo"), "{folder:?}");
 }
 
+/// Ruling F1: a relative `src` is resolved against the new collection's
+/// folder when sending, and the import copies no files, so it is always
+/// reported, whether or not it exists next to the export.
 #[test]
 fn file_body_missing_reported() {
     let c = map_fixture("binary-upload.v2.1.json");
@@ -553,13 +556,129 @@ fn file_body_missing_reported() {
         kinds_for(&c, Some("http://httpbin.org/post")),
         [ReportKind::MissingFile]
     );
+    let missing = |c: &PmCollection| -> Vec<String> {
+        c.report
+            .iter()
+            .filter(|r| r.kind == ReportKind::MissingFile)
+            .map(|r| r.message.clone())
+            .collect()
+    };
+    let message = "`sample.txt` is resolved against the collection folder when sending; \
+                   copy the file there";
+    assert_eq!(missing(&c), [message]);
 
-    // The same file next to the collection is not missing.
+    // The same file next to the export is still reported: it isn't copied.
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("sample.txt"), "x").unwrap();
     let file = read_file(&fixture_dir().join("binary-upload.v2.1.json")).unwrap();
-    let c = map_collection(&file, dir.path());
-    assert!(!c.report.iter().any(|r| r.kind == ReportKind::MissingFile));
+    let c = map_collection(&file);
+    assert_eq!(missing(&c), [message]);
+}
+
+/// Ruling F1: an absolute `src`, or one that climbs out of the collection,
+/// is written empty and reported `UnsafeFilePath` with the original path.
+#[test]
+fn unsafe_file_paths_cleared() {
+    let unsafe_srcs = [
+        "/etc/passwd",
+        "../secret.txt",
+        "a/../../x.bin",
+        "C:\\Users\\me\\key.pem",
+        "c:relative.bin",
+        "\\\\server\\share\\x",
+        "//server/share/x",
+        "\\rooted.bin",
+        "a\\..\\..\\x.bin",
+    ];
+    let mut items: Vec<Value> = unsafe_srcs
+        .iter()
+        .enumerate()
+        .map(|(i, src)| {
+            serde_json::json!({"name": format!("F{i}"), "request": {
+                "method": "POST", "url": "https://a.test/",
+                "body": {"mode": "file", "file": {"src": src}}
+            }})
+        })
+        .collect();
+    items.push(serde_json::json!({"name": "Form", "request": {
+        "method": "POST", "url": "https://a.test/",
+        "body": {"mode": "formdata", "formdata": [
+            {"key": "abs", "type": "file", "src": "/home/me/.ssh/id_rsa"},
+            {"key": "inside", "type": "file", "src": "a/../b.bin"},
+            {"key": "dot", "type": "file", "src": "./c.bin"}
+        ]}
+    }}));
+    let c = map_json(serde_json::json!({"info": {"name": "files"}, "item": items}));
+    for (i, src) in unsafe_srcs.iter().enumerate() {
+        let item = format!("F{i}");
+        assert_eq!(
+            request(&c, &item).request.body,
+            Body::File(PathBuf::new()),
+            "{src}"
+        );
+        let entries: Vec<_> = c
+            .report
+            .iter()
+            .filter(|r| r.item.as_deref() == Some(item.as_str()))
+            .collect();
+        assert_eq!(entries.len(), 1, "{src}: {entries:?}");
+        assert_eq!(entries[0].kind, ReportKind::UnsafeFilePath);
+        assert_eq!(
+            entries[0].message,
+            format!("`{src}` points outside the collection; pick the file again if you trust it")
+        );
+    }
+    let file = |n: &str, p: &str| Part {
+        name: n.into(),
+        value: PartValue::File(PathBuf::from(p)),
+        enabled: true,
+    };
+    assert_eq!(
+        request(&c, "Form").request.body,
+        Body::Multipart(vec![
+            file("abs", ""),
+            file("inside", "a/../b.bin"),
+            file("dot", "./c.bin"),
+        ])
+    );
+    assert_eq!(
+        kinds_for(&c, Some("Form")),
+        [
+            ReportKind::UnsafeFilePath,
+            ReportKind::MissingFile,
+            ReportKind::MissingFile
+        ]
+    );
+    assert_eq!(
+        ReportKind::UnsafeFilePath.label(),
+        "File outside the collection"
+    );
+}
+
+/// I3: a conflict between scoped variables names the variable but never its
+/// values, which may be secrets.
+#[test]
+fn variable_conflict_message_has_no_values() {
+    let c = map_json(serde_json::json!({
+        "info": {"name": "v"},
+        "variable": [{"key": "apiToken", "value": "first-s3cr3t"}],
+        "item": [{"name": "F", "variable": [{"key": "apiToken", "value": "second-s3cr3t"}], "item": []}]
+    }));
+    let conflicts: Vec<&str> = c
+        .report
+        .iter()
+        .filter(|r| r.kind == ReportKind::VariableConflict)
+        .map(|r| r.message.as_str())
+        .collect();
+    assert_eq!(conflicts.len(), 1, "{:?}", c.report);
+    assert!(conflicts[0].contains("apiToken"), "{}", conflicts[0]);
+    for r in &c.report {
+        assert!(
+            !r.message.contains("first-s3cr3t") && !r.message.contains("second-s3cr3t"),
+            "{}",
+            r.message
+        );
+    }
 }
 
 #[test]

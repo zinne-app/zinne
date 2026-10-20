@@ -4,6 +4,8 @@ pub enum ReportKind {
     UnsupportedAuth,
     UnsupportedScriptCall,
     MissingFile,
+    /// A file `src` that is absolute or climbs out of the collection.
+    UnsafeFilePath,
     MultipleFiles,
     UnknownDynamicVariable,
     GraphQlBody,
@@ -25,6 +27,7 @@ impl ReportKind {
             Self::UnsupportedAuth => "Unsupported auth",
             Self::UnsupportedScriptCall => "Unsupported script call",
             Self::MissingFile => "Missing file",
+            Self::UnsafeFilePath => "File outside the collection",
             Self::MultipleFiles => "Multiple files",
             Self::UnknownDynamicVariable => "Unknown dynamic variable",
             Self::GraphQlBody => "GraphQL body",

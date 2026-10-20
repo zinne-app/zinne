@@ -141,6 +141,10 @@ fn edge_cases_report() {
         (label(ReportKind::MissingFile), ""),
         (label(ReportKind::MultipleFiles), ""),
         (
+            label(ReportKind::MissingFile),
+            "`uploads/a.pdf` is resolved against the collection folder when sending",
+        ),
+        (
             label(ReportKind::UnknownDynamicVariable),
             "$randomFirstName",
         ),

@@ -93,8 +93,7 @@ impl PostmanImport {
                 found,
             });
         }
-        let base_dir = collection.parent().unwrap_or(Path::new(""));
-        let mut mapped = map_collection(&file, base_dir);
+        let mut mapped = map_collection(&file);
         // One source of truth: the collection's report moves into `report`.
         let mut report = std::mem::take(&mut mapped.report);
 
