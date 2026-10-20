@@ -69,6 +69,38 @@ On Linux, Ctrl replaces ⌘. Every command, including those without a key, is in
 
 **Path params.** A `:name` that starts a URL path segment is a path param: `{{baseUrl}}/users/:id`. The name is `[A-Za-z_][A-Za-z0-9_]*`, so `/x:batchGet` has no param, and neither do ports, the query or the fragment. To send a literal `:name` segment, write `%3Aname`. The **Params** tab shows a **Path** section above **Query** with one row per name in the URL. The name is read-only and the value is saved in the request's `[path_params]` table. Values may use `{{var}}`. A value is always percent-encoded as one segment (`/` becomes `%2F`, a space `%20`, and a typed `%20` is sent as `%2520`). An empty value is sent as an empty segment and flagged, but the send is not blocked. Renaming `:id` by typing over it keeps its value; deleting the whole name first drops it. OpenAPI import writes `:name` and fills in each parameter's example; collections imported earlier keep their `{{name}}` URLs.
 
+## Scripts and Postman
+
+**Where scripts run.** A request, a folder and the collection can each have a pre-request and a post-response script (the `[script]` table of the request, folder or collection file, with `pre` and `post` fields). A run goes: pre scripts (collection, then each folder from the outside in, then the request), the request is prepared and sent, post scripts (same order), asserts, captures. Asserts see the variables after the post scripts, and a capture wins over a script write of the same name. A run without scripts creates no script runtime at all.
+
+**Supported `pm.*` subset.** Scripts run in an embedded QuickJS with no network, file or timer access. The subset is the list in `rc_script::SUPPORTED`:
+- Tests: `pm.test`, `pm.test.skip`, `pm.expect` (Chai-style assertions).
+- Context: `pm.response.*`, `pm.request.*` (editable in the pre phase, read-only after), `pm.info.*`.
+- Variables, each with `get`, `set`, `unset`, `has`, `toObject` and `replaceIn`: `pm.environment` (plus `pm.environment.name`), `pm.collectionVariables`, `pm.globals` and `pm.variables`.
+- Legacy globals: `postman.setEnvironmentVariable`, `getEnvironmentVariable`, `clearEnvironmentVariable`, `setGlobalVariable`, `getGlobalVariable`, `clearGlobalVariable`.
+
+Everything else (`pm.sendRequest`, `require`, `setTimeout`, `setInterval`, `xml2Json`, `cheerio`, `CryptoJS`, `pm.cookies`, ...) is not available. The Postman importer lists each such call per request.
+
+**Variable scopes.** `get` returns the raw, uninterpolated value, as in Postman. `replaceIn` on `pm.environment`, `pm.collectionVariables` and `pm.globals` interpolates with that scope's own view only; `pm.variables.replaceIn` uses the full priority, dynamic variables included. `pm.environment` writes the active environment's runtime values and `pm.collectionVariables` and `pm.globals` write the collection's runtime values; nothing a script sets is ever written to a committed file. `pm.variables.set` is run-local: the value lives for this run only (pre, request, post) and is never persisted. `unset` removes only the runtime value, so a value from a committed file shows through again.
+
+**Limits.** The script timeout and memory limit are in `settings.toml`, in the `[scripts]` table (there is no settings UI yet). A value is written only when it differs from the default:
+
+```toml
+[scripts]
+timeout_ms = 5000   # at least 100
+memory_mb = 64      # at least 8
+```
+
+QuickJS cannot interrupt a single long native call (a huge `'x'.repeat(n)`, for example). The memory limit bounds that case; the timeout stops everything else, and Cancel stops a running script between statements.
+
+**Console.** The Console panel shows every `console.*` call of a run with its level, phase and origin (collection, folder or request). It keeps at most 5000 entries, 64 KiB per entry and 1 MiB per run. Past a limit, one last warning reads `... n more console messages dropped`. The Console and the test results are masked: every value bound to a name the active environment declares secret (from any layer, including values a script set) is replaced, and so is anything the Timeline already masks. A secret a script derives itself (`btoa(user + ':' + pass)`) is not recognised by value.
+
+**Import Postman Collection.** *Import Postman Collection...* turns a Postman Collection v2.0 or v2.1 file into a new collection: folders, requests, auth, bodies, variables, scripts, tests and the environments you add in the same dialog. Before anything is written, the dialog lists every value that looks like a secret (marked secret in an environment, or a name containing token, password, secret, apikey, ...) with a **Keep secret** toggle, on by default. A secret you keep goes to `.local/secrets/<env>.toml` (never committed) and its name to the environment's `secrets` list; one you switch off is written as a normal variable. A collection-level secret is added to every environment the import writes. The report lists what was skipped or approximated: unsupported auth types such as OAuth2, `pm.sendRequest` and other unsupported script calls, file bodies whose file is missing, unimplemented dynamic variables, disabled scripts, variable conflicts, and each secret moved. Nothing is fatal. A Postman Collection v1 file or a JSON file that isn't a collection is refused with a message; re-export v1 collections from Postman as v2.1.
+
+**Import Postman Environment.** *Import Postman Environment...* adds an environment or a globals file to the open collection, with the same secrets toggles and report. Globals go into the collection's variables; a name that both define keeps the collection's value and is reported.
+
+**Vendored fixtures.** The Postman importer's tests use files from postmanlabs' postman-collection-transformer, newman and postman-code-generators, vendored unchanged under `crates/rc-postman/tests/fixtures/postman/` and licensed Apache-2.0. The license text, repositories, commits and checksums are in `SOURCE.md` there.
+
 ## Performance checks
 
 The performance checks are ignored tests. Run them in release:
@@ -78,3 +110,5 @@ cargo test --workspace --release -- --ignored --nocapture
 ```
 
 The large-spec check (`cargo test --release -p rc-openapi --test perf_import -- --ignored --nocapture`) imports, loads and self-syncs the GitHub API description and prints its timings. The startup checks run the app with `RC_MEASURE_STARTUP=1`, which prints `startup_ms=<n>` and quits without writing any settings. They need a display (and, on macOS, an unlocked screen for the reopen case), and are skipped with a message otherwise. Set `RC_REQUIRE_DISPLAY=1` to make a missing display fail them instead, as the CI perf job does.
+
+The script checks (`cargo test --release -p rc-script --test perf_context -- --ignored --nocapture` and `cargo test --release -p rc-runner --test run -- --ignored --nocapture`) print `phase_us=<n>`, the median cost of one script phase (bound: 10 ms), and `script_overhead_us=<n>`, the extra time of a request with a pre and a post script over the same request without (bound: 25 ms). `overhead_under_5ms` still measures a request with no scripts.

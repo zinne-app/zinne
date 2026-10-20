@@ -321,6 +321,62 @@ async fn overhead_under_5ms() {
 }
 
 #[tokio::test]
+#[ignore = "perf job: run with --release"]
+async fn script_overhead() {
+    let srv = rc_testserver::spawn().await;
+    let (_d, c) = make_collection(
+        &srv.base_url,
+        &[
+            ("g.toml", "name = \"G\"\nurl = \"{{baseUrl}}/echo\"\n"),
+            (
+                "s.toml",
+                "name = \"S\"\nurl = \"{{baseUrl}}/echo\"\n\n[script]\npre = \";\"\npost = \";\"\n",
+            ),
+        ],
+    );
+    let s = settings();
+    let engine = HttpEngine::new(s.clone()).expect("engine");
+    let rt = RuntimeVars::default();
+    let wall_of = |rel: &str, n: usize| {
+        let loc = RelPath::from(rel);
+        let request = c.request(&loc).unwrap().clone();
+        let (c, s, engine, rt) = (&c, &s, &engine, &rt);
+        async move {
+            let mut walls = Vec::new();
+            for i in 0..n {
+                let start = Instant::now();
+                let r = run(
+                    RunInput {
+                        collection: c,
+                        location: &loc,
+                        request: &request,
+                        env: Some("local"),
+                        limits: Limits::default(),
+                    },
+                    rt,
+                    engine,
+                    s,
+                    CancellationToken::new(),
+                )
+                .await;
+                let wall = start.elapsed();
+                assert!(r.response.is_ok(), "{:?}", r.response.err());
+                if i >= 10 {
+                    walls.push(wall);
+                }
+            }
+            walls.sort();
+            walls[walls.len() / 2]
+        }
+    };
+    let plain = wall_of("g.toml", 210).await;
+    let scripted = wall_of("s.toml", 210).await;
+    let overhead = scripted.saturating_sub(plain);
+    println!("script_overhead_us={}", overhead.as_micros());
+    assert!(overhead.as_millis() < 25, "script overhead {overhead:?}");
+}
+
+#[tokio::test]
 async fn repeated_request_header_sends_all_values() {
     let srv = rc_testserver::spawn().await;
     let (_d, c) = make_collection(
