@@ -223,8 +223,23 @@ fn display_available() -> Result<(), String> {
 
 /// Start the release binary with `ZINNE_MEASURE_STARTUP=1` and an empty HOME,
 /// and return the `startup_ms` it prints. Checks nothing was written to HOME.
-fn measure_once(open: Option<&Path>) -> u64 {
+/// The settings file (and nothing else) a seeded run starts with.
+fn seed_history_visible(home: &Path) -> PathBuf {
+    let path = home.join(".config/zinne/settings.toml");
+    let settings = Settings {
+        history_visible: true,
+        ..Settings::default()
+    };
+    settings.save(&path).unwrap();
+    path
+}
+
+/// `history_visible`: the History panel was left open last session, so its
+/// first list starts after the first frame. The history file must still not
+/// exist when the measured run ends.
+fn measure_once(open: Option<&Path>, history_visible: bool) -> u64 {
     let home = TempDir::new().unwrap();
+    let seeded = history_visible.then(|| seed_history_visible(home.path()));
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_zinne"));
     cmd.env("ZINNE_MEASURE_STARTUP", "1")
         .env("HOME", home.path())
@@ -268,7 +283,10 @@ fn measure_once(open: Option<&Path>) -> u64 {
     }
     let ms = startup.unwrap_or_else(|| panic!("no startup_ms; output: {lines:?}"));
     assert!(exited, "zinne did not quit after measuring");
-    let written: Vec<_> = walk(home.path());
+    let written: Vec<_> = walk(home.path())
+        .into_iter()
+        .filter(|p| Some(p) != seeded.as_ref())
+        .collect();
     assert!(written.is_empty(), "measuring wrote {written:?}");
     ms
 }
@@ -334,6 +352,15 @@ fn missing_display_skips_unless_required() {
 /// Run `RUNS` measurements and return the median. `needs_frames`: the end
 /// of startup is a later frame, not the first (drawn while opening the window).
 fn median_startup(label: &str, open: Option<&Path>, needs_frames: bool) -> Option<u64> {
+    median_startup_with(label, open, needs_frames, false)
+}
+
+fn median_startup_with(
+    label: &str,
+    open: Option<&Path>,
+    needs_frames: bool,
+    history_visible: bool,
+) -> Option<u64> {
     let usable = display_available().and_then(|()| {
         if needs_frames {
             screen_unlocked()
@@ -344,7 +371,9 @@ fn median_startup(label: &str, open: Option<&Path>, needs_frames: bool) -> Optio
     let require = std::env::var_os("ZINNE_REQUIRE_DISPLAY").is_some_and(|v| v == "1");
     skip_or_fail(label, usable, require)?;
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    let mut times: Vec<u64> = (0..RUNS).map(|_| measure_once(open)).collect();
+    let mut times: Vec<u64> = (0..RUNS)
+        .map(|_| measure_once(open, history_visible))
+        .collect();
     eprintln!("{label}: startup_ms per run {times:?}");
     times.sort();
     let median = times[RUNS / 2];
@@ -368,4 +397,50 @@ fn startup_with_500_requests_under_500ms() {
     if let Some(median) = median_startup("reopen 500 requests", Some(dir.path()), true) {
         assert!(median < 500, "median startup {median} ms");
     }
+}
+
+/// The History panel remembered open must not create the history file before
+/// the first frame is interactive (nothing under HOME is written by the end of
+/// the run), and the cold-start bound still holds.
+#[test]
+#[ignore = "perf job: needs a display, run with --release"]
+fn cold_start_creates_no_history_file() {
+    if let Some(median) = median_startup_with("cold start, history panel open", None, false, true) {
+        assert!(median < 300, "median startup {median} ms");
+    }
+}
+
+/// The other half: with the panel remembered open, the app does open the
+/// history file, but only after the window is up. Runs the app normally and
+/// waits for the file to appear.
+#[test]
+#[ignore = "perf job: needs a display, run with --release"]
+fn history_file_appears_after_the_first_frame() {
+    let require = std::env::var_os("ZINNE_REQUIRE_DISPLAY").is_some_and(|v| v == "1");
+    if skip_or_fail("history file", display_available(), require).is_none() {
+        return;
+    }
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let home = TempDir::new().unwrap();
+    seed_history_visible(home.path());
+    let file = home.path().join(".local/share/zinne/history.sqlite");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_zinne"))
+        .env_remove("ZINNE_MEASURE_STARTUP")
+        .env_remove("ZINNE_OPEN")
+        .env("HOME", home.path())
+        .env("XDG_CONFIG_HOME", home.path().join(".config"))
+        .env("XDG_CACHE_HOME", home.path().join(".cache"))
+        .env("XDG_DATA_HOME", home.path().join(".local/share"))
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .expect("start zinne");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !file.exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let appeared = file.exists();
+    child.kill().ok();
+    child.wait().ok();
+    assert!(appeared, "the open History panel never started its list");
 }

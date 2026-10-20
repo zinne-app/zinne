@@ -129,3 +129,53 @@ fn builder_runs_on_worker_in_queue_order() {
     assert_eq!(at, vec![1]);
     assert_eq!(h.take_error(), None);
 }
+
+/// A send whose request and response bodies are each `MAX_BODY` bytes of text.
+fn send_with_1mb_bodies(at_ms: i64) -> StoredSend {
+    let text = "x".repeat(zinne_history::MAX_BODY);
+    let mut s = send("big.toml", at_ms);
+    s.result.sent = Some(zinne_http::PreparedRequest {
+        method: "POST".into(),
+        url: "http://x".into(),
+        headers: vec![("content-type".into(), "text/plain".into())],
+        body: zinne_http::PreparedBody::Bytes(text.clone().into_bytes()),
+        timeout: None,
+        follow_redirects: true,
+        skip_tls_verify: false,
+    });
+    s.result.response = Ok(zinne_http::HttpResponse {
+        status: 200,
+        reason: "OK".into(),
+        headers: vec![("content-type".into(), "text/plain".into())],
+        body: text.into_bytes().into(),
+        elapsed: std::time::Duration::from_millis(1),
+        final_url: "http://x".into(),
+        redirects: vec![],
+    });
+    s
+}
+
+/// Release only: `cargo test -p zinne-history --release --test handle -- --ignored --nocapture`.
+#[test]
+#[ignore = "perf job: run with --release"]
+fn insert_1mb_send_under_50ms() {
+    use std::time::Instant;
+    let dir = TempDir::new().unwrap();
+    let h = HistoryHandle::new(dir.path().join("h.sqlite"));
+    // Open the file and run the schema first, so only inserts are timed.
+    h.list(1).recv().unwrap().unwrap();
+    let mut ms: Vec<f64> = (0..20)
+        .map(|i| {
+            let s = send_with_1mb_bodies(i);
+            let start = Instant::now();
+            h.insert(s);
+            h.flush().recv().unwrap();
+            start.elapsed().as_secs_f64() * 1000.0
+        })
+        .collect();
+    assert_eq!(h.take_error(), None);
+    ms.sort_by(f64::total_cmp);
+    let median = (ms[9] + ms[10]) / 2.0;
+    println!("insert_ms={median:.2}");
+    assert!(median < 50.0, "median insert {median:.2} ms");
+}

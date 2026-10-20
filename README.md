@@ -43,6 +43,7 @@ On Linux, Ctrl replaces ⌘. Every command, including those without a key, is in
 | Command Palette | `cmd-shift-p` | `ctrl-shift-p` |
 | Toggle Sidebar | `cmd-b` | `ctrl-b` |
 | Toggle Response Dock Side | `cmd-shift-d` | `ctrl-shift-d` |
+| Toggle History (sidebar panel) | `cmd-shift-h` | `ctrl-shift-h` |
 | Switch Environment | `cmd-e` | `ctrl-e` |
 | Edit Environment | `cmd-shift-e` | `ctrl-shift-e` |
 | Focus URL | `cmd-l` | `ctrl-l` |
@@ -101,6 +102,18 @@ QuickJS cannot interrupt a single long native call (a huge `'x'.repeat(n)`, for 
 
 **Vendored fixtures.** The Postman importer's tests use files from postmanlabs' postman-collection-transformer, newman and postman-code-generators, vendored unchanged under `crates/zinne-postman/tests/fixtures/postman/` and licensed Apache-2.0. Two files there are hand-written for this project and under its own license, not Apache-2.0: `edge-cases.v2.1.json` and `secrets.postman_environment.json`. The license text, repositories, commits and checksums are in `SOURCE.md` there.
 
+## History
+
+**Per-request History tab.** The **History** tab of the response dock lists the sends of the current request in this session, newest first. It is kept in memory and gone when the app quits. Closing and reopening the request, renaming it or moving it keeps its list. *Clear* (or the palette command *Clear Request History*) wipes the request's sends, in the tab and in the saved history.
+
+**Global History panel.** The **History** panel in the sidebar, under the collection tree, lists every send of every collection, newest first, saved across restarts. Toggle it with `cmd-shift-h` (`ctrl-shift-h` on Linux) or *Toggle History*; whether it is open is remembered. Opening a row shows the request as sent and the response in read-only tabs. *Open as draft* turns the request as you wrote it into an unsaved draft in that collection, which can be sent or saved like any other. *Clear Request History* on a focused row wipes that request's sends. *Clear All History* (palette, or the panel's error state) asks first, then wipes the saved history and every History tab. Deleting a request in the app keeps its rows, shown as "deleted request". The newest 1,000 sends are kept.
+
+**Where it is stored.** One SQLite file, `~/.local/share/zinne/history.sqlite` on every platform, or under `$XDG_DATA_HOME/zinne/` when that is an absolute path. It is never inside a collection, so it is never committed. The file is created on the first send or the first time the panel lists it, not at startup, and recording never delays a send. A failed write is reported once per session and the History tab keeps working. A corrupt file is never deleted silently: the panel shows the error and *Clear all history*.
+
+**What is masked.** Before anything is written, every value bound to a secret variable, and the forms the Timeline masks, is replaced in the sent request, the response headers and body, errors, script output, asserts and captures. That includes a token this run captured into a secret variable. The as-written copy keeps `{{var}}` references, so it holds no secret value unless you typed one in literally; a secret value typed literally is masked like any other.
+
+**Limits.** Masking works by value, so a token that no secret variable holds (not captured, or captured into a normal variable) is saved as received. A response body that is not valid UTF-8 (binary, or text with one invalid byte, for example Latin-1) is saved as received, unmasked. Sent and response bodies are capped at 1 MB in history; a longer one is saved cut and marked truncated.
+
 ## Performance checks
 
 The performance checks are ignored tests. Run them in release:
@@ -112,3 +125,5 @@ cargo test --workspace --release -- --ignored --nocapture
 The large-spec check (`cargo test --release -p zinne-openapi --test perf_import -- --ignored --nocapture`) imports, loads and self-syncs the GitHub API description and prints its timings. The startup checks run the app with `ZINNE_MEASURE_STARTUP=1`, which prints `startup_ms=<n>` and quits without writing any settings. They need a display (and, on macOS, an unlocked screen for the reopen case), and are skipped with a message otherwise. Set `ZINNE_REQUIRE_DISPLAY=1` to make a missing display fail them instead, as the CI perf job does.
 
 The script checks (`cargo test --release -p zinne-script --test perf_context -- --ignored --nocapture` and `cargo test --release -p zinne-runner --test run -- --ignored --nocapture`) print `phase_us=<n>`, the median cost of one script phase (bound: 10 ms), and `script_overhead_us=<n>`, the extra time of a request with a pre and a post script over the same request without (bound: 25 ms). `overhead_under_5ms` still measures a request with no scripts.
+
+The history checks: `cargo test --release -p zinne-history --test handle -- --ignored --nocapture` prints `insert_ms=<n>`, the median time to write a send with 1 MiB request and response bodies (bound: 50 ms). The startup checks also run with the History panel remembered open: the history file must not exist when the window is interactive (`cold_start_creates_no_history_file`) and must appear shortly after (`history_file_appears_after_the_first_frame`).
