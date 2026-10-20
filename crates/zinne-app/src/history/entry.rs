@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::Arc;
 
 use gpui_kit::component::button::Button;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
@@ -44,7 +45,8 @@ pub fn body_text(sent: &PreparedRequest) -> String {
     }
 }
 
-/// What the tab shows, worked out once per render from the stored send.
+/// What the tab shows, worked out once per entry from the stored send.
+#[derive(Clone)]
 struct Shown {
     method_url: SharedString,
     headers: Vec<SharedString>,
@@ -80,6 +82,8 @@ pub struct HistoryEntryView {
     /// Whether each shown entry's collection folder exists, checked once off
     /// the UI thread when its tab first shows. Unknown counts as existing.
     root_exists: HashMap<i64, bool>,
+    /// The texts of each entry shown, formatted once.
+    shown: HashMap<i64, Arc<Shown>>,
     _subscription: gpui_kit::Subscription,
 }
 
@@ -89,6 +93,7 @@ impl HistoryEntryView {
         let mut view = HistoryEntryView {
             model,
             root_exists: HashMap::new(),
+            shown: HashMap::new(),
             _subscription: subscription,
         };
         view.check_root(cx);
@@ -137,7 +142,11 @@ impl Render for HistoryEntryView {
         }) else {
             return div().into_any_element();
         };
-        let shown = Shown::of(&send);
+        let shown = Arc::clone(
+            self.shown
+                .entry(id)
+                .or_insert_with(|| Arc::new(Shown::of(&send))),
+        );
         let exists = self.root_exists.get(&id).copied().unwrap_or(true);
         let (muted, danger, border) = {
             let theme = cx.theme();

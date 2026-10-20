@@ -86,10 +86,10 @@ impl Situation {
 pub fn applies(id: CommandId, s: Situation) -> bool {
     use CommandId::*;
     match id {
-        Send | Save | SaveAs | CopyAsCurl | ShowRequestHistory | ClearRequestHistory => {
+        Send | Save | SaveAs | CopyAsCurl | FocusUrl | ShowRequestHistory | ClearRequestHistory => {
             s.has_tab && !s.read_only
         }
-        CloseTab | NextTab | PrevTab | FocusUrl | FindInBody | ShowConsole => s.has_tab,
+        CloseTab | NextTab | PrevTab | FindInBody | ShowConsole => s.has_tab,
         OpenAsDraft => s.has_tab && s.read_only,
         BackToLatest => s.has_tab && s.viewing_send,
         Cancel => s.running,

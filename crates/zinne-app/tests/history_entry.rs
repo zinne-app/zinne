@@ -428,6 +428,7 @@ fn read_only_applicability() {
         CommandId::CopyAsCurl,
         CommandId::ShowRequestHistory,
         CommandId::ClearRequestHistory,
+        CommandId::FocusUrl,
     ] {
         assert!(applies(id, tab), "{id:?}");
         assert!(!applies(id, read_only), "{id:?}");
@@ -570,7 +571,7 @@ fn draft_falls_back_to_root_and_says_so(cx: &mut TestAppContext) {
         m.ws.force_close_collection(c);
         fs::remove_dir_all(s.dir.path().join("users")).unwrap();
         let c = m.ws.open_collection(s.dir.path()).unwrap();
-        m.ws.open_history_entry(Some(c), id, {
+        let _ = m.ws.open_history_entry(Some(c), id, {
             let send = m.ws.tab(entry);
             assert!(send.is_none(), "closed with its collection");
             let rx = s.hist.load(id);
@@ -616,4 +617,25 @@ fn history_tab_is_clean_and_reused(cx: &mut TestAppContext) {
     s.model.read_with(s.vcx, |m, _| {
         assert!(!m.ws.tab(a).unwrap().is_dirty());
     });
+}
+
+#[gpui_kit::test]
+fn copy_as_curl_key_does_nothing_on_entry_tab(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    let id = send_users(&mut s);
+    open_entry(&mut s, id);
+    s.vcx.update(|_, cx| {
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("before".into()))
+    });
+    s.vcx.dispatch_action(zinne_app::actions::CopyAsCurl);
+    s.vcx.executor().advance_clock(Duration::from_secs(1));
+    s.vcx.run_until_parked();
+    assert_eq!(
+        s.vcx
+            .read_from_clipboard()
+            .and_then(|c| c.text())
+            .as_deref(),
+        Some("before")
+    );
+    assert!(!s.vcx.update(|window, cx| window.has_active_dialog(cx)));
 }

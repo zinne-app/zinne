@@ -941,7 +941,10 @@ impl Shell {
     }
 
     fn focus_url(&mut self, _: &FocusUrl, window: &mut Window, cx: &mut Context<Self>) {
-        if self.active_tab(cx).is_some() {
+        if self
+            .active_tab(cx)
+            .is_some_and(|t| !self.is_read_only(t, cx))
+        {
             self.url_bar.update(cx, |bar, cx| bar.focus_url(window, cx));
         }
     }

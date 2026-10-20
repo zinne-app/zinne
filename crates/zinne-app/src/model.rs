@@ -900,21 +900,44 @@ impl WorkspaceModel {
                     return note(&this, "That send is no longer in history.", cx);
                 }
                 Ok(Err(e)) => return note(&this, format!("History can't be read: {e}"), cx),
-                Err(_) => return,
+                Err(_) => {
+                    return note(
+                        &this,
+                        "History can't be read: the history worker stopped.",
+                        cx,
+                    );
+                }
             };
             let root = send.meta.collection_root.clone();
             let none_open = this
                 .update(cx, |m, _| m.ws.collections().is_empty())
                 .unwrap_or(false);
-            if none_open && !open_root(&this, &root, cx).await {
-                return;
+            let opened = if none_open {
+                match open_root(&this, &root, cx).await {
+                    Some(c) => Some(c),
+                    None => return,
+                }
+            } else {
+                None
+            };
+            let unreadable = zinne_core::format::parse_request(&send.written).is_err();
+            let shown = this
+                .update(cx, |m, cx| {
+                    let c = opened.or_else(|| m.ws.collection_at(&root));
+                    let tab = m.ws.open_history_entry(c, id, send);
+                    cx.notify();
+                    tab.is_some()
+                })
+                .unwrap_or(true);
+            if !shown {
+                note(&this, "No collection is open to show this send in.", cx);
+            } else if unreadable {
+                note(
+                    &this,
+                    "The saved request could not be read; showing the request as sent.",
+                    cx,
+                );
             }
-            this.update(cx, |m, cx| {
-                let c = m.ws.collection_at(&root);
-                m.ws.open_history_entry(c, id, send);
-                cx.notify();
-            })
-            .ok();
         })
         .detach();
     }
@@ -935,7 +958,7 @@ impl WorkspaceModel {
             return self.finish_open_as_draft(entry, cx);
         }
         cx.spawn(async move |this, cx| {
-            if open_root(&this, &root, cx).await {
+            if open_root(&this, &root, cx).await.is_some() {
                 this.update(cx, |m, cx| m.finish_open_as_draft(entry, cx))
                     .ok();
             }
@@ -1088,23 +1111,27 @@ fn note(this: &WeakEntity<WorkspaceModel>, message: impl Into<String>, cx: &mut 
 
 /// Open the collection at `root` in the background. `false` when it could
 /// not be opened; the reason is then reported as a note.
-async fn open_root(this: &WeakEntity<WorkspaceModel>, root: &Path, cx: &mut AsyncApp) -> bool {
+async fn open_root(
+    this: &WeakEntity<WorkspaceModel>,
+    root: &Path,
+    cx: &mut AsyncApp,
+) -> Option<CollectionId> {
     let Ok(task) = this.update(cx, |m, cx| m.open_in_background(root.to_path_buf(), cx)) else {
-        return false;
+        return None;
     };
     match task.await {
-        Ok(Some(_)) => true,
+        Ok(Some(c)) => Some(c),
         Ok(None) => {
             note(
                 this,
                 format!("The collection folder {} no longer exists.", root.display()),
                 cx,
             );
-            false
+            None
         }
         Err(e) => {
             note(this, format!("Could not open the collection: {e}"), cx);
-            false
+            None
         }
     }
 }

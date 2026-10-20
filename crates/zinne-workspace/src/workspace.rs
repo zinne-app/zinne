@@ -675,15 +675,15 @@ impl Workspace {
     /// Open the saved send `id` in a read-only tab (reusing the one already
     /// showing it) and make it active. The tab shows the as-written request
     /// renamed `History: <name>`, counts as clean, and holds the stored result.
-    /// The collection is `c` when it is open, else the first open one, which
-    /// the caller guarantees exists (the app opens the entry's collection
-    /// first).
+    /// The collection is `c` when it is open, else the first open one;
+    /// `None` when no collection is open. A request that no longer parses is
+    /// titled from the method and URL sent.
     pub fn open_history_entry(
         &mut self,
         c: Option<CollectionId>,
         id: i64,
         send: Arc<StoredSend>,
-    ) -> TabId {
+    ) -> Option<TabId> {
         if let Some(t) = self
             .tabs
             .iter()
@@ -691,13 +691,15 @@ impl Workspace {
         {
             let tab = t.id;
             self.active_tab = Some(tab);
-            return tab;
+            return Some(tab);
         }
         let collection = c
             .filter(|c| self.collection(*c).is_some())
-            .or_else(|| self.collections.first().map(|o| o.id))
-            .expect("a history entry opens in an open collection");
-        let mut draft = parse_request(&send.written).unwrap_or_default();
+            .or_else(|| self.collections.first().map(|o| o.id))?;
+        let mut draft = parse_request(&send.written).unwrap_or_else(|_| Request {
+            name: format!("{} {}", send.meta.method, send.meta.url),
+            ..Request::default()
+        });
         draft.name = format!("History: {}", draft.name);
         let run = RunState::Done(Arc::new(send.result.clone()));
         let tab = self.push_tab(collection, None, Some(draft.clone()), draft);
@@ -706,7 +708,7 @@ impl Workspace {
             t.run = run;
             t.history_entry = Some((id, send));
         }
-        tab
+        Some(tab)
     }
 
     /// Turn a history tab's as-written request into an unsaved draft in the
@@ -1052,6 +1054,12 @@ impl Workspace {
                     if let Some((h, root)) = self.history_root(c) {
                         h.detach_under(root, path.as_str().to_string());
                     }
+                    // A draft in a deleted folder falls back to the root.
+                    for t in self.tabs.iter_mut().filter(|t| t.collection == c) {
+                        if t.folder.as_ref().is_some_and(|f| is_within(f, &path)) {
+                            t.folder = None;
+                        }
+                    }
                     let doomed: Vec<TabId> = self.tabs_under(c, &path).map(|t| t.id).collect();
                     for tab in doomed {
                         self.force_close_tab(tab);
@@ -1087,6 +1095,11 @@ impl Workspace {
                 && is_within(loc, old)
             {
                 *loc = reroot(loc, old, new);
+            }
+            if let Some(folder) = &mut t.folder
+                && is_within(folder, old)
+            {
+                *folder = reroot(folder, old, new);
             }
         }
     }

@@ -13,7 +13,7 @@ use zinne_history::{HistoryHandle, StoredSend};
 use zinne_testserver::TestServer;
 use zinne_workspace::sent_mask::MASK;
 use zinne_workspace::settings::{ProxyPref, Settings};
-use zinne_workspace::workspace::{CollectionId, DraftFolder, RunState, TabId, Workspace};
+use zinne_workspace::workspace::{CollectionId, DraftFolder, FileOp, RunState, TabId, Workspace};
 
 const TOKEN: &str = "tok SECRET&123";
 
@@ -113,7 +113,7 @@ fn root_id(s: &Setup) -> Option<CollectionId> {
 async fn open_as_draft_keeps_folder() {
     let mut s = setup().await;
     let stored = sent_and_loaded(&mut s).await;
-    let e = s.ws.open_history_entry(root_id(&s), 1, stored);
+    let e = s.ws.open_history_entry(root_id(&s), 1, stored).unwrap();
     let (d, how) = s.ws.open_as_draft(e).unwrap();
     assert_eq!(how, DraftFolder::Original);
     let t = s.ws.tab(d).unwrap();
@@ -133,7 +133,7 @@ async fn open_as_draft_keeps_folder() {
 async fn open_as_draft_restores_references() {
     let mut s = setup().await;
     let stored = sent_and_loaded(&mut s).await;
-    let e = s.ws.open_history_entry(root_id(&s), 1, stored);
+    let e = s.ws.open_history_entry(root_id(&s), 1, stored).unwrap();
     let (d, _) = s.ws.open_as_draft(e).unwrap();
     let t = s.ws.tab(d).unwrap();
     let h = t
@@ -155,7 +155,7 @@ async fn open_as_draft_falls_back_to_root() {
     s.ws.force_close_collection(s.c);
     fs::remove_dir_all(s.dir.path().join("users")).unwrap();
     let c = s.ws.open_collection(s.dir.path()).unwrap();
-    let e = s.ws.open_history_entry(Some(c), 1, stored);
+    let e = s.ws.open_history_entry(Some(c), 1, stored).unwrap();
     let (d, how) = s.ws.open_as_draft(e).unwrap();
     assert_eq!(how, DraftFolder::Root);
     assert_eq!(s.ws.tab(d).unwrap().folder, None);
@@ -170,7 +170,7 @@ async fn open_as_draft_errors_without_the_collection() {
     let c2 = s.ws.open_collection(other.path()).unwrap();
     // The entry's collection is not open, so it lands in the first open one.
     s.ws.force_close_collection(s.c);
-    let e = s.ws.open_history_entry(Some(c2), 1, stored);
+    let e = s.ws.open_history_entry(Some(c2), 1, stored).unwrap();
     assert!(s.ws.open_as_draft(e).is_err());
 }
 
@@ -178,15 +178,63 @@ async fn open_as_draft_errors_without_the_collection() {
 async fn history_tab_is_clean_and_reused() {
     let mut s = setup().await;
     let stored = sent_and_loaded(&mut s).await;
-    let a = s.ws.open_history_entry(root_id(&s), 7, stored.clone());
+    let a =
+        s.ws.open_history_entry(root_id(&s), 7, stored.clone())
+            .unwrap();
     let t = s.ws.tab(a).unwrap();
     assert!(!t.is_dirty());
     assert!(t.history_owner().is_none());
     assert!(matches!(&t.run, RunState::Done(_)));
     assert_eq!(t.draft.name, format!("History: {}", "List users"));
-    let b = s.ws.open_history_entry(root_id(&s), 7, stored.clone());
+    let b =
+        s.ws.open_history_entry(root_id(&s), 7, stored.clone())
+            .unwrap();
     assert_eq!(a, b);
-    let c: TabId = s.ws.open_history_entry(root_id(&s), 8, stored);
+    let c: TabId = s.ws.open_history_entry(root_id(&s), 8, stored).unwrap();
     assert_ne!(a, c);
     assert_eq!(s.ws.active_tab(), Some(c));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn open_history_entry_is_none_without_a_collection() {
+    let mut s = setup().await;
+    let stored = sent_and_loaded(&mut s).await;
+    s.ws.force_close_collection(s.c);
+    assert!(s.ws.collections().is_empty());
+    assert_eq!(s.ws.open_history_entry(None, 1, stored.clone()), None);
+    assert_eq!(s.ws.open_history_entry(Some(s.c), 1, stored), None);
+    assert!(s.ws.tabs().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unreadable_written_copy_is_titled_from_the_send() {
+    let mut s = setup().await;
+    let stored = sent_and_loaded(&mut s).await;
+    let mut broken = (*stored).clone();
+    broken.written = "this is = not [valid".into();
+    let want = format!("History: {} {}", broken.meta.method, broken.meta.url);
+    let e =
+        s.ws.open_history_entry(root_id(&s), 1, Arc::new(broken))
+            .unwrap();
+    assert_eq!(s.ws.tab(e).unwrap().draft.name, want);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn draft_folder_follows_rename_and_clears_on_delete() {
+    let mut s = setup().await;
+    let stored = sent_and_loaded(&mut s).await;
+    let e = s.ws.open_history_entry(root_id(&s), 1, stored).unwrap();
+    let (d, _) = s.ws.open_as_draft(e).unwrap();
+    s.ws.file_op(
+        s.c,
+        FileOp::Rename {
+            path: p("users"),
+            new_name: "people".into(),
+        },
+    )
+    .unwrap();
+    assert_eq!(s.ws.tab(d).unwrap().folder, Some(p("people")));
+    s.ws.file_op(s.c, FileOp::Delete { path: p("people") })
+        .unwrap();
+    assert_eq!(s.ws.tab(d).unwrap().folder, None, "the draft survives");
 }
