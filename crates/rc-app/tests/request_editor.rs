@@ -5,7 +5,9 @@ use std::rc::Rc;
 
 use gpui_kit::base::Root;
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
+use gpui_kit::{
+    AppContext as _, Entity, KeyDownEvent, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext,
+};
 use rc_app::actions::{default_key, keymap};
 use rc_app::model::{ModelEvent, WorkspaceModel};
 use rc_app::request::asserts::parse_assert_value;
@@ -440,7 +442,7 @@ fn scripts_round_trip(cx: &mut TestAppContext) {
     let mut s = open(cx, |_| {});
     let t = open_tab(&mut s, "users/list.toml");
     select(&mut s, SubTab::Script);
-    assert!(label(&mut s, "script-note").is_some_and(|l| l == "Scripts run in a later version"));
+    assert!(label(&mut s, "script-note").is_none());
     let scripts = s.vcx.update(|_, cx| s.editor.read(cx).scripts().clone());
     s.vcx
         .update(|window, cx| scripts.update(cx, |e, cx| e.focus_pre(window, cx)));
@@ -695,10 +697,123 @@ fn path_value_reachable_by_keyboard(cx: &mut TestAppContext) {
     let mut presses = 0;
     while !focused(&mut s) {
         assert!(presses < 10, "Tab never reached the path value");
-        s.vcx.simulate_keystrokes("tab");
+        s.vcx.simulate_keystrokes("shift-tab shift-tab");
         s.vcx.run_until_parked();
         presses += 1;
     }
     input(&mut s, "7");
     assert_eq!(draft(&mut s, t).path_params, [kv("id", "7", true)]);
+}
+
+fn inherit_scripts(root: &Path) {
+    rewrite(
+        root,
+        "collection.toml",
+        "[headers]",
+        "[script]\npre = \"console.log('c')\"\n\n[headers]",
+    );
+    rewrite(
+        root,
+        "auth/_folder.toml",
+        "[auth]",
+        "[script]\npost = \"console.log('f')\"\n\n[auth]",
+    );
+}
+
+#[gpui_kit::test]
+fn script_tab_shows_inherited_scripts(cx: &mut TestAppContext) {
+    let mut s = open(cx, inherit_scripts);
+    open_tab(&mut s, "auth/login.toml");
+    select(&mut s, SubTab::Script);
+    assert_eq!(
+        label(&mut s, ("inherited-pre", 0usize)).as_deref(),
+        Some("From collection\nconsole.log('c')")
+    );
+    assert_eq!(
+        label(&mut s, ("inherited-post", 0usize)).as_deref(),
+        Some("From auth\nconsole.log('f')")
+    );
+    assert!(label(&mut s, ("inherited-pre", 1usize)).is_none());
+    assert!(label(&mut s, ("inherited-post", 1usize)).is_none());
+
+    // A request outside the folder inherits the collection's only.
+    open_tab(&mut s, "users/list.toml");
+    assert!(label(&mut s, ("inherited-pre", 0usize)).is_some());
+    assert!(label(&mut s, ("inherited-post", 0usize)).is_none());
+}
+
+#[gpui_kit::test]
+fn script_tab_no_note(cx: &mut TestAppContext) {
+    let mut s = open(cx, |_| {});
+    open_tab(&mut s, "users/list.toml");
+    select(&mut s, SubTab::Script);
+    assert!(label(&mut s, "script-note").is_none());
+    assert!(label(&mut s, ("inherited-pre", 0usize)).is_none());
+    assert!(label(&mut s, ("inherited-pre-toggle", 0usize)).is_none());
+}
+
+fn press_key(s: &mut Setup, key: &str) {
+    let keystroke = Keystroke::parse(key).unwrap();
+    s.vcx.simulate_event(KeyDownEvent {
+        keystroke: keystroke.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    s.vcx.simulate_event(KeyUpEvent { keystroke });
+    s.vcx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn inherited_toggle_by_keyboard(cx: &mut TestAppContext) {
+    let lines = "a();\nb();\nc();\nd();\ne();";
+    let mut s = open(cx, |root| {
+        rewrite(
+            root,
+            "collection.toml",
+            "[headers]",
+            &format!("[script]\npre = \"\"\"\n{lines}\"\"\"\n\n[headers]"),
+        );
+    });
+    open_tab(&mut s, "auth/login.toml");
+    select(&mut s, SubTab::Script);
+    assert_eq!(
+        label(&mut s, ("inherited-pre", 0usize)).as_deref(),
+        Some("From collection\na();\nb();\nc();")
+    );
+    assert_eq!(
+        label(&mut s, ("inherited-pre-toggle", 0usize)).as_deref(),
+        Some("Show all")
+    );
+    // Tab from the URL field reaches the toggle, and Enter presses it.
+    let focus_url = COMMANDS
+        .iter()
+        .find(|c| c.id == CommandId::FocusUrl)
+        .unwrap();
+    s.vcx.simulate_keystrokes(default_key(focus_url).unwrap());
+    s.vcx.run_until_parked();
+    let mut reached = false;
+    for _ in 0..40 {
+        s.vcx.simulate_keystrokes("tab");
+        s.vcx.run_until_parked();
+        reached = s.vcx.update(|window, cx| {
+            window.render_frame(cx);
+            window
+                .within(("inherited-pre-toggle", 0usize))
+                .try_find("inherited-pre-toggle-0-button")
+                .is_some_and(|b| b.focused() == Some(true))
+        });
+        if reached {
+            break;
+        }
+    }
+    assert!(reached, "Tab never reached the toggle");
+    press_key(&mut s, "enter");
+    assert_eq!(
+        label(&mut s, ("inherited-pre", 0usize)).as_deref(),
+        Some("From collection\na();\nb();\nc();\nd();\ne();")
+    );
+    assert_eq!(
+        label(&mut s, ("inherited-pre-toggle", 0usize)).as_deref(),
+        Some("Show less")
+    );
 }

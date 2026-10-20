@@ -23,7 +23,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window, div,
     prelude::FluentBuilder as _, px,
 };
-use rc_core::inherit::{InheritedHeader, inherited_auth, inherited_headers};
+use rc_core::inherit::{InheritedHeader, inherited_auth, inherited_headers, inherited_scripts};
 use rc_core::model::{KeyValue, Request};
 use rc_core::path_params::{path_param_names, path_param_rows};
 use rc_workspace::workspace::{CloseOutcome, Tab, TabId, Workspace};
@@ -518,6 +518,7 @@ impl RequestEditor {
                     inherited_headers(&c.collection, &location),
                     inherited_auth(&c.collection, &location),
                     c.collection.root.clone(),
+                    inherited_scripts(&c.collection, &location),
                 )
             })
         });
@@ -549,14 +550,16 @@ impl RequestEditor {
             self.asserts.update(cx, |e, cx| e.set(&a, &c, window, cx));
         }
         if let Some(found) = inherited {
-            let (headers, auth, root) = match found {
-                Some((headers, auth, root)) => (headers, Some(auth), Some(root)),
-                None => (Vec::new(), None, None),
+            let (headers, auth, root, scripts) = match found {
+                Some((headers, auth, root, scripts)) => (headers, Some(auth), Some(root), scripts),
+                None => (Vec::new(), None, None, Vec::new()),
             };
             self.inherited_at = Some(at);
             self.inherited = headers;
             self.auth.update(cx, |e, cx| e.set_inherited(auth, cx));
             self.body.update(cx, |e, cx| e.set_root(root, cx));
+            self.scripts
+                .update(cx, |e, cx| e.set_inherited(scripts, cx));
         }
         cx.notify();
     }
