@@ -77,6 +77,8 @@ pub enum HistoryError {
     Io(String),
     #[error("{0}")]
     Decode(String),
+    #[error("{0}")]
+    Encode(String),
 }
 
 impl From<rusqlite::Error> for HistoryError {

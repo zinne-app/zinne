@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 use uuid::Uuid;
-use zinne_history::{HistoryStore, MAX_SENDS, Owner, SendMeta, StoredSend};
+use zinne_history::{HistoryError, HistoryStore, MAX_SENDS, Owner, SendMeta, StoredSend};
 use zinne_http::HttpError;
 use zinne_runner::{RunError, RunResult};
 
@@ -184,18 +184,97 @@ fn owner_keys_round_trip() {
     assert_eq!(Owner::from_key("nope"), None);
 }
 
+#[cfg(unix)]
+fn bad_path() -> PathBuf {
+    use std::os::unix::ffi::OsStringExt;
+    PathBuf::from(std::ffi::OsString::from_vec(vec![0xff, 0xfe]))
+}
+
+#[cfg(unix)]
 #[test]
-fn non_utf8_path_is_an_error_not_a_panic() {
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStringExt;
-        let dir = TempDir::new().unwrap();
-        let mut s = open(&dir);
-        let mut x = send(Path::new("/r"), req("x.toml"), 1);
-        let bad = PathBuf::from(std::ffi::OsString::from_vec(vec![0xff, 0xfe]));
-        x.result.sent = None;
-        x.result.response = Err(RunError::Http(HttpError::Cancelled));
-        x.meta.collection_root = bad;
-        assert!(s.insert(&x).is_err());
-    }
+fn non_utf8_root_is_an_error_not_a_panic() {
+    let dir = TempDir::new().unwrap();
+    let mut s = open(&dir);
+    assert!(s.insert(&send(&bad_path(), req("x.toml"), 1)).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn unencodable_result_is_an_encode_error() {
+    use zinne_http::{PreparedBody, PreparedPart, PreparedPartKind, PreparedRequest};
+    let dir = TempDir::new().unwrap();
+    let mut s = open(&dir);
+    let mut x = send(Path::new("/r"), req("x.toml"), 1);
+    x.result.sent = Some(PreparedRequest {
+        method: "POST".into(),
+        url: "http://x".into(),
+        headers: vec![],
+        body: PreparedBody::Multipart(vec![PreparedPart {
+            name: "f".into(),
+            kind: PreparedPartKind::File { path: bad_path() },
+        }]),
+        timeout: None,
+        follow_redirects: true,
+        skip_tls_verify: false,
+    });
+    assert!(matches!(s.insert(&x), Err(HistoryError::Encode(_))));
+    assert!(s.list(10).unwrap().is_empty());
+}
+
+#[test]
+fn renames_and_detach_in_one_root_leave_the_other_alone() {
+    let dir = TempDir::new().unwrap();
+    let mut s = open(&dir);
+    let (r1, r2) = (PathBuf::from("/r1"), PathBuf::from("/r2"));
+    let u = Uuid::new_v4();
+    s.insert(&send_at(&r2, req("a/x.toml"), 1, "a/x.toml"))
+        .unwrap();
+    s.rekey(&r2, &Owner::Draft(u), &req("a/x.toml")).unwrap();
+    s.insert(&send_at(&r1, req("a/x.toml"), 2, "a/x.toml"))
+        .unwrap();
+    s.rekey_under(&r1, "a", "b").unwrap();
+    s.rekey(&r1, &req("b/x.toml"), &req("q.toml")).unwrap();
+    s.detach_under(&r1, "q.toml").unwrap();
+    let kept = |s: &HistoryStore| {
+        let l = s.list(10).unwrap();
+        let m = &l
+            .iter()
+            .find(|x| x.meta.collection_root == r2)
+            .unwrap()
+            .meta;
+        (m.owner.clone(), m.location.clone())
+    };
+    assert_eq!(kept(&s), (req("a/x.toml"), "a/x.toml".to_string()));
+    // r2's alias is untouched too.
+    s.insert(&send_at(&r2, Owner::Draft(u), 3, "a/x.toml"))
+        .unwrap();
+    assert_eq!(s.list(10).unwrap()[0].meta.owner, req("a/x.toml"));
+}
+
+#[test]
+fn rename_after_save_moves_the_alias() {
+    let dir = TempDir::new().unwrap();
+    let mut s = open(&dir);
+    let root = PathBuf::from("/r");
+    let u = Uuid::new_v4();
+    s.rekey(&root, &Owner::Draft(u), &req("a/x.toml")).unwrap();
+    s.rekey_under(&root, "a", "c").unwrap();
+    s.insert(&send(&root, Owner::Draft(u), 1)).unwrap();
+    assert_eq!(s.list(10).unwrap()[0].meta.owner, req("c/x.toml"));
+}
+
+#[test]
+fn detach_after_save_repoints_the_alias() {
+    let dir = TempDir::new().unwrap();
+    let mut s = open(&dir);
+    let root = PathBuf::from("/r");
+    let u = Uuid::new_v4();
+    s.rekey(&root, &Owner::Draft(u), &req("a/x.toml")).unwrap();
+    s.insert(&send_at(&root, req("a/x.toml"), 1, "a/x.toml"))
+        .unwrap();
+    s.detach_under(&root, "a").unwrap();
+    s.insert(&send(&root, Owner::Draft(u), 2)).unwrap();
+    let l = s.list(10).unwrap();
+    assert!(matches!(l[0].meta.owner, Owner::Deleted(_)));
+    assert_eq!(l[0].meta.owner, l[1].meta.owner);
 }

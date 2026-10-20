@@ -78,7 +78,7 @@ impl HistoryStore {
         let m = &send.meta;
         let root = root_str(&m.collection_root)?;
         let result = serde_json::to_string(&send.result)
-            .map_err(|e| HistoryError::Decode(format!("can't encode result: {e}")))?;
+            .map_err(|e| HistoryError::Encode(format!("can't encode result: {e}")))?;
         let tx = self.conn.transaction()?;
         let mut owner = m.owner.to_key();
         if let Owner::Draft(u) = &m.owner {
@@ -163,6 +163,10 @@ impl HistoryStore {
             "UPDATE sends SET owner = ?1 WHERE root = ?2 AND owner = ?3",
             params![to.to_key(), root, from.to_key()],
         )?;
+        tx.execute(
+            "UPDATE aliases SET owner = ?1 WHERE root = ?2 AND owner = ?3",
+            params![to.to_key(), root, from.to_key()],
+        )?;
         if let Owner::Draft(u) = from {
             tx.execute(
                 "INSERT OR REPLACE INTO aliases (root, draft, owner) VALUES (?1, ?2, ?3)",
@@ -196,6 +200,21 @@ impl HistoryStore {
                 )?;
             }
         }
+        let aliases: Vec<(String, String)> = {
+            let mut stmt = tx.prepare(
+                "SELECT draft, owner FROM aliases WHERE root = ?1 AND owner LIKE 'req:%'",
+            )?;
+            stmt.query_map(params![root], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Result<_, _>>()?
+        };
+        for (draft, owner) in aliases {
+            if let Some(p) = owner.strip_prefix("req:").and_then(|p| moved(p, old, new)) {
+                tx.execute(
+                    "UPDATE aliases SET owner = ?1 WHERE root = ?2 AND draft = ?3",
+                    params![format!("req:{p}"), root, draft],
+                )?;
+            }
+        }
         tx.commit()?;
         Ok(())
     }
@@ -205,7 +224,8 @@ impl HistoryStore {
         let tx = self.conn.transaction()?;
         let owners: Vec<String> = {
             let mut stmt = tx.prepare(
-                "SELECT DISTINCT owner FROM sends WHERE root = ?1 AND owner LIKE 'req:%'",
+                "SELECT owner FROM sends WHERE root = ?1 AND owner LIKE 'req:%'
+                 UNION SELECT owner FROM aliases WHERE root = ?1 AND owner LIKE 'req:%'",
             )?;
             stmt.query_map(params![root], |r| r.get(0))?
                 .collect::<Result<_, _>>()?
@@ -222,6 +242,10 @@ impl HistoryStore {
         for (old, new) in fresh {
             tx.execute(
                 "UPDATE sends SET owner = ?1 WHERE root = ?2 AND owner = ?3",
+                params![new, root, old],
+            )?;
+            tx.execute(
+                "UPDATE aliases SET owner = ?1 WHERE root = ?2 AND owner = ?3",
                 params![new, root, old],
             )?;
         }

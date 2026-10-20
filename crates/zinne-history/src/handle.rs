@@ -171,15 +171,19 @@ fn worker(path: PathBuf, rx: Receiver<Cmd>, errors: Arc<Mutex<ErrorState>>) {
             Cmd::DetachUnder(r, p) => write!(|s: &mut HistoryStore| s.detach_under(&r, &p)),
             Cmd::ClearOwner(r, o) => write!(|s: &mut HistoryStore| s.clear_owner(&r, &o)),
             Cmd::ClearAll(reply) => {
-                let done = match store.as_mut().map(|s| s.clear_all()) {
-                    Ok(Ok(())) => Ok(()),
-                    _ => {
-                        drop(store);
-                        remove_files(&path);
-                        HistoryStore::open(&path).map(|_| ())
-                    }
+                let cleared = match store.as_mut() {
+                    Ok(s) => s.clear_all(),
+                    Err(e) => Err(e.clone()),
                 };
-                store = HistoryStore::open(&path);
+                let done = if cleared.is_ok() {
+                    Ok(())
+                } else {
+                    // Unreadable or failing file: drop the connection, delete the files, start fresh.
+                    store = Err(HistoryError::Io("history is being reset".into()));
+                    remove_files(&path);
+                    store = HistoryStore::open(&path);
+                    store.as_ref().map(|_| ()).map_err(|e| e.clone())
+                };
                 let _ = reply.send(done.map_err(|e| e.to_string()));
             }
             Cmd::List(limit, reply) => {

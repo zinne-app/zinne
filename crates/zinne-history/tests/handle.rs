@@ -88,3 +88,16 @@ fn corrupt_file_then_clear_all() {
     assert_eq!(h.clear_all().recv().unwrap(), Ok(()));
     assert_eq!(h.list(10).recv().unwrap().unwrap(), vec![]);
 }
+
+#[test]
+fn clear_all_on_healthy_store_keeps_working() {
+    let dir = TempDir::new().unwrap();
+    let h = HistoryHandle::new(dir.path().join("h.sqlite"));
+    h.insert(send("a.toml", 1));
+    assert_eq!(h.clear_all().recv().unwrap(), Ok(()));
+    assert_eq!(h.list(10).recv().unwrap().unwrap(), vec![]);
+    h.insert(send("b.toml", 2));
+    h.flush().recv().unwrap();
+    assert_eq!(h.list(10).recv().unwrap().unwrap().len(), 1);
+    assert_eq!(h.take_error(), None);
+}
