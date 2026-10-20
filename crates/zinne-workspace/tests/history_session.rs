@@ -471,6 +471,7 @@ fn fake_send(id: u64, body_len: usize) -> SessionSend {
         result: fake_result(body_len).into(),
         mask: SentMask::default().into(),
         body_dropped: false,
+        body_size: 0,
     }
 }
 
@@ -489,12 +490,14 @@ fn body_budget_drops_oldest_bodies_first() {
     }
     let first = &s.sends(&keys[0])[0];
     assert!(first.body_dropped);
+    assert_eq!(first.body_size, 90 * MIB);
     assert!(first.result.response.as_ref().unwrap().body.is_empty());
     // The rest of the result is kept.
     assert_eq!(first.result.response.as_ref().unwrap().status, 200);
     for k in &keys[1..] {
         let kept = &s.sends(k)[0];
         assert!(!kept.body_dropped);
+        assert_eq!(kept.body_size, 90 * MIB);
         assert_eq!(kept.result.response.as_ref().unwrap().body.len(), 90 * MIB);
     }
 }

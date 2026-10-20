@@ -22,8 +22,11 @@ use zinne_app::theme::load_themes;
 use zinne_core::collection::RelPath;
 use zinne_core::model::{Body, KeyValue, Method, Request};
 use zinne_history::HistoryHandle;
+use zinne_http::HttpError;
 use zinne_testserver::TestServer;
+use zinne_workspace::body::status_line;
 use zinne_workspace::commands::{COMMANDS, CommandId};
+use zinne_workspace::history::SessionSend;
 use zinne_workspace::runs::Runner;
 use zinne_workspace::sent_mask::MASK;
 use zinne_workspace::settings::{ProxyPref, Settings};
@@ -545,4 +548,62 @@ fn palette_dispatches_history_commands(cx: &mut TestAppContext) {
     );
     assert!(sends(&mut s, t).is_empty());
     assert_eq!(tab_labels(&mut s)[5], "History");
+}
+
+fn first_send(s: &mut Setup, t: TabId) -> SessionSend {
+    s.model.read_with(s.vcx, |m, _| {
+        let key = m.ws.history_key(t).unwrap();
+        (*m.ws.session().sends(&key)[1]).clone()
+    })
+}
+
+#[gpui_kit::test]
+fn dropped_body_row_keeps_its_size_and_note(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    let t = two_sends(&mut s);
+    let mut send = first_send(&mut s, t);
+    let mut result = (*send.result).clone();
+    let resp = result.response.as_mut().unwrap();
+    resp.body = Default::default();
+    let (reason, elapsed) = (resp.reason.clone(), resp.elapsed);
+    send.result = Arc::new(result);
+    send.body_dropped = true;
+    send.body_size = 2048;
+    let label = history_tab::row_label(&send);
+    assert!(
+        label.contains(&status_line(200, &reason, elapsed, 2048)),
+        "{label}"
+    );
+    assert!(label.ends_with(" · body no longer kept"), "{label}");
+}
+
+#[gpui_kit::test]
+fn error_row_label(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    let t = two_sends(&mut s);
+    let mut send = first_send(&mut s, t);
+    let mut result = (*send.result).clone();
+    result.response = Err(HttpError::Connect("boom".to_string()).into());
+    send.result = Arc::new(result);
+    let label = history_tab::row_label(&send);
+    let time = format_time(send.at);
+    assert!(label.starts_with(&format!("{time} · Error: ")), "{label}");
+    assert!(label.contains("boom"), "{label}");
+    assert!(label.ends_with(" · local"), "{label}");
+}
+
+#[gpui_kit::test]
+fn clear_while_viewing_returns_to_latest(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    two_sends(&mut s);
+    select(&mut s, DockTab::History);
+    click(&mut s, ("history-row", 1usize));
+    assert!(viewing(&mut s).is_some());
+    click(&mut s, "history-clear");
+    assert_eq!(viewing(&mut s), None);
+    assert_eq!(label(&mut s, "history-viewing"), None);
+    select(&mut s, DockTab::Body);
+    assert!(!body_text(&mut s).contains("alpha-body"));
+    select(&mut s, DockTab::Timeline);
+    assert!(label(&mut s, "final-status").unwrap().starts_with("404"));
 }

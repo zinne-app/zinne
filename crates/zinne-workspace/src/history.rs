@@ -319,6 +319,9 @@ pub struct SessionSend {
     pub mask: Arc<SentMask>,
     /// The response body was dropped to stay inside [`SESSION_BODY_BUDGET`].
     pub body_dropped: bool,
+    /// The response body's original length: set when the send is pushed and
+    /// kept when the body is dropped. Pass 0 to `push`.
+    pub body_size: usize,
 }
 
 impl SessionSend {
@@ -364,7 +367,8 @@ impl SessionHistory {
     /// Add a send as the newest of `key`, then enforce both caps. Over the
     /// byte budget, the oldest kept bodies app-wide go first (the new send's
     /// body is never dropped).
-    pub fn push(&mut self, key: HistoryKey, send: SessionSend) {
+    pub fn push(&mut self, key: HistoryKey, mut send: SessionSend) {
+        send.body_size = send.body_len();
         let newest = send.id;
         let list = self.lists.entry(key).or_default();
         list.push_front(Arc::new(send));

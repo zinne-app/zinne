@@ -43,11 +43,11 @@ struct Row {
     /// `{HH:MM:SS} · {status line or Error: …} · {env or "no environment"}`,
     /// plus ` · body no longer kept`.
     label: SharedString,
-    time: String,
-    status: String,
+    time: SharedString,
+    status: SharedString,
     /// `None` for an error, which draws in the danger colour.
     code: Option<u16>,
-    env: String,
+    env: SharedString,
     dropped: bool,
 }
 
@@ -55,7 +55,7 @@ impl Row {
     fn new(send: &SessionSend) -> Row {
         let (status, code) = match &send.result.response {
             Ok(r) => (
-                status_line(r.status, &r.reason, r.elapsed, r.body.len()),
+                status_line(r.status, &r.reason, r.elapsed, send.body_size),
                 Some(r.status),
             ),
             Err(e) => (send.mask.text(&format!("Error: {e}")), None),
@@ -72,13 +72,18 @@ impl Row {
         Row {
             id: send.id,
             label: label.into(),
-            time,
-            status,
+            time: time.into(),
+            status: status.into(),
             code,
-            env,
+            env: env.into(),
             dropped: send.body_dropped,
         }
     }
+}
+
+/// The aria label of `send`'s row.
+pub fn row_label(send: &SessionSend) -> String {
+    Row::new(send).label.to_string()
 }
 
 pub struct HistoryList {

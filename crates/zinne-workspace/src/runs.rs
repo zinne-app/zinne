@@ -356,6 +356,7 @@ impl Workspace {
                 result: Arc::clone(result),
                 mask: Arc::clone(mask),
                 body_dropped: false,
+                body_size: 0,
             },
         );
     }
