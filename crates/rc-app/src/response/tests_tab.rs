@@ -102,6 +102,7 @@ pub fn render(result: &RunResult, captures: &[String], cx: &App) -> AnyElement {
             .child(text)
     };
     let ok = |passed: bool| if passed { success } else { danger };
+    debug_assert_eq!(captures.len(), result.captures.len());
     if row_count(result) == 0 {
         return div()
             .id("tests-empty")

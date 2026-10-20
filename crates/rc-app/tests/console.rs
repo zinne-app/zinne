@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::base::Root;
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
+use gpui_kit::{AppContext as _, Entity, Focusable as _, TestAppContext, VisualTestContext};
 use rc_app::actions::{default_key, keymap};
 use rc_app::model::{RunnerGlobal, WorkspaceModel};
 use rc_app::palette::{PaletteRow, Situation, applies};
@@ -385,4 +385,47 @@ fn console_filter_under_2ms_at_1mib() {
     };
     println!("console filter over {total} bytes: {best:?}");
     assert!(best < bound, "{best:?}");
+}
+
+fn filter_state(s: &mut Setup) -> (bool, bool, String) {
+    let view = console(s);
+    let dock = s.dock.clone();
+    s.vcx.update(|window, cx| {
+        let v = view.read(cx);
+        (
+            v.filter_focused(window, cx),
+            dock.focus_handle(cx).contains_focused(window, cx),
+            v.filter_text(cx),
+        )
+    })
+}
+
+#[gpui_kit::test]
+fn console_escape_leaves_filter(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    run_post_script(&mut s, HELLO_CAREFUL);
+    run_from_palette(&mut s, "Show Console", CommandId::ShowConsole);
+    s.vcx.simulate_input("care");
+    s.vcx.run_until_parked();
+    assert_eq!(filter_state(&mut s), (true, true, "care".to_string()));
+    s.vcx.simulate_keystrokes("escape");
+    s.vcx.run_until_parked();
+    // Focus moves to the dock; the filter keeps its text and matches.
+    assert_eq!(filter_state(&mut s), (false, true, "care".to_string()));
+    assert_eq!(console_rows(&mut s), ["careful"]);
+    assert_eq!(s.dock.read_with(s.vcx, |d, _| d.active()), DockTab::Console);
+}
+
+#[gpui_kit::test]
+fn show_console_before_any_send_shows_empty_console(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    open_tab(&mut s, "users/list.toml");
+    run_from_palette(&mut s, "Show Console", CommandId::ShowConsole);
+    assert_eq!(
+        label(&mut s, "console-empty").as_deref(),
+        Some("No console output")
+    );
+    s.vcx.simulate_input("x");
+    s.vcx.run_until_parked();
+    assert_eq!(filter_state(&mut s), (true, true, "x".to_string()));
 }

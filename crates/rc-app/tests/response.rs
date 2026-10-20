@@ -719,3 +719,59 @@ fn error_line_masks_secret(cx: &mut TestAppContext) {
     );
     assert!(!shown.contains("hunter2"));
 }
+
+#[gpui_kit::test]
+fn capture_mask_fixed_when_result_lands(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    declare_token_secret(&mut s);
+    let t = open_tab(&mut s, "auth/login.toml");
+    send(&mut s, t);
+    wait_done(&mut s, t);
+    select(&mut s, DockTab::Tests);
+    assert_eq!(labels(s.vcx, "capture-row"), ["token ← ••••••"]);
+
+    // `staging` doesn't declare `token` secret; the row stays masked after
+    // switching environment and switching tabs away and back.
+    let c = s.c;
+    s.model.update(s.vcx, |m, cx| {
+        m.ws.set_active_env(c, Some("staging".to_string()));
+        cx.notify();
+    });
+    s.vcx.run_until_parked();
+    open_tab(&mut s, "users/list.toml");
+    s.model.update(s.vcx, |m, cx| {
+        m.ws.activate_tab(t);
+        cx.notify();
+    });
+    s.vcx.run_until_parked();
+    assert_eq!(labels(s.vcx, "capture-row"), ["token ← ••••••"]);
+}
+
+#[gpui_kit::test]
+fn tests_tab_passed_skipped_and_timeout_rows(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    s.model
+        .update(s.vcx, |m, _| m.ws.settings_mut().scripts.timeout_ms = 100);
+    let t = open_tab(&mut s, "users/list.toml");
+    edit(&mut s, t, |r| {
+        r.url = "{{baseUrl}}/echo".to_string();
+        r.params.clear();
+        r.asserts.clear();
+        r.scripts.post = "pm.test('ok', () => {});\n\
+                          pm.test.skip('later', () => {});\n\
+                          while (true) {}"
+            .to_string();
+    });
+    send(&mut s, t);
+    wait_done(&mut s, t);
+    select(&mut s, DockTab::Tests);
+    assert_eq!(
+        label(s.vcx, "tests-summary").as_deref(),
+        Some("1 passed · 0 failed")
+    );
+    assert_eq!(
+        labels(s.vcx, "script-error"),
+        ["Post-response script (request) timed out after 100 ms"]
+    );
+    assert_eq!(labels(s.vcx, "test-row"), ["✓ ok", "○ later (skipped)"]);
+}

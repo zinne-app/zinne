@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use rc_core::runtime::RuntimeVars;
+use rc_core::vars::VarContext;
 use rc_runner::{RunInput, RunResult, TestOutcome, apply_captures, run};
 use tokio::runtime::{Handle, Runtime};
 use tokio::task::JoinHandle;
@@ -130,9 +131,12 @@ impl Workspace {
             let mut result = run(input, &runtime, &engine, &defaults, token).await;
             // Masking runs here, off the UI thread, from the same snapshot
             // the run used, so later edits don't change it (R7).
+            let ctx = VarContext::new(&collection, env.as_deref(), &runtime);
+            let captured = result.captures.iter().map(|c| c.var.as_str());
             let mask =
                 SentMask::compute(&collection, &location, &request, env.as_deref(), &runtime)
-                    .with_values(&result.secret_values);
+                    .with_values(&result.secret_values)
+                    .with_secret_captures(&ctx, captured);
             mask_result(&mut result, &mask);
             FinishedRun {
                 result,

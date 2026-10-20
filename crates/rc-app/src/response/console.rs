@@ -4,11 +4,11 @@
 
 use std::ops::Range;
 
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, ScrollStrategy, SharedString,
+    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollStrategy, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _,
     UniformListScrollHandle, Window, div, uniform_list,
 };
@@ -69,6 +69,8 @@ pub fn filter_rows(lowered: &[String], query: &str) -> Vec<usize> {
 
 pub struct ConsoleView {
     filter: Entity<InputState>,
+    /// Where Escape in the filter sends focus: the response dock.
+    leave_to: FocusHandle,
     rows: Vec<Row>,
     lowered: Vec<String>,
     /// Indices into `rows` of the entries the filter lets through.
@@ -80,7 +82,8 @@ pub struct ConsoleView {
 }
 
 impl ConsoleView {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// `leave_to` takes focus when Escape leaves the filter.
+    pub fn new(leave_to: FocusHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter"));
         let subscriptions = vec![cx.subscribe_in(&filter, window, |this, _, event, _, cx| {
             if let InputEvent::Change = event {
@@ -89,6 +92,7 @@ impl ConsoleView {
         })];
         ConsoleView {
             filter,
+            leave_to,
             rows: Vec::new(),
             lowered: Vec::new(),
             matches: Vec::new(),
@@ -125,6 +129,16 @@ impl ConsoleView {
     /// How many rows the list built in its last frame.
     pub fn rows_built(&self) -> usize {
         self.rows_built
+    }
+
+    /// Whether the filter input has focus.
+    pub fn filter_focused(&self, window: &Window, cx: &App) -> bool {
+        self.filter.focus_handle(cx).is_focused(window)
+    }
+
+    /// The filter's text.
+    pub fn filter_text(&self, cx: &App) -> String {
+        self.filter.read(cx).value().to_string()
     }
 
     pub fn focus_filter(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -199,6 +213,11 @@ impl Render for ConsoleView {
                     div()
                         .id("console-filter")
                         .test_support()
+                        // The input passes Escape on (it doesn't clear on
+                        // Escape): leave the filter, keeping its text.
+                        .on_action(cx.listener(|this, _: &Escape, window, cx| {
+                            this.leave_to.focus(window, cx);
+                        }))
                         .w_64()
                         .child(Input::new(&self.filter).small()),
                 ),

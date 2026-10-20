@@ -15,11 +15,11 @@ use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tab::{Tab as DockTabItem, TabBar as DockTabBar};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Task, TestSupportExt as _, Window, div, prelude::FluentBuilder as _,
+    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, Window,
+    div, prelude::FluentBuilder as _,
 };
-use rc_core::vars::VarContext;
 use rc_runner::RunResult;
 use rc_workspace::body::status_line;
 use rc_workspace::commands::CommandId;
@@ -105,12 +105,7 @@ struct Shown {
 }
 
 impl Shown {
-    fn new(
-        tab: TabId,
-        result: Arc<RunResult>,
-        mask: &SentMask,
-        is_secret: impl Fn(&str) -> bool,
-    ) -> Shown {
+    fn new(tab: TabId, result: Arc<RunResult>, mask: &SentMask) -> Shown {
         let error_line = match &result.response {
             Ok(_) => String::new(),
             Err(e) => mask.text(&format!("Error: {e}")),
@@ -118,7 +113,7 @@ impl Shown {
         let captures = result
             .captures
             .iter()
-            .map(|c| tests_tab::masked_capture_label(c, is_secret(&c.var), mask))
+            .map(|c| tests_tab::masked_capture_label(c, mask.is_secret_capture(&c.var), mask))
             .collect();
         Shown {
             tab,
@@ -131,6 +126,7 @@ impl Shown {
 
 pub struct ResponseDock {
     model: Entity<WorkspaceModel>,
+    focus: FocusHandle,
     body: Entity<BodyView>,
     console: Entity<ConsoleView>,
     active: DockTab,
@@ -146,10 +142,13 @@ pub struct ResponseDock {
 impl ResponseDock {
     pub fn new(model: Entity<WorkspaceModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let body = cx.new(|cx| BodyView::new(window, cx));
-        let console = cx.new(|cx| ConsoleView::new(window, cx));
+        let focus = cx.focus_handle();
+        let leave_to = focus.clone();
+        let console = cx.new(|cx| ConsoleView::new(leave_to, window, cx));
         let subscriptions = vec![cx.observe(&model, |this, _, cx| this.sync(cx))];
         let mut dock = ResponseDock {
             model,
+            focus,
             body,
             console,
             active: DockTab::Body,
@@ -238,11 +237,7 @@ impl ResponseDock {
         if !unchanged {
             let shown = done.as_ref().map(|(t, r)| {
                 let tab = ws.tab(*t).expect("the active tab");
-                let open = ws.collection(tab.collection);
-                let ctx = open
-                    .map(|o| VarContext::new(&o.collection, o.active_env.as_deref(), &o.runtime));
-                let is_secret = |name: &str| ctx.as_ref().is_some_and(|c| c.is_secret(name));
-                Shown::new(*t, Arc::clone(r), &tab.sent_mask, is_secret)
+                Shown::new(*t, Arc::clone(r), &tab.sent_mask)
             });
             let body = done.as_ref().and_then(|(_, r)| r.response.as_ref().ok());
             let body = body.map(|resp| {
@@ -324,8 +319,18 @@ impl ResponseDock {
     }
 
     fn render_content(&self, tab: TabId, cx: &mut Context<Self>) -> AnyElement {
+        let console = || {
+            div()
+                .size_full()
+                .child(self.console.clone())
+                .into_any_element()
+        };
         let Some(shown) = &self.shown else {
-            return div().into_any_element();
+            // Running or never sent: only the Console has something to show.
+            return match self.active {
+                DockTab::Console => console(),
+                _ => div().into_any_element(),
+            };
         };
         let result = &shown.result;
         let scrolled = |content: AnyElement| {
@@ -352,31 +357,41 @@ impl ResponseDock {
                 let mask = ws.tab(tab).map(|t| Arc::clone(&t.sent_mask));
                 scrolled(timeline::render(result, &mask.unwrap_or_default(), cx))
             }
-            DockTab::Console => div()
-                .size_full()
-                .child(self.console.clone())
-                .into_any_element(),
+            DockTab::Console => console(),
         }
+    }
+}
+
+impl Focusable for ResponseDock {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
     }
 }
 
 impl Render for ResponseDock {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ws = &self.model.read(cx).ws;
+        // With the Console selected ("Show Console"), its filter and empty
+        // state show even before the first send.
+        let console = self.active == DockTab::Console;
         let tab = ws
             .active_tab()
             .and_then(|t| ws.tab(t))
-            .filter(|t| !matches!(t.run, RunState::Idle))
+            .filter(|t| console || !matches!(t.run, RunState::Idle))
             .map(|t| t.id);
         let Some(tab) = tab else {
-            return empty_state(
-                "response-empty",
-                format!(
-                    "Send the request to see its response ({})",
-                    hint(CommandId::Send)
-                ),
-                cx,
-            );
+            return div()
+                .size_full()
+                .track_focus(&self.focus)
+                .child(empty_state(
+                    "response-empty",
+                    format!(
+                        "Send the request to see its response ({})",
+                        hint(CommandId::Send)
+                    ),
+                    cx,
+                ))
+                .into_any_element();
         };
         let selected = DockTab::ALL
             .iter()
@@ -388,9 +403,10 @@ impl Render for ResponseDock {
             .map(|label| DockTabItem::new().label(label));
         v_flex()
             .id("response")
+            .track_focus(&self.focus)
             .size_full()
             .child(self.render_status(tab, cx))
-            .when(self.shown.is_some(), |el| {
+            .when(self.shown.is_some() || console, |el| {
                 el.child(
                     DockTabBar::new("dock-tabs")
                         .underline()

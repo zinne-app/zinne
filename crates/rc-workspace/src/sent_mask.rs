@@ -28,6 +28,9 @@ pub struct SentMask {
     values: Vec<String>,
     /// Lowercased names of headers whose value derives from a secret.
     headers: HashSet<String>,
+    /// Captured variables the environment active at send declares secret,
+    /// so their capture rows mask whatever environment is active later.
+    secret_captures: HashSet<String>,
 }
 
 /// Walks variable references, remembering what each name leads to.
@@ -158,14 +161,35 @@ impl SentMask {
         }
 
         let mask = SentMask {
-            values: Vec::new(),
             headers,
+            ..SentMask::default()
         };
         mask.add_values(f.values)
     }
 
     /// Also mask each of `values` (those of at least [`MIN_SECRET_LEN`]
     /// chars) and its URL encodings, e.g. the secrets a script bound.
+    /// Note which of `captures` the active environment (in `ctx`) declares
+    /// secret, fixed at send time like the rest of the mask.
+    pub fn with_secret_captures<'a>(
+        mut self,
+        ctx: &VarContext<'_>,
+        captures: impl IntoIterator<Item = &'a str>,
+    ) -> SentMask {
+        self.secret_captures.extend(
+            captures
+                .into_iter()
+                .filter(|name| ctx.is_secret(name))
+                .map(str::to_string),
+        );
+        self
+    }
+
+    /// Whether the capture of `var` shows masked.
+    pub fn is_secret_capture(&self, var: &str) -> bool {
+        self.secret_captures.contains(var)
+    }
+
     pub fn with_values(self, values: &[String]) -> SentMask {
         let long = values
             .iter()
