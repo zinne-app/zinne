@@ -14,7 +14,9 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
 pub const DEFAULT_MEMORY_BYTES: usize = 64 * 1024 * 1024;
 /// JS stack limit, well under a tokio blocking thread's stack (R4).
 pub const MAX_STACK_BYTES: usize = 512 * 1024;
-/// Console capture limits per phase (R8).
+/// Console capture limits per run (R8): `ScriptReport::absorb` enforces them
+/// across both phases. `run_phase` also applies them to its own phase, as a
+/// bound on work.
 pub const MAX_CONSOLE_ENTRIES: usize = 5_000;
 pub const MAX_ENTRY_BYTES: usize = 64 * 1024;
 pub const MAX_CONSOLE_BYTES: usize = 1024 * 1024;
@@ -176,22 +178,70 @@ pub struct PhaseOutput {
     pub tests: Vec<TestResult>,
     pub failures: Vec<ScriptFailure>,
     pub console: Vec<ConsoleEntry>,
+    /// Console messages this phase dropped past the limits. When non-zero,
+    /// the last `console` entry is the `Warn` that says so.
+    pub console_dropped: usize,
     pub cancelled: bool,
 }
 
+/// The `Warn` entry text after `n` console messages were dropped (R8).
+pub(crate) fn dropped_text(n: usize) -> String {
+    format!("… {n} more console messages dropped")
+}
+
 /// The three result lists of a run, concatenated phase after phase.
+/// The console keeps the R8 limits for the whole run.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ScriptReport {
     pub tests: Vec<TestResult>,
     pub failures: Vec<ScriptFailure>,
     pub console: Vec<ConsoleEntry>,
+    /// Console messages dropped so far in the run. When non-zero, the last
+    /// `console` entry is the one `Warn` that says so.
+    pub console_dropped: usize,
 }
 
 impl ScriptReport {
     pub fn absorb(&mut self, out: &PhaseOutput) {
         self.tests.extend_from_slice(&out.tests);
         self.failures.extend_from_slice(&out.failures);
-        self.console.extend_from_slice(&out.console);
+
+        // Both the phase's and our own trailing Warn are rebuilt as one.
+        let mut entries = out.console.as_slice();
+        let mut warn_at = None;
+        if out.console_dropped > 0
+            && let Some((last, rest)) = entries.split_last()
+        {
+            warn_at = Some(last);
+            entries = rest;
+        }
+        let previous = (self.console_dropped > 0)
+            .then(|| self.console.pop())
+            .flatten();
+        let mut bytes: usize = self.console.iter().map(|e| e.text.len()).sum();
+        for entry in entries {
+            if self.console_dropped > 0
+                || self.console.len() >= MAX_CONSOLE_ENTRIES
+                || bytes + entry.text.len() > MAX_CONSOLE_BYTES
+            {
+                self.console_dropped += 1;
+                continue;
+            }
+            bytes += entry.text.len();
+            self.console.push(entry.clone());
+        }
+        self.console_dropped += out.console_dropped;
+        if self.console_dropped > 0 {
+            let at = warn_at.or(out.console.last()).or(previous.as_ref());
+            if let Some(at) = at {
+                self.console.push(ConsoleEntry {
+                    phase: at.phase,
+                    origin: at.origin.clone(),
+                    level: ConsoleLevel::Warn,
+                    text: dropped_text(self.console_dropped),
+                });
+            }
+        }
     }
 
     pub fn is_empty(&self) -> bool {

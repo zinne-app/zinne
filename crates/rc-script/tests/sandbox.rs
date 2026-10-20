@@ -169,6 +169,7 @@ fn huge_allocation_is_out_of_memory() {
         out.failures[1].message,
         "skipped: an earlier script ran out of memory"
     );
+    assert!(!out.cancelled);
 }
 
 #[test]
@@ -334,4 +335,102 @@ fn cancelled_before_start_runs_nothing() {
     assert!(out.console.is_empty());
     let kinds: Vec<_> = out.failures.iter().map(|f| f.kind).collect();
     assert_eq!(kinds, vec![FailureKind::Cancelled, FailureKind::Skipped]);
+}
+
+fn run_in(phase: Phase, code: &str) -> PhaseOutput {
+    let mut inp = input(vec![script("request", code)]);
+    inp.phase = phase;
+    run_phase(inp)
+}
+
+fn warns(report: &ScriptReport) -> Vec<&str> {
+    report
+        .console
+        .iter()
+        .filter(|e| e.level == ConsoleLevel::Warn)
+        .map(|e| e.text.as_str())
+        .collect()
+}
+
+#[test]
+fn report_caps_console_bytes_per_run() {
+    // 13 × 60 KiB ≈ 0.8 MiB per phase; 17 entries fit in 1 MiB.
+    let code = "const s = 'x'.repeat(60 * 1024); for (let i = 0; i < 13; i++) console.log(s)";
+    let mut report = ScriptReport::default();
+    report.absorb(&run_in(Phase::Pre, code));
+    report.absorb(&run_in(Phase::Post, code));
+    let last = report.console.last().unwrap();
+    assert_eq!(last.level, ConsoleLevel::Warn);
+    assert_eq!(last.text, "… 9 more console messages dropped");
+    assert_eq!(warns(&report).len(), 1);
+    let kept = &report.console[..report.console.len() - 1];
+    assert_eq!(kept.len(), 17);
+    let total: usize = kept.iter().map(|e| e.text.len()).sum();
+    assert!(total <= rc_script::MAX_CONSOLE_BYTES);
+}
+
+#[test]
+fn report_caps_console_entries_per_run() {
+    let code = "for (let i = 0; i < 3000; i++) console.log('m' + i)";
+    let mut report = ScriptReport::default();
+    report.absorb(&run_in(Phase::Pre, code));
+    report.absorb(&run_in(Phase::Post, code));
+    assert_eq!(report.console.len(), 5_001);
+    assert_eq!(warns(&report), vec!["… 1000 more console messages dropped"]);
+    assert_eq!(report.console.last().unwrap().level, ConsoleLevel::Warn);
+}
+
+#[test]
+fn report_merges_phase_drops_into_one_warn() {
+    let mut report = ScriptReport::default();
+    report.absorb(&run_in(
+        Phase::Pre,
+        "for (let i = 0; i < 6000; i++) console.log('m' + i)",
+    ));
+    report.absorb(&run_in(
+        Phase::Post,
+        "for (let i = 0; i < 10; i++) console.log('p' + i)",
+    ));
+    assert_eq!(report.console.len(), 5_001);
+    assert_eq!(warns(&report), vec!["… 1010 more console messages dropped"]);
+    assert_eq!(report.console.last().unwrap().level, ConsoleLevel::Warn);
+}
+
+#[test]
+fn async_errors_are_reported() {
+    for (code, start) in [
+        (
+            "(async () => { foo() })()",
+            "ReferenceError: foo is not defined",
+        ),
+        (
+            "Promise.resolve().then(() => { throw new Error('x') })",
+            "Error: x",
+        ),
+        ("Promise.reject(new Error('r'))", "Error: r"),
+    ] {
+        let out = run_phase(input(vec![
+            script("request", code),
+            script("next", "console.log('ran')"),
+        ]));
+        assert_eq!(out.failures.len(), 1, "{code}: {:?}", out.failures);
+        let f = &out.failures[0];
+        assert_eq!(f.kind, FailureKind::Error, "{code}");
+        assert_eq!(f.origin, "request", "{code}");
+        assert!(f.message.starts_with(start), "{code}: {}", f.message);
+        assert_eq!(texts(&out), vec!["ran"], "{code}");
+    }
+}
+
+#[test]
+fn handled_rejections_are_not_failures() {
+    for code in [
+        "Promise.reject(new Error('r')).catch(e => console.log('caught ' + e.message))",
+        "const p = Promise.reject(new Error('r')); Promise.resolve().then(() => p.catch(e => console.log('caught ' + e.message)))",
+        "(async () => { try { await Promise.reject(new Error('r')) } catch (e) { console.log('caught ' + e.message) } })()",
+    ] {
+        let out = run(code);
+        assert!(out.failures.is_empty(), "{code}: {:?}", out.failures);
+        assert_eq!(texts(&out), vec!["caught r"], "{code}");
+    }
 }

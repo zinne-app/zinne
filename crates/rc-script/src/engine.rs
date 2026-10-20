@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use rquickjs::context::EvalOptions;
-use rquickjs::{Context, Ctx, Function, Object, Runtime, Value};
+use rquickjs::{Context, Ctx, Function, Persistent, Runtime, Value};
 
 use crate::types::*;
 
@@ -107,17 +107,18 @@ impl Console {
         });
     }
 
-    fn finish(&mut self) -> Vec<ConsoleEntry> {
+    /// The entries, ending with a `Warn` when messages were dropped, and the dropped count.
+    fn finish(&mut self) -> (Vec<ConsoleEntry>, usize) {
         let mut entries = std::mem::take(&mut self.entries);
         if self.dropped > 0 {
             entries.push(ConsoleEntry {
                 phase: self.phase,
                 origin: self.origin.clone(),
                 level: ConsoleLevel::Warn,
-                text: format!("… {} more console messages dropped", self.dropped),
+                text: dropped_text(self.dropped),
             });
         }
-        entries
+        (entries, self.dropped)
     }
 }
 
@@ -148,6 +149,32 @@ fn console_level(name: &str) -> ConsoleLevel {
 /// State the host functions share with `run_phase`.
 struct Host {
     console: RefCell<Console>,
+    /// Rejected promises with no handler yet, from the rejection tracker.
+    /// Must be empty before the runtime drops (`Sandbox`'s `Drop`).
+    rejections: RefCell<Vec<Rejection>>,
+}
+
+struct Rejection {
+    promise: Persistent<Value<'static>>,
+    reason: Persistent<Value<'static>>,
+}
+
+/// Track unhandled rejections: an error thrown in an `async` function or a
+/// `then` callback fails its script like a synchronous throw (D1).
+fn track_rejections(runtime: &Runtime, host: &Rc<Host>) {
+    let h = host.clone();
+    runtime.set_host_promise_rejection_tracker(Some(Box::new(
+        move |ctx, promise, reason, is_handled| {
+            let promise = Persistent::save(&ctx, promise);
+            let mut list = h.rejections.borrow_mut();
+            if is_handled {
+                list.retain(|r| r.promise != promise);
+            } else {
+                let reason = Persistent::save(&ctx, reason);
+                list.push(Rejection { promise, reason });
+            }
+        },
+    )));
 }
 
 /// Every `__rc_*` host function the bootstrap uses, installed in one place.
@@ -196,7 +223,8 @@ fn clean_stack(stack: &str, file: &str) -> String {
 }
 
 fn shift_first_line_column(line: &str, file: &str) -> String {
-    let marker = format!("{file}:1:");
+    // Anchored on `(`, so `p.js` doesn't match inside `bootstrap.js`.
+    let marker = format!("({file}:1:");
     let Some(at) = line.find(&marker) else {
         return line.to_owned();
     };
@@ -239,6 +267,14 @@ fn duration_text(d: Duration) -> String {
 struct Sandbox {
     context: Context,
     runtime: Runtime,
+    host: Rc<Host>,
+}
+
+impl Drop for Sandbox {
+    fn drop(&mut self) {
+        // Persistent values must not outlive the runtime.
+        self.host.rejections.borrow_mut().clear();
+    }
 }
 
 impl Sandbox {
@@ -248,6 +284,7 @@ impl Sandbox {
         runtime.set_max_stack_size(MAX_STACK_BYTES);
         let g = guard.clone();
         runtime.set_interrupt_handler(Some(Box::new(move || g.should_stop())));
+        track_rejections(&runtime, host);
         let context = Context::full(&runtime)?;
         context.with(|ctx| -> rquickjs::Result<()> {
             install_host(&ctx, host)?;
@@ -255,16 +292,17 @@ impl Sandbox {
             opts.filename = Some("bootstrap.js".into());
             ctx.eval_with_options::<(), _>(BOOTSTRAP, opts)
         })?;
-        Ok(Sandbox { context, runtime })
+        Ok(Sandbox {
+            context,
+            runtime,
+            host: host.clone(),
+        })
     }
 
     /// Run one script, then its promise jobs, each under a fresh deadline.
-    fn run(
-        &self,
-        script: &Script,
-        limits: Limits,
-        guard: &Guard,
-    ) -> Result<(), (FailureKind, String)> {
+    /// Returns its failures: a thrown error, then unhandled rejections; or
+    /// the one failure that ends the phase.
+    fn run(&self, script: &Script, limits: Limits, guard: &Guard) -> Vec<(FailureKind, String)> {
         guard.arm(limits.timeout);
         let evaluated = self.context.with(|ctx| {
             let source = format!("{WRAP_START}{}{WRAP_END}", script.code);
@@ -274,18 +312,31 @@ impl Sandbox {
             ctx.eval_with_options::<(), _>(source, opts)
                 .map_err(|e| fault(&ctx, &script.origin, e, limits, guard))
         });
-        let stopped = matches!(&evaluated, Err((kind, _)) if *kind != FailureKind::Error);
-        if stopped {
-            return evaluated;
+        let mut failures = Vec::new();
+        match evaluated {
+            Err(e) if e.0 != FailureKind::Error => return vec![e],
+            Err(e) => failures.push(e),
+            Ok(()) => {}
         }
         guard.arm(limits.timeout);
-        let jobs = self.run_jobs(&script.origin, limits, guard);
-        // A thrown error is reported over a clean job run; a phase stop wins.
-        match (evaluated, jobs) {
-            (_, Err(e)) if e.0 != FailureKind::Error => Err(e),
-            (Err(e), _) => Err(e),
-            (Ok(()), jobs) => jobs,
+        if let Err(e) = self.run_jobs(&script.origin, limits, guard) {
+            if e.0 != FailureKind::Error {
+                return vec![e];
+            }
+            failures.push(e);
         }
+        let rejections = std::mem::take(&mut *self.host.rejections.borrow_mut());
+        for r in rejections {
+            let failure = self.context.with(|ctx| match r.reason.restore(&ctx) {
+                Ok(reason) => thrown_fault(&ctx, &script.origin, reason),
+                Err(e) => (FailureKind::Error, e.to_string()),
+            });
+            if failure.0 != FailureKind::Error {
+                return vec![failure];
+            }
+            failures.push(failure);
+        }
+        failures
     }
 
     fn run_jobs(
@@ -338,20 +389,27 @@ fn fault(
     if let Some(stop) = stop_fault(limits, guard) {
         return stop;
     }
-    let out_of_memory = (FailureKind::OutOfMemory, "out of memory".to_string());
     match thrown {
-        None if matches!(err, rquickjs::Error::Allocation) => out_of_memory,
+        None if matches!(err, rquickjs::Error::Allocation) => out_of_memory(),
         None => (FailureKind::Error, err.to_string()),
-        Some(value) => {
-            let thrown = describe(&value);
-            if thrown.message == "out of memory" && thrown.name.as_deref() == Some("InternalError")
-            {
-                return out_of_memory;
-            }
-            let file = format!("{}.js", origin);
-            (FailureKind::Error, thrown.text(&file))
-        }
+        Some(value) => thrown_fault(ctx, origin, value),
     }
+}
+
+fn out_of_memory() -> (FailureKind, String) {
+    (FailureKind::OutOfMemory, "out of memory".to_string())
+}
+
+/// Map a thrown value (or rejection reason) to a failure.
+fn thrown_fault(ctx: &Ctx<'_>, origin: &str, value: Value<'_>) -> (FailureKind, String) {
+    let Some(thrown) = describe(ctx, &value) else {
+        // The heap is too full to even read the error.
+        return out_of_memory();
+    };
+    if thrown.message == "out of memory" && thrown.name.as_deref() == Some("InternalError") {
+        return out_of_memory();
+    }
+    (FailureKind::Error, thrown.text(&format!("{origin}.js")))
 }
 
 struct Thrown {
@@ -377,24 +435,35 @@ impl Thrown {
     }
 }
 
-fn describe(value: &Value<'_>) -> Thrown {
+/// `None` when the value can't be read for lack of memory.
+fn describe(ctx: &Ctx<'_>, value: &Value<'_>) -> Option<Thrown> {
     if let Some(obj) = value.as_object().filter(|o| o.is_error()) {
-        let get = |o: &Object<'_>, key: &str| o.get::<_, Option<String>>(key).ok().flatten();
-        return Thrown {
-            name: get(obj, "name"),
-            message: get(obj, "message").unwrap_or_default(),
-            stack: get(obj, "stack").unwrap_or_default(),
+        let get = |key: &str| match obj.get::<_, Option<String>>(key) {
+            Ok(v) => Some(v),
+            Err(_) => {
+                ctx.catch();
+                None
+            }
         };
+        return Some(Thrown {
+            name: get("name")?,
+            message: get("message")?.unwrap_or_default(),
+            stack: get("stack")?.unwrap_or_default(),
+        });
     }
-    let message = value
-        .get::<rquickjs::convert::Coerced<String>>()
-        .map(|c| c.0)
-        .unwrap_or_else(|_| "an exception was thrown".into());
-    Thrown {
+    let message = match value.get::<rquickjs::convert::Coerced<String>>() {
+        Ok(c) => c.0,
+        Err(rquickjs::Error::Allocation) => return None,
+        Err(_) => {
+            ctx.catch();
+            "an exception was thrown".into()
+        }
+    };
+    Some(Thrown {
         name: None,
         message,
         stack: String::new(),
-    }
+    })
 }
 
 /// Blocking. Empty `scripts` returns at once with `request` unchanged and no runtime created.
@@ -414,6 +483,7 @@ pub fn run_phase(input: PhaseInput) -> PhaseOutput {
         tests: Vec::new(),
         failures: Vec::new(),
         console: Vec::new(),
+        console_dropped: 0,
         cancelled: false,
     };
     if scripts.is_empty() {
@@ -428,6 +498,7 @@ pub fn run_phase(input: PhaseInput) -> PhaseOutput {
     let guard = Arc::new(Guard::new(cancelled.clone()));
     let host = Rc::new(Host {
         console: RefCell::new(Console::new(phase)),
+        rejections: RefCell::new(Vec::new()),
     });
     // `None`: cancelled before or while the sandbox was set up.
     let sandbox = if cancelled() {
@@ -458,22 +529,37 @@ pub fn run_phase(input: PhaseInput) -> PhaseOutput {
             continue;
         }
         host.console.borrow_mut().origin.clone_from(&script.origin);
-        let result = match &sandbox {
+        let results = match &sandbox {
             Some(sandbox) if !cancelled() => sandbox.run(script, limits, &guard),
-            _ => Err((FailureKind::Cancelled, "cancelled".to_string())),
+            _ => vec![(FailureKind::Cancelled, "cancelled".to_string())],
         };
-        if let Err((kind, message)) = result {
+        for (kind, message) in results {
             stopped = match kind {
                 FailureKind::Timeout => Some(Stop::Timeout),
                 FailureKind::OutOfMemory => Some(Stop::OutOfMemory),
                 FailureKind::Cancelled => Some(Stop::Cancelled),
-                FailureKind::Error | FailureKind::Skipped => None,
+                FailureKind::Error | FailureKind::Skipped => stopped,
             };
             out.failures.push(failure(&script.origin, kind, message));
         }
     }
     drop(sandbox);
     out.cancelled = matches!(stopped, Some(Stop::Cancelled));
-    out.console = host.console.borrow_mut().finish();
+    (out.console, out.console_dropped) = host.console.borrow_mut().finish();
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shift_only_matches_the_whole_file_name() {
+        let line = "    at x (bootstrap.js:1:20)";
+        assert_eq!(shift_first_line_column(line, "p.js"), line);
+        assert_eq!(
+            shift_first_line_column("    at x (p.js:1:20)", "p.js"),
+            "    at x (p.js:1:6)"
+        );
+    }
 }
