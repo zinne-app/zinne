@@ -10,6 +10,7 @@ rc-http = { workspace = true }
 rc-runner = { workspace = true }
 rc-curl = { workspace = true }
 rc-openapi = { workspace = true }
+rc-postman = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }
 fuzzy-matcher = { workspace = true }

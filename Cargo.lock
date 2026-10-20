@@ -6102,6 +6102,7 @@ dependencies = [
  "rc-curl",
  "rc-http",
  "rc-openapi",
+ "rc-postman",
  "rc-runner",
  "rc-testserver",
  "serde",

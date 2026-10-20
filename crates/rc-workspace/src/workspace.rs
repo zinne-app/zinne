@@ -122,6 +122,12 @@ pub enum WorkspaceError {
     /// changed meanwhile, so the app reports the summary and reloads.
     #[error("the collection changed while applying; reloading it from disk")]
     StaleApply(rc_openapi::ApplySummary),
+    #[error(transparent)]
+    Postman(#[from] rc_postman::PostmanError),
+    /// The import succeeded and its writes landed, but the collection
+    /// changed meanwhile, so the app reports the summary and reloads.
+    #[error("the collection changed while importing environments; reloading it from disk")]
+    StaleEnvImport(rc_postman::EnvImportSummary),
 }
 
 /// `a, b, c`: paths relative to the collection root.
