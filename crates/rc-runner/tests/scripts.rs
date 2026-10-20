@@ -1,0 +1,469 @@
+//! Pre- and post-response scripts inside `run` (R4–R7), against rc-testserver.
+
+use std::fs;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use rc_core::collection::{Collection, RelPath};
+use rc_core::runtime::{RuntimeOp, RuntimeScope, RuntimeVars};
+use rc_http::{HttpEngine, HttpError, HttpSettings, ProxySetting};
+use rc_runner::{
+    FailureKind, Limits, Phase, RunError, RunInput, RunResult, TestOutcome, apply_captures, run,
+};
+use serde_json::Value;
+use tokio_util::sync::CancellationToken;
+
+fn write(root: &Path, rel: &str, text: &str) {
+    let p = root.join(rel);
+    fs::create_dir_all(p.parent().unwrap()).unwrap();
+    fs::write(p, text).unwrap();
+}
+
+fn settings() -> HttpSettings {
+    HttpSettings {
+        proxy: ProxySetting::Off,
+        ..HttpSettings::default()
+    }
+}
+
+/// Temp collection with environment `local` pointing at `base_url`. `files`
+/// are written after it, so they can replace `environments/local.toml` or
+/// `collection.toml`.
+fn make_collection(base_url: &str, files: &[(&str, &str)]) -> (tempfile::TempDir, Collection) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(root, "collection.toml", "version = 1\nname = \"T\"\n");
+    write(
+        root,
+        "environments/local.toml",
+        &format!("[vars]\nbaseUrl = \"{base_url}\"\n"),
+    );
+    for (rel, text) in files {
+        write(root, rel, text);
+    }
+    let c = Collection::load(root).unwrap();
+    (dir, c)
+}
+
+/// Runs `rel` with `limits` and `cancel`.
+async fn run_with(
+    c: &Collection,
+    rel: &str,
+    env: Option<&str>,
+    rt: &RuntimeVars,
+    limits: Limits,
+    cancel: CancellationToken,
+) -> RunResult {
+    let loc = RelPath::from(rel);
+    let request = c.request(&loc).expect("request loaded").clone();
+    let s = settings();
+    let engine = HttpEngine::new(s.clone()).expect("engine");
+    run(
+        RunInput {
+            collection: c,
+            location: &loc,
+            request: &request,
+            env,
+            limits,
+        },
+        rt,
+        &engine,
+        &s,
+        cancel,
+    )
+    .await
+}
+
+async fn run_req(c: &Collection, rel: &str, env: Option<&str>, rt: &RuntimeVars) -> RunResult {
+    run_with(c, rel, env, rt, Limits::default(), CancellationToken::new()).await
+}
+
+/// A request `GET {{baseUrl}}<path>` with the given pre and post scripts and
+/// any extra TOML (asserts, captures) appended.
+fn request_toml(path: &str, pre: &str, post: &str, extra: &str) -> String {
+    format!(
+        "name = \"R\"\nurl = \"{{{{baseUrl}}}}{path}\"\n\n[script]\npre = '''{pre}'''\npost = '''{post}'''\n{extra}"
+    )
+}
+
+fn echoed(r: &RunResult) -> Value {
+    let resp = r.response.as_ref().expect("response ok");
+    serde_json::from_slice(&resp.body).expect("echo json")
+}
+
+fn env_op(name: &str, value: &str) -> RuntimeOp {
+    RuntimeOp {
+        scope: RuntimeScope::Env("local".into()),
+        name: name.into(),
+        value: Some(value.into()),
+    }
+}
+
+#[tokio::test]
+async fn pre_script_mutates_request_on_the_wire() {
+    let srv = rc_testserver::spawn().await;
+    let pre = "pm.request.headers.add({key: 'X-From-Script', value: '1'});\n\
+               pm.request.url.query.upsert({key: 'q', value: '2'});\n\
+               pm.request.method = 'POST';";
+    let (_d, c) = make_collection(
+        &srv.base_url,
+        &[("r.toml", &request_toml("/echo", pre, "", ""))],
+    );
+    let r = run_req(&c, "r.toml", Some("local"), &RuntimeVars::default()).await;
+    assert!(r.scripts.failures.is_empty(), "{:?}", r.scripts.failures);
+    let echo = echoed(&r);
+    assert_eq!(echo["method"], "POST");
+    assert_eq!(echo["query"], "q=2");
+    assert_eq!(echo["headers"]["x-from-script"], "1");
+}
+
+#[tokio::test]
+async fn pre_script_env_set_resolves_in_same_request() {
+    let srv = rc_testserver::spawn().await;
+    let (_d, c) = make_collection(
+        &srv.base_url,
+        &[(
+            "r.toml",
+            &request_toml("/echo?id={{id}}", "pm.environment.set('id','42')", "", ""),
+        )],
+    );
+    let r = run_req(&c, "r.toml", Some("local"), &RuntimeVars::default()).await;
+    assert!(r.unresolved.is_empty(), "{:?}", r.unresolved);
+    assert_eq!(echoed(&r)["query"], "id=42");
+    assert_eq!(r.runtime_ops, [env_op("id", "42")]);
+}
+
+#[tokio::test]
+async fn env_set_without_env_writes_collection_scope() {
+    let srv = rc_testserver::spawn().await;
+    let (_d, c) = make_collection(
+        &srv.base_url,
+        &[(
+            "r.toml",
+            &format!(
+                "name = \"R\"\nurl = \"{}/echo?id={{{{id}}}}\"\n\n[script]\npre = \"pm.environment.set('id','7')\"\n",
+                srv.base_url
+            ),
+        )],
+    );
+    let r = run_req(&c, "r.toml", None, &RuntimeVars::default()).await;
+    assert_eq!(echoed(&r)["query"], "id=7");
+    assert_eq!(
+        r.runtime_ops,
+        [RuntimeOp {
+            scope: RuntimeScope::Collection,
+            name: "id".into(),
+            value: Some("7".into()),
+        }]
+    );
+}
+
+#[tokio::test]
+async fn variables_set_is_local_only() {
+    let srv = rc_testserver::spawn().await;
+    let toml = request_toml("/echo", "pm.variables.set('x','1')", "", "")
+        + "\n[headers]\nX-Local = \"{{x}}\"\n";
+    let (_d, c) = make_collection(&srv.base_url, &[("r.toml", &toml)]);
+    let r = run_req(&c, "r.toml", Some("local"), &RuntimeVars::default()).await;
+    assert_eq!(echoed(&r)["headers"]["x-local"], "1");
+    assert!(r.runtime_ops.is_empty(), "{:?}", r.runtime_ops);
+}
+
+#[tokio::test]
+async fn scripts_run_outermost_first_both_phases() {
+    let srv = rc_testserver::spawn().await;
+    let level = |name: &str| {
+        format!("[script]\npre = \"console.log('{name}')\"\npost = \"console.log('{name}')\"\n")
+    };
+    let (_d, c) = make_collection(
+        &srv.base_url,
+        &[
+            (
+                "collection.toml",
+                &format!("version = 1\nname = \"T\"\n\n{}", level("collection")),
+            ),
+            ("auth/_folder.toml", &level("auth")),
+            (
+                "auth/r.toml",
+                &request_toml(
+                    "/echo",
+                    "console.log('request')",
+                    "console.log('request')",
+                    "",
+                ),
+            ),
+        ],
+    );
+    let r = run_req(&c, "auth/r.toml", Some("local"), &RuntimeVars::default()).await;
+    assert!(r.scripts.failures.is_empty(), "{:?}", r.scripts.failures);
+    let texts: Vec<&str> = r.scripts.console.iter().map(|e| e.text.as_str()).collect();
+    assert_eq!(
+        texts,
+        [
+            "collection",
+            "auth",
+            "request",
+            "collection",
+            "auth",
+            "request"
+        ]
+    );
+    let origins: Vec<&str> = r
+        .scripts
+        .console
+        .iter()
+        .map(|e| e.origin.as_str())
+        .collect();
+    assert_eq!(origins, texts);
+    let phases: Vec<Phase> = r.scripts.console.iter().map(|e| e.phase).collect();
+    assert_eq!(
+        phases,
+        [
+            Phase::Pre,
+            Phase::Pre,
+            Phase::Pre,
+            Phase::Post,
+            Phase::Post,
+            Phase::Post
+        ]
+    );
+}
+
+const STATUS_ASSERT: &str = "\n[[assert]]\nexpr = \"res.status\"\nop = \"eq\"\nvalue = 200\n";
+
+#[tokio::test]
+async fn post_script_tests_and_asserts_together() {
+    let srv = rc_testserver::spawn().await;
+    let post = "pm.test('status', () => pm.response.to.have.status(200))";
+    let (_d, c) = make_collection(
+        &srv.base_url,
+        &[("r.toml", &request_toml("/echo", "", post, STATUS_ASSERT))],
+    );
+    let r = run_req(&c, "r.toml", Some("local"), &RuntimeVars::default()).await;
+    assert_eq!(r.scripts.tests.len(), 1, "{:?}", r.scripts);
+    assert_eq!(r.scripts.tests[0].name, "status");
+    assert_eq!(r.scripts.tests[0].outcome, TestOutcome::Passed);
+    assert_eq!(r.asserts.len(), 1);
+    assert!(r.asserts[0].passed, "{}", r.asserts[0].message);
+}
+
+#[tokio::test]
+async fn assert_sees_post_script_variable() {
+    let srv = rc_testserver::spawn().await;
+    let extra = "\n[[assert]]\nexpr = \"res.status\"\nop = \"eq\"\nvalue = \"{{expected}}\"\n";
+    let (_d, c) = make_collection(
+        &srv.base_url,
+        &[(
+            "r.toml",
+            &request_toml("/echo", "", "pm.environment.set('expected', 200)", extra),
+        )],
+    );
+    let r = run_req(&c, "r.toml", Some("local"), &RuntimeVars::default()).await;
+    assert_eq!(r.asserts.len(), 1);
+    assert!(r.asserts[0].passed, "{}", r.asserts[0].message);
+    assert_eq!(r.runtime_ops, [env_op("expected", "200")]);
+}
+
+#[tokio::test]
+async fn post_ops_return_when_asserts_fail() {
+    let srv = rc_testserver::spawn().await;
+    let extra = "\n[[assert]]\nexpr = \"res.status\"\nop = \"eq\"\nvalue = 201\n";
+    let (_d, c) = make_collection(
+        &srv.base_url,
+        &[(
+            "r.toml",
+            &request_toml("/echo", "", "pm.environment.set('seen', 'yes')", extra),
+        )],
+    );
+    let r = run_req(&c, "r.toml", Some("local"), &RuntimeVars::default()).await;
+    assert!(!r.asserts[0].passed);
+    assert_eq!(r.runtime_ops, [env_op("seen", "yes")]);
+}
+
+#[tokio::test]
+async fn capture_wins_over_script_write() {
+    let srv = rc_testserver::spawn().await;
+    let extra = "\n[[capture]]\nvar = \"token\"\nfrom = \"res.body.method\"\n";
+    let (_d, c) = make_collection(
+        &srv.base_url,
+        &[(
+            "r.toml",
+            &request_toml("/echo", "", "pm.environment.set('token', 'a')", extra),
+        )],
+    );
+    let mut rt = RuntimeVars::default();
+    let r = run_req(&c, "r.toml", Some("local"), &rt).await;
+    assert_eq!(r.runtime_ops, [env_op("token", "a")]);
+    rt.apply(&r.runtime_ops);
+    apply_captures(&mut rt, Some("local"), &r.captures);
+    assert_eq!(rt.env_vars("local").unwrap()["token"], "GET");
+}
+
+#[tokio::test]
+async fn pre_script_error_still_sends() {
+    let srv = rc_testserver::spawn().await;
+    let (_d, c) = make_collection(
+        &srv.base_url,
+        &[(
+            "r.toml",
+            &request_toml("/echo", "throw new Error('x')", "", ""),
+        )],
+    );
+    let r = run_req(&c, "r.toml", Some("local"), &RuntimeVars::default()).await;
+    assert!(r.response.is_ok(), "{:?}", r.response);
+    assert!(r.sent.is_some());
+    assert_eq!(r.scripts.failures.len(), 1, "{:?}", r.scripts.failures);
+    assert_eq!(r.scripts.failures[0].kind, FailureKind::Error);
+    assert_eq!(r.scripts.failures[0].phase, Phase::Pre);
+}
+
+#[tokio::test]
+async fn cancel_during_pre_script_stops_quickly() {
+    let srv = rc_testserver::spawn().await;
+    let pre = "pm.environment.set('leak', '1'); pm.variables.set('l', '2'); while(true){}";
+    let (_d, c) = make_collection(
+        &srv.base_url,
+        &[
+            ("r.toml", &request_toml("/echo", pre, "", "")),
+            ("ok.toml", "name = \"Ok\"\nurl = \"{{baseUrl}}/echo\"\n"),
+        ],
+    );
+    let cancel = CancellationToken::new();
+    let trigger = cancel.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        trigger.cancel();
+    });
+    let start = Instant::now();
+    let r = run_with(
+        &c,
+        "r.toml",
+        Some("local"),
+        &RuntimeVars::default(),
+        Limits::default(),
+        cancel,
+    )
+    .await;
+    assert!(
+        start.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        start.elapsed()
+    );
+    assert_eq!(r.response, Err(RunError::Http(HttpError::Cancelled)));
+    assert!(r.sent.is_none());
+    assert!(r.runtime_ops.is_empty(), "{:?}", r.runtime_ops);
+    assert!(r.asserts.is_empty() && r.captures.is_empty());
+    assert_eq!(r.scripts.failures.len(), 1, "{:?}", r.scripts.failures);
+    assert_eq!(r.scripts.failures[0].kind, FailureKind::Cancelled);
+
+    // The next send works.
+    let r = run_req(&c, "ok.toml", Some("local"), &RuntimeVars::default()).await;
+    assert!(r.response.is_ok());
+}
+
+#[tokio::test]
+async fn post_script_timeout_keeps_response() {
+    let srv = rc_testserver::spawn().await;
+    let (_d, c) = make_collection(
+        &srv.base_url,
+        &[("r.toml", &request_toml("/echo", "", "while(true){}", ""))],
+    );
+    let limits = Limits {
+        timeout: Duration::from_millis(200),
+        ..Limits::default()
+    };
+    let r = run_with(
+        &c,
+        "r.toml",
+        Some("local"),
+        &RuntimeVars::default(),
+        limits,
+        CancellationToken::new(),
+    )
+    .await;
+    assert!(r.response.is_ok(), "{:?}", r.response);
+    assert_eq!(r.scripts.failures.len(), 1, "{:?}", r.scripts.failures);
+    assert_eq!(r.scripts.failures[0].kind, FailureKind::Timeout);
+    assert_eq!(r.scripts.failures[0].phase, Phase::Post);
+}
+
+#[tokio::test]
+async fn huge_body_oom_reported_response_kept() {
+    let srv = rc_testserver::spawn().await;
+    let (_d, c) = make_collection(
+        &srv.base_url,
+        &[(
+            "r.toml",
+            &request_toml("/bytes/50000000", "", "pm.response.text().length", ""),
+        )],
+    );
+    let limits = Limits {
+        memory_bytes: 16 * 1024 * 1024,
+        ..Limits::default()
+    };
+    let r = run_with(
+        &c,
+        "r.toml",
+        Some("local"),
+        &RuntimeVars::default(),
+        limits,
+        CancellationToken::new(),
+    )
+    .await;
+    let resp = r.response.as_ref().expect("response kept");
+    assert_eq!(resp.body.len(), 50_000_000);
+    assert_eq!(r.scripts.failures.len(), 1, "{:?}", r.scripts.failures);
+    assert_eq!(r.scripts.failures[0].kind, FailureKind::OutOfMemory);
+}
+
+#[tokio::test]
+async fn secret_values_cover_script_writes() {
+    let srv = rc_testserver::spawn().await;
+    let (_d, c) = make_collection(
+        &srv.base_url,
+        &[
+            (
+                "environments/local.toml",
+                &format!(
+                    "secrets = [\"token\"]\n\n[vars]\nbaseUrl = \"{}\"\n",
+                    srv.base_url
+                ),
+            ),
+            (
+                "r.toml",
+                &request_toml(
+                    "/echo",
+                    "pm.environment.set('token', 's3cr3t-1')",
+                    "pm.environment.set('token', 's3cr3t-2')",
+                    "",
+                ),
+            ),
+        ],
+    );
+    let r = run_req(&c, "r.toml", Some("local"), &RuntimeVars::default()).await;
+    assert!(r.scripts.failures.is_empty(), "{:?}", r.scripts.failures);
+    assert!(
+        r.secret_values.contains(&"s3cr3t-1".to_string()),
+        "{:?}",
+        r.secret_values
+    );
+    assert!(
+        r.secret_values.contains(&"s3cr3t-2".to_string()),
+        "{:?}",
+        r.secret_values
+    );
+}
+
+#[tokio::test]
+async fn no_scripts_no_report() {
+    let srv = rc_testserver::spawn().await;
+    let (_d, c) = make_collection(
+        &srv.base_url,
+        &[("r.toml", "name = \"R\"\nurl = \"{{baseUrl}}/echo\"\n")],
+    );
+    let r = run_req(&c, "r.toml", Some("local"), &RuntimeVars::default()).await;
+    assert!(r.response.is_ok());
+    assert!(r.scripts.is_empty());
+    assert!(r.runtime_ops.is_empty());
+    assert!(r.secret_values.is_empty());
+}

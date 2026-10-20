@@ -1,11 +1,20 @@
-//! End-to-end single request: resolve, prepare, send, assert, capture.
+//! End-to-end single request: resolve, pre scripts, prepare, send, post
+//! scripts, assert, capture (R5).
 
+use std::borrow::Cow;
+use std::sync::Arc;
+
+use indexmap::IndexMap;
 use rc_core::collection::{Collection, RelPath};
-use rc_core::inherit::resolve_effective;
-use rc_core::model::Request;
-use rc_core::runtime::RuntimeVars;
+use rc_core::inherit::{inherited_scripts, resolve_effective};
+use rc_core::model::{Request, Scripts};
+use rc_core::runtime::{RuntimeOp, RuntimeScope, RuntimeVars};
 use rc_core::vars::VarContext;
 use rc_http::{HttpEngine, HttpError, HttpResponse, HttpSettings, PreparedRequest};
+use rc_script::{
+    CancelCheck, FailureKind, Limits, Phase, PhaseInput, PhaseOutput, Script, ScriptFailure,
+    ScriptReport, ScriptResponse, VarOp, VarTarget, Vars, run_phase,
+};
 use tokio_util::sync::CancellationToken;
 
 use crate::assert::{AssertResult, check};
@@ -18,6 +27,7 @@ pub struct RunInput<'a> {
     pub location: &'a RelPath,
     pub request: &'a Request,
     pub env: Option<&'a str>,
+    pub limits: Limits,
 }
 
 #[derive(Debug, Clone)]
@@ -30,6 +40,11 @@ pub struct RunResult {
     /// Empty unless a response arrived.
     pub asserts: Vec<AssertResult>,
     pub captures: Vec<CaptureResult>,
+    pub scripts: ScriptReport,
+    /// Runtime writes of both phases, in order, with `VarTarget::Env` mapped (R6); locals are not here.
+    pub runtime_ops: Vec<RuntimeOp>,
+    /// R7: values bound to declared-secret names during the run.
+    pub secret_values: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
@@ -40,8 +55,144 @@ pub enum RunError {
     Http(#[from] HttpError),
 }
 
-/// Runs one request. `runtime` is only read; the caller writes the returned
-/// captures with [`apply_captures`] and saves.
+/// What the scripts of a run have done so far.
+struct ScriptState<'r> {
+    /// The run's working copy of the runtime values: borrowed until a script writes.
+    working: Cow<'r, RuntimeVars>,
+    /// `pm.variables.set` values: this run only, never persisted (R6).
+    locals: IndexMap<String, String>,
+    report: ScriptReport,
+    runtime_ops: Vec<RuntimeOp>,
+    secret_values: Vec<String>,
+}
+
+impl ScriptState<'_> {
+    fn vars<'c>(&'c self, c: &'c Collection, env: Option<&str>) -> VarContext<'c> {
+        VarContext::new(c, env, &self.working).with_locals(&self.locals)
+    }
+
+    /// R7: adds the values now bound to declared-secret names.
+    fn note_secrets(&mut self, c: &Collection, env: Option<&str>) {
+        for v in self.vars(c, env).secret_values() {
+            if !self.secret_values.contains(&v) {
+                self.secret_values.push(v);
+            }
+        }
+    }
+
+    /// Maps a phase's writes (R6) and applies them to the working copy and
+    /// the locals.
+    fn apply(&mut self, ops: Vec<VarOp>, env: Option<&str>) {
+        let mut mapped = Vec::new();
+        for op in ops {
+            let scope = match op.target {
+                VarTarget::Local => {
+                    match op.value {
+                        Some(v) => self.locals.insert(op.name, v),
+                        None => self.locals.shift_remove(&op.name),
+                    };
+                    continue;
+                }
+                VarTarget::Env => match env {
+                    Some(e) => RuntimeScope::Env(e.to_owned()),
+                    None => RuntimeScope::Collection,
+                },
+                VarTarget::Collection => RuntimeScope::Collection,
+            };
+            mapped.push(RuntimeOp {
+                scope,
+                name: op.name,
+                value: op.value,
+            });
+        }
+        if !mapped.is_empty() {
+            self.working.to_mut().apply(&mapped);
+            self.runtime_ops.extend(mapped);
+        }
+    }
+
+    fn finish(
+        self,
+        unresolved: Vec<String>,
+        sent: Option<PreparedRequest>,
+        response: Result<HttpResponse, RunError>,
+        asserts: Vec<AssertResult>,
+        captures: Vec<CaptureResult>,
+    ) -> RunResult {
+        RunResult {
+            unresolved,
+            sent,
+            response,
+            asserts,
+            captures,
+            scripts: self.report,
+            runtime_ops: self.runtime_ops,
+            secret_values: self.secret_values,
+        }
+    }
+}
+
+/// The scripts of one phase, outermost first: `collection`, each folder by
+/// name, then `request`. Blank scripts are dropped, as `resolve_effective` does.
+fn phase_scripts(
+    levels: &[(String, &Scripts)],
+    request: &Request,
+    pick: fn(&Scripts) -> &String,
+) -> Vec<Script> {
+    levels
+        .iter()
+        .map(|(origin, s)| (origin.as_str(), pick(s)))
+        .chain(std::iter::once(("request", pick(&request.scripts))))
+        .filter(|(_, code)| !code.trim().is_empty())
+        .map(|(origin, code)| Script {
+            origin: origin.to_owned(),
+            code: code.clone(),
+        })
+        .collect()
+}
+
+/// Runs a non-empty phase on a blocking thread. A panic there becomes one
+/// `Error` failure and leaves `request` unchanged.
+async fn run_blocking(input: PhaseInput) -> PhaseOutput {
+    let phase = input.phase;
+    let request = input.request.clone();
+    let origin = input
+        .scripts
+        .first()
+        .map(|s| s.origin.clone())
+        .unwrap_or_default();
+    match tokio::task::spawn_blocking(move || run_phase(input)).await {
+        Ok(out) => out,
+        Err(e) => {
+            let text = match e.try_into_panic() {
+                Ok(p) => p
+                    .downcast_ref::<&str>()
+                    .map(|s| (*s).to_owned())
+                    .or_else(|| p.downcast_ref::<String>().cloned())
+                    .unwrap_or_else(|| "unknown panic".into()),
+                Err(e) => e.to_string(),
+            };
+            PhaseOutput {
+                request,
+                ops: Vec::new(),
+                tests: Vec::new(),
+                failures: vec![ScriptFailure {
+                    phase,
+                    origin,
+                    kind: FailureKind::Error,
+                    message: format!("script engine crashed: {text}"),
+                }],
+                console: Vec::new(),
+                console_dropped: 0,
+                cancelled: false,
+            }
+        }
+    }
+}
+
+/// Runs one request. `runtime` is only read: the scripts write to a working
+/// copy, and the caller applies the returned `runtime_ops` with
+/// [`RuntimeVars::apply`], then the captures with [`apply_captures`], and saves.
 pub async fn run(
     input: RunInput<'_>,
     runtime: &RuntimeVars,
@@ -49,52 +200,121 @@ pub async fn run(
     defaults: &HttpSettings,
     cancel: CancellationToken,
 ) -> RunResult {
-    let eff = resolve_effective(input.collection, input.location, input.request);
-    let vars = VarContext::new(input.collection, input.env, runtime);
-    let prepared = match prepare(&eff, &vars, &input.collection.root, defaults) {
+    let c = input.collection;
+    let env = input.env;
+    let mut eff = resolve_effective(c, input.location, input.request);
+    let (pre, post) = if eff.pre_scripts.is_empty() && eff.post_scripts.is_empty() {
+        (Vec::new(), Vec::new())
+    } else {
+        let inherited = inherited_scripts(c, input.location);
+        let levels: Vec<(String, &Scripts)> = inherited
+            .iter()
+            .map(|l| (l.level.label().to_owned(), &l.scripts))
+            .collect();
+        (
+            phase_scripts(&levels, input.request, |s| &s.pre),
+            phase_scripts(&levels, input.request, |s| &s.post),
+        )
+    };
+    let cancelled: CancelCheck = {
+        let t = cancel.clone();
+        Arc::new(move || t.is_cancelled())
+    };
+    let mut st = ScriptState {
+        working: Cow::Borrowed(runtime),
+        locals: IndexMap::new(),
+        report: ScriptReport::default(),
+        runtime_ops: Vec::new(),
+        secret_values: Vec::new(),
+    };
+    st.note_secrets(c, env);
+
+    if !pre.is_empty() {
+        let out = run_blocking(PhaseInput {
+            phase: Phase::Pre,
+            scripts: pre,
+            request: eff.request.clone(),
+            response: None,
+            vars: Vars::from_layers(c, env, &st.working, &st.locals),
+            limits: input.limits,
+            cancelled: Arc::clone(&cancelled),
+        })
+        .await;
+        st.report.absorb(&out);
+        if out.cancelled {
+            // R4: nothing is sent and the phase's writes are dropped.
+            let err = Err(RunError::Http(HttpError::Cancelled));
+            return st.finish(Vec::new(), None, err, Vec::new(), Vec::new());
+        }
+        eff.request = out.request;
+        st.apply(out.ops, env);
+        st.note_secrets(c, env);
+    }
+
+    let prepared = match prepare(&eff, &st.vars(c, env), &c.root, defaults) {
         Ok(p) => p,
         Err(e) => {
-            return RunResult {
-                unresolved: Vec::new(),
-                sent: None,
-                response: Err(RunError::Prepare(e)),
-                asserts: Vec::new(),
-                captures: Vec::new(),
-            };
+            let err = Err(RunError::Prepare(e));
+            return st.finish(Vec::new(), None, err, Vec::new(), Vec::new());
         }
     };
     let unresolved = prepared.unresolved;
     let sent = Some(prepared.request.clone());
 
-    // Plan 4 inserts pre-scripts before `send` and post-scripts after it.
-    let (response, asserts, captures) = match engine.send(prepared.request, cancel).await {
-        Ok(resp) => {
-            let view = ResponseView::new(&resp);
-            let asserts = input
-                .request
-                .asserts
-                .iter()
-                .filter(|a| a.enabled)
-                .map(|a| check(a, &view, &vars))
-                .collect();
-            let captures = input
-                .request
-                .captures
-                .iter()
-                .filter(|c| c.enabled)
-                .map(|c| capture(c, &view))
-                .collect();
-            (Ok(resp), asserts, captures)
+    let resp = match engine.send(prepared.request, cancel).await {
+        Ok(resp) => resp,
+        Err(e) => {
+            let err = Err(RunError::Http(e));
+            return st.finish(unresolved, sent, err, Vec::new(), Vec::new());
         }
-        Err(e) => (Err(RunError::Http(e)), Vec::new(), Vec::new()),
     };
-    RunResult {
-        unresolved,
-        sent,
-        response,
-        asserts,
-        captures,
+
+    if !post.is_empty() {
+        let out = run_blocking(PhaseInput {
+            phase: Phase::Post,
+            scripts: post,
+            request: eff.request,
+            response: Some(ScriptResponse {
+                status: resp.status,
+                reason: resp.reason.clone(),
+                headers: resp.headers.clone(),
+                // `Bytes`: shared, not copied.
+                body: resp.body.clone(),
+                elapsed: resp.elapsed,
+            }),
+            vars: Vars::from_layers(c, env, &st.working, &st.locals),
+            limits: input.limits,
+            cancelled,
+        })
+        .await;
+        st.report.absorb(&out);
+        // A cancelled phase's writes never land; the response is kept.
+        if !out.cancelled {
+            st.apply(out.ops, env);
+            st.note_secrets(c, env);
+        }
     }
+
+    // R5: asserts see the variables after the post scripts.
+    let view = ResponseView::new(&resp);
+    let vars = st.vars(c, env);
+    let asserts = input
+        .request
+        .asserts
+        .iter()
+        .filter(|a| a.enabled)
+        .map(|a| check(a, &view, &vars))
+        .collect();
+    drop(vars);
+    let captures = input
+        .request
+        .captures
+        .iter()
+        .filter(|c| c.enabled)
+        .map(|c| capture(c, &view))
+        .collect();
+    drop(view);
+    st.finish(unresolved, sent, Ok(resp), asserts, captures)
 }
 
 /// Writes every successful capture: the active env's runtime set if `env` is

@@ -102,6 +102,8 @@ impl Workspace {
                 location: &location,
                 request: &request,
                 env: env.as_deref(),
+                // Task 8 passes the settings' limits.
+                limits: rc_runner::Limits::default(),
             };
             run(input, &runtime, &engine, &defaults, token).await
         });

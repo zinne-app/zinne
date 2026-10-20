@@ -6040,6 +6040,7 @@ dependencies = [
  "mime_guess",
  "rc-core",
  "rc-http",
+ "rc-script",
  "rc-testserver",
  "regex",
  "serde_json",

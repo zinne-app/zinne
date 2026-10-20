@@ -7,7 +7,7 @@ use std::process::ExitCode;
 use rc_core::collection::{Collection, RelPath};
 use rc_core::runtime::RuntimeVars;
 use rc_http::{HttpEngine, HttpSettings};
-use rc_runner::{RunError, RunInput, apply_captures, run};
+use rc_runner::{Limits, RunError, RunInput, TestOutcome, apply_captures, run};
 use tokio_util::sync::CancellationToken;
 
 fn usage() -> ExitCode {
@@ -75,6 +75,7 @@ async fn main() -> ExitCode {
             location: &location,
             request,
             env: env.as_deref(),
+            limits: Limits::default(),
         },
         &runtime,
         &engine,
@@ -116,6 +117,26 @@ async fn main() -> ExitCode {
             }
         }
     }
+    for f in &result.scripts.failures {
+        failed = true;
+        eprintln!(
+            "{:?} script ({}) {:?}: {}",
+            f.phase, f.origin, f.kind, f.message
+        );
+    }
+    for e in &result.scripts.console {
+        println!("[{:?} {}] {}", e.phase, e.origin, e.text);
+    }
+    for t in &result.scripts.tests {
+        match &t.outcome {
+            TestOutcome::Passed => println!("✓ {}", t.name),
+            TestOutcome::Failed(m) => {
+                failed = true;
+                println!("✗ {} — {m}", t.name);
+            }
+            TestOutcome::Skipped => println!("○ {} (skipped)", t.name),
+        }
+    }
     for a in &result.asserts {
         if a.passed {
             println!("✓ {}", a.message);
@@ -130,6 +151,8 @@ async fn main() -> ExitCode {
         }
     }
 
+    // Script writes first, so a capture of the same name wins (R5).
+    runtime.apply(&result.runtime_ops);
     apply_captures(&mut runtime, env.as_deref(), &result.captures);
     if let Err(e) = runtime.save(&root) {
         eprintln!("cannot save runtime vars: {e}");

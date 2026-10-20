@@ -5,7 +5,7 @@ use std::time::Instant;
 use rc_core::collection::{Collection, RelPath};
 use rc_core::runtime::RuntimeVars;
 use rc_http::{HttpEngine, HttpSettings, ProxySetting};
-use rc_runner::{CaptureResult, RunError, RunInput, RunResult, apply_captures, run};
+use rc_runner::{CaptureResult, Limits, RunError, RunInput, RunResult, apply_captures, run};
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
@@ -50,6 +50,7 @@ async fn run_req(c: &Collection, rel: &str, env: Option<&str>, rt: &RuntimeVars)
             location: &loc,
             request: &request,
             env,
+            limits: Limits::default(),
         },
         rt,
         &engine,
@@ -292,6 +293,7 @@ async fn overhead_under_5ms() {
                 location: &loc,
                 request: &request,
                 env: Some("local"),
+                limits: Limits::default(),
             },
             &rt,
             &engine,
