@@ -416,7 +416,10 @@ fn tests_tab_summary(cx: &mut TestAppContext) {
     send(&mut s, t);
     wait_done(&mut s, t);
     let tabs = s.dock.read_with(s.vcx, |d, cx| d.tab_labels(cx));
-    assert_eq!(tabs, ["Body", "Headers", "Tests (4)", "Timeline"]);
+    assert_eq!(
+        tabs,
+        ["Body", "Headers", "Tests (4)", "Timeline", "Console"]
+    );
     select(&mut s, DockTab::Tests);
     assert_eq!(
         label(s.vcx, "tests-summary").as_deref(),
@@ -633,4 +636,86 @@ fn dock_lists_a_large_response_virtually(cx: &mut TestAppContext) {
     assert!(built > 0 && built < 200, "built {built} rows");
     assert!(exists(s.vcx, ("body-row", 0usize)));
     assert!(!exists(s.vcx, ("body-row", 99_999usize)));
+}
+
+#[gpui_kit::test]
+fn tests_tab_lists_script_results(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    let t = open_tab(&mut s, "users/list.toml");
+    // No asserts (Ruling P3): the summary counts the one failing pm.test.
+    edit(&mut s, t, |r| {
+        r.url = "{{baseUrl}}/echo".to_string();
+        r.params.clear();
+        r.asserts.clear();
+        r.scripts.pre = "throw new Error('boom');".to_string();
+        r.scripts.post = "pm.test('t', () => pm.expect(1).to.equal(2));".to_string();
+    });
+    send(&mut s, t);
+    wait_done(&mut s, t);
+    let tabs = s.dock.read_with(s.vcx, |d, cx| d.tab_labels(cx));
+    assert_eq!(tabs[2], "Tests (2)");
+    select(&mut s, DockTab::Tests);
+    assert_eq!(
+        label(s.vcx, "tests-summary").as_deref(),
+        Some("0 passed · 1 failed")
+    );
+    assert_eq!(
+        labels(s.vcx, "script-error"),
+        ["Pre-request script (request) failed: Error: boom"]
+    );
+    assert_eq!(labels(s.vcx, "test-row"), ["✗ t — expected 1 to equal 2"]);
+    assert!(labels(s.vcx, "assert-row").is_empty());
+    assert!(labels(s.vcx, "capture-row").is_empty());
+}
+
+/// `local` with `token` declared secret too.
+fn declare_token_secret(s: &mut Setup) {
+    rewrite(
+        s.dir.path(),
+        "environments/local.toml",
+        r#"secrets = ["password"]"#,
+        r#"secrets = ["password", "token"]"#,
+    );
+    let root = s.dir.path().to_path_buf();
+    s.model.update(s.vcx, |m, cx| {
+        let c = m.ws.collections()[0].id;
+        m.ws.close_collection(c);
+        let c = m.ws.open_collection(&root).unwrap();
+        m.ws.set_active_env(c, Some("local".to_string()));
+        cx.notify();
+    });
+    s.c = s.model.read_with(s.vcx, |m, _| m.ws.collections()[0].id);
+    s.vcx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn secret_capture_row_masked(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    declare_token_secret(&mut s);
+    let t = open_tab(&mut s, "auth/login.toml");
+    send(&mut s, t);
+    let result = wait_done(&mut s, t);
+    assert_eq!(result.captures[0].value.as_deref(), Some("T1"));
+    select(&mut s, DockTab::Tests);
+    assert_eq!(labels(s.vcx, "capture-row"), ["token ← ••••••"]);
+}
+
+#[gpui_kit::test]
+fn error_line_masks_secret(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    let t = open_tab(&mut s, "users/list.toml");
+    edit(&mut s, t, |r| {
+        r.url = "http://exa mple.com/{{password}}".to_string();
+        r.params.clear();
+    });
+    send(&mut s, t);
+    let result = wait_done(&mut s, t);
+    let error = result.response.as_ref().unwrap_err().to_string();
+    assert!(error.contains("hunter2"), "{error}");
+    let shown = label(s.vcx, "response-status").unwrap();
+    assert_eq!(
+        shown,
+        format!("Error: {}", error.replace("hunter2", "••••••"))
+    );
+    assert!(!shown.contains("hunter2"));
 }

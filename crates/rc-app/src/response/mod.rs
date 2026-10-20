@@ -1,7 +1,8 @@
 //! The response dock for the active tab: a status line, then the Body,
-//! Headers, Tests and Timeline tabs over the tab's last result.
+//! Headers, Tests, Timeline and Console tabs over the tab's last result.
 
 pub mod body_view;
+pub mod console;
 pub mod headers;
 pub mod tests_tab;
 pub mod timeline;
@@ -18,14 +19,17 @@ use gpui_kit::{
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
     Subscription, Task, TestSupportExt as _, Window, div, prelude::FluentBuilder as _,
 };
+use rc_core::vars::VarContext;
 use rc_runner::RunResult;
 use rc_workspace::body::status_line;
 use rc_workspace::commands::CommandId;
+use rc_workspace::sent_mask::SentMask;
 use rc_workspace::workspace::{RunState, TabId};
 
 use crate::model::WorkspaceModel;
 use crate::shell::{empty_state, hint};
 use body_view::BodyView;
+use console::ConsoleView;
 
 /// How often the elapsed time of a running request is redrawn.
 const TICK: Duration = Duration::from_millis(100);
@@ -36,26 +40,31 @@ pub enum DockTab {
     Headers,
     Tests,
     Timeline,
+    Console,
 }
 
 impl DockTab {
-    pub const ALL: [DockTab; 4] = [
+    pub const ALL: [DockTab; 5] = [
         DockTab::Body,
         DockTab::Headers,
         DockTab::Tests,
         DockTab::Timeline,
+        DockTab::Console,
     ];
 
-    /// The tab's label; Tests adds its row count when there are rows.
+    /// The tab's label; Tests and Console add their row count when there
+    /// are rows.
     pub fn label(self, result: Option<&RunResult>) -> String {
+        let counted = |name: &str, n: usize| match n {
+            0 => name.to_string(),
+            n => format!("{name} ({n})"),
+        };
         match self {
             DockTab::Body => "Body".to_string(),
             DockTab::Headers => "Headers".to_string(),
-            DockTab::Tests => match result.map_or(0, |r| r.asserts.len() + r.captures.len()) {
-                0 => "Tests".to_string(),
-                n => format!("Tests ({n})"),
-            },
+            DockTab::Tests => counted("Tests", result.map_or(0, tests_tab::row_count)),
             DockTab::Timeline => "Timeline".to_string(),
+            DockTab::Console => counted("Console", result.map_or(0, |r| r.scripts.console.len())),
         }
     }
 }
@@ -73,23 +82,60 @@ pub fn status_color(status: u16, cx: &App) -> Hsla {
 }
 
 /// The status line of a result and its colour: `200 OK · 42 ms · 1.2 KB`,
-/// or `Error: …` in the danger colour.
-fn status_view(result: &RunResult, cx: &App) -> (String, Hsla) {
-    match &result.response {
+/// or the (masked) `Error: …` line in the danger colour.
+fn status_view(shown: &Shown, cx: &App) -> (String, Hsla) {
+    match &shown.result.response {
         Ok(resp) => (
             status_line(resp.status, &resp.reason, resp.elapsed, resp.body.len()),
             status_color(resp.status, cx),
         ),
-        Err(e) => (format!("Error: {e}"), cx.theme().danger),
+        Err(_) => (shown.error_line.clone(), cx.theme().danger),
+    }
+}
+
+/// The result the dock shows, with the texts that need the run's mask
+/// worked out once when it landed, not per frame (Ruling T15a).
+struct Shown {
+    tab: TabId,
+    result: Arc<RunResult>,
+    /// `Error: …` with the run's secret values masked; empty for a response.
+    error_line: String,
+    /// The capture rows' labels, masked.
+    captures: Vec<String>,
+}
+
+impl Shown {
+    fn new(
+        tab: TabId,
+        result: Arc<RunResult>,
+        mask: &SentMask,
+        is_secret: impl Fn(&str) -> bool,
+    ) -> Shown {
+        let error_line = match &result.response {
+            Ok(_) => String::new(),
+            Err(e) => mask.text(&format!("Error: {e}")),
+        };
+        let captures = result
+            .captures
+            .iter()
+            .map(|c| tests_tab::masked_capture_label(c, is_secret(&c.var), mask))
+            .collect();
+        Shown {
+            tab,
+            result,
+            error_line,
+            captures,
+        }
     }
 }
 
 pub struct ResponseDock {
     model: Entity<WorkspaceModel>,
     body: Entity<BodyView>,
+    console: Entity<ConsoleView>,
     active: DockTab,
-    /// The result whose body the body view holds, and its tab.
-    shown: Option<(TabId, Arc<RunResult>)>,
+    /// The result whose body the body view and console hold.
+    shown: Option<Shown>,
     /// When each running tab's current run started.
     starts: HashMap<TabId, (u64, Instant)>,
     /// Redraws the elapsed time while the active tab's run is in flight.
@@ -100,10 +146,12 @@ pub struct ResponseDock {
 impl ResponseDock {
     pub fn new(model: Entity<WorkspaceModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let body = cx.new(|cx| BodyView::new(window, cx));
+        let console = cx.new(|cx| ConsoleView::new(window, cx));
         let subscriptions = vec![cx.observe(&model, |this, _, cx| this.sync(cx))];
         let mut dock = ResponseDock {
             model,
             body,
+            console,
             active: DockTab::Body,
             shown: None,
             starts: HashMap::new(),
@@ -118,19 +166,34 @@ impl ResponseDock {
         &self.body
     }
 
+    pub fn console(&self) -> &Entity<ConsoleView> {
+        &self.console
+    }
+
+    pub fn active(&self) -> DockTab {
+        self.active
+    }
+
     pub fn select(&mut self, tab: DockTab, cx: &mut Context<Self>) {
         self.active = tab;
         cx.notify();
     }
 
+    /// "Show Console": select the Console tab and focus its filter.
+    pub fn show_console(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.select(DockTab::Console, cx);
+        self.console
+            .update(cx, |console, cx| console.focus_filter(window, cx));
+    }
+
     pub fn tab_labels(&self, _: &App) -> Vec<String> {
-        let result = self.shown.as_ref().map(|(_, r)| r.as_ref());
+        let result = self.shown.as_ref().map(|s| s.result.as_ref());
         DockTab::ALL.iter().map(|t| t.label(result)).collect()
     }
 
     /// The colour of the status line of the shown result.
     pub fn status_color(&self, cx: &App) -> Option<Hsla> {
-        self.shown.as_ref().map(|(_, r)| status_view(r, cx).1)
+        self.shown.as_ref().map(|s| status_view(s, cx).1)
     }
 
     /// Follow the active tab: note run start times, tick while it runs, and
@@ -168,11 +231,19 @@ impl ResponseDock {
         }
 
         let unchanged = match (&done, &self.shown) {
-            (Some((t, r)), Some((st, sr))) => t == st && Arc::ptr_eq(r, sr),
+            (Some((t, r)), Some(s)) => *t == s.tab && Arc::ptr_eq(r, &s.result),
             (None, None) => true,
             _ => false,
         };
         if !unchanged {
+            let shown = done.as_ref().map(|(t, r)| {
+                let tab = ws.tab(*t).expect("the active tab");
+                let open = ws.collection(tab.collection);
+                let ctx = open
+                    .map(|o| VarContext::new(&o.collection, o.active_env.as_deref(), &o.runtime));
+                let is_secret = |name: &str| ctx.as_ref().is_some_and(|c| c.is_secret(name));
+                Shown::new(*t, Arc::clone(r), &tab.sent_mask, is_secret)
+            });
             let body = done.as_ref().and_then(|(_, r)| r.response.as_ref().ok());
             let body = body.map(|resp| {
                 let content_type = resp
@@ -186,7 +257,12 @@ impl ResponseDock {
                 Some((bytes, content_type)) => view.set_body(bytes, content_type, cx),
                 None => view.clear(cx),
             });
-            self.shown = done;
+            let entries = done
+                .as_ref()
+                .map_or(&[][..], |(_, r)| &r.scripts.console[..]);
+            self.console
+                .update(cx, |console, cx| console.set_entries(entries, cx));
+            self.shown = shown;
         }
         cx.notify();
     }
@@ -213,10 +289,11 @@ impl ResponseDock {
                 )
                 .into_any_element();
         }
-        let Some((_, result)) = &self.shown else {
+        let Some(shown) = &self.shown else {
             return row.into_any_element();
         };
-        let (text, color) = status_view(result, cx);
+        let result = &shown.result;
+        let (text, color) = status_view(shown, cx);
         let unresolved = (!result.unresolved.is_empty())
             .then(|| format!("Unresolved: {}", result.unresolved.join(", ")));
         let warning = cx.theme().warning;
@@ -247,9 +324,10 @@ impl ResponseDock {
     }
 
     fn render_content(&self, tab: TabId, cx: &mut Context<Self>) -> AnyElement {
-        let Some((_, result)) = &self.shown else {
+        let Some(shown) = &self.shown else {
             return div().into_any_element();
         };
+        let result = &shown.result;
         let scrolled = |content: AnyElement| {
             div()
                 .id("dock-content")
@@ -268,12 +346,16 @@ impl ResponseDock {
                 let headers = result.response.as_ref().map_or(&[][..], |r| &r.headers);
                 scrolled(headers::render(headers, cx))
             }
-            DockTab::Tests => scrolled(tests_tab::render(result, cx)),
+            DockTab::Tests => scrolled(tests_tab::render(result, &shown.captures, cx)),
             DockTab::Timeline => {
                 let ws = &self.model.read(cx).ws;
                 let mask = ws.tab(tab).map(|t| Arc::clone(&t.sent_mask));
                 scrolled(timeline::render(result, &mask.unwrap_or_default(), cx))
             }
+            DockTab::Console => div()
+                .size_full()
+                .child(self.console.clone())
+                .into_any_element(),
         }
     }
 }

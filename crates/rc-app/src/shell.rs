@@ -27,7 +27,7 @@ use rc_workspace::workspace::{CollectionId, Conflict, RunState, TabId, Workspace
 use crate::actions::{
     Cancel, ClearCookies, ClearRuntimeValues, CloseTab, CommandPalette, CopyAsCurl,
     EditEnvironment, FindRequest, FocusUrl, ImportOpenApi, NewRequest, NewRequestFromCurl, NextTab,
-    OpenCollection, PrevTab, Quit, ReloadFromDisk, Save, SaveAs, Send, ShowCookies,
+    OpenCollection, PrevTab, Quit, ReloadFromDisk, Save, SaveAs, Send, ShowConsole, ShowCookies,
     SwitchEnvironment, ThemeFrappe, ThemeLatte, ThemeMacchiato, ThemeMocha, ThemeSystem,
     ToggleDockSide, ToggleSidebar, UpdateFromOpenApi, key_label,
 };
@@ -280,6 +280,14 @@ impl Shell {
             let env = m.ws.collection(c).and_then(|o| o.active_env.clone());
             m.queue_env_edit(c, EnvEdit::ClearRuntime { env }, cx);
         });
+    }
+
+    fn show_console(&mut self, _: &ShowConsole, window: &mut Window, cx: &mut Context<Self>) {
+        if self.model.read(cx).ws.active_tab().is_none() {
+            return;
+        }
+        self.response_dock
+            .update(cx, |dock, cx| dock.show_console(window, cx));
     }
 
     fn show_cookies(&mut self, _: &ShowCookies, window: &mut Window, cx: &mut Context<Self>) {
@@ -945,6 +953,7 @@ impl Render for Shell {
             .on_action(cx.listener(Self::switch_environment))
             .on_action(cx.listener(Self::edit_environment))
             .on_action(cx.listener(Self::clear_runtime_values))
+            .on_action(cx.listener(Self::show_console))
             .on_action(cx.listener(Self::show_cookies))
             .on_action(cx.listener(Self::clear_cookies))
             .on_action(cx.listener(Self::new_request))

@@ -80,7 +80,7 @@ pub fn applies(id: CommandId, s: Situation) -> bool {
     use CommandId::*;
     match id {
         Send | Save | SaveAs | CloseTab | NextTab | PrevTab | FocusUrl | FindInBody
-        | CopyAsCurl => s.has_tab,
+        | CopyAsCurl | ShowConsole => s.has_tab,
         Cancel => s.running,
         SwitchEnvironment | EditEnvironment | ClearRuntimeValues | ShowCookies | ClearCookies
         | ReloadFromDisk | NewRequestFromCurl => s.has_collection,
