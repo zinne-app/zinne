@@ -4,11 +4,15 @@
 mod auth;
 mod body;
 mod collection;
+mod env;
 mod error;
 mod read;
 mod report;
+mod secrets;
 
 pub use collection::{PmCollection, PmFolder, PmNode, PmRequest, map_collection};
+pub use env::{PmEnvironment, map_environment, map_globals};
 pub use error::PostmanError;
 pub use read::{FileKind, PostmanFile, SchemaVersion, read_file};
 pub use report::{ReportItem, ReportKind};
+pub use secrets::{SecretCandidate, SecretReason, SecretScope, looks_secret, secret_candidates};

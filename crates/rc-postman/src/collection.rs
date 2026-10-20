@@ -155,6 +155,38 @@ fn unique(base: &str, taken: impl Fn(&str) -> bool) -> String {
         .expect("an unbounded range always finds a free name")
 }
 
+/// R18, one variable list: disabled entries (`disabled: true` or
+/// `enabled: false`) are skipped and the last enabled value of a name wins.
+/// Reports `DisabledVariable` and `DuplicateVariable` through `note`.
+pub(crate) fn enabled_variables(
+    list: Option<&Value>,
+    mut note: impl FnMut(ReportKind, String),
+) -> IndexMap<String, String> {
+    let mut local: IndexMap<String, String> = IndexMap::new();
+    for entry in list.and_then(Value::as_array).into_iter().flatten() {
+        let Some(name) = non_empty_str(entry.get("key").or_else(|| entry.get("id"))) else {
+            continue;
+        };
+        let disabled = entry.get("disabled").and_then(Value::as_bool) == Some(true)
+            || entry.get("enabled").and_then(Value::as_bool) == Some(false);
+        if disabled {
+            note(
+                ReportKind::DisabledVariable,
+                format!("the disabled variable `{name}` was skipped"),
+            );
+            continue;
+        }
+        let value = entry.get("value").map(text_of).unwrap_or_default();
+        if local.insert(name.clone(), value).is_some() {
+            note(
+                ReportKind::DuplicateVariable,
+                format!("`{name}` is defined more than once; the last value is kept"),
+            );
+        }
+    }
+    local
+}
+
 struct Mapper<'a> {
     base_dir: &'a Path,
     report: Vec<ReportItem>,
@@ -286,30 +318,7 @@ impl Mapper<'_> {
     /// name wins; a folder's or request's list then merges into the
     /// collection's, where the first value of a name wins.
     fn variables(&mut self, list: Option<&Value>, item: Option<&str>) {
-        let mut local: IndexMap<String, String> = IndexMap::new();
-        for entry in list.and_then(Value::as_array).into_iter().flatten() {
-            let Some(name) = non_empty_str(entry.get("key").or_else(|| entry.get("id"))) else {
-                continue;
-            };
-            let disabled = entry.get("disabled").and_then(Value::as_bool) == Some(true)
-                || entry.get("enabled").and_then(Value::as_bool) == Some(false);
-            if disabled {
-                self.note(
-                    ReportKind::DisabledVariable,
-                    item,
-                    format!("the disabled variable `{name}` was skipped"),
-                );
-                continue;
-            }
-            let value = entry.get("value").map(text_of).unwrap_or_default();
-            if local.insert(name.clone(), value).is_some() {
-                self.note(
-                    ReportKind::DuplicateVariable,
-                    item,
-                    format!("`{name}` is defined more than once; the last value is kept"),
-                );
-            }
-        }
+        let local = enabled_variables(list, |kind, message| self.note(kind, item, message));
         for (name, value) in local {
             if item.is_some() {
                 self.note(

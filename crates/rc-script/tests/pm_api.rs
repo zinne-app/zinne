@@ -821,8 +821,9 @@ fn body_is_lazy() {
     assert_eq!(out.failures[0].kind, FailureKind::OutOfMemory);
 }
 
-const NEWMAN_DISABLED_AND_DUPLICATES: &str =
-    include_str!("fixtures/disabled-and-duplicates.postman_collection.json");
+const NEWMAN_DISABLED_AND_DUPLICATES: &str = include_str!(
+    "../../rc-postman/tests/fixtures/postman/disabled-and-duplicates.postman_collection.json"
+);
 
 #[test]
 fn newman_disabled_duplicates_script_passes() {
