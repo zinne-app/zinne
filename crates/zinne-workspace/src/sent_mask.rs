@@ -228,6 +228,12 @@ impl SentMask {
         self
     }
 
+    /// Whether a sent header named `name` derives from a secret, so
+    /// [`SentMask::header_value`] masks all of its value.
+    pub fn is_secret_header(&self, name: &str) -> bool {
+        self.headers.contains(&name.to_ascii_lowercase())
+    }
+
     pub fn is_empty(&self) -> bool {
         self.values.is_empty() && self.headers.is_empty()
     }
@@ -247,7 +253,7 @@ impl SentMask {
     /// a secret (a Basic auth's base64 can't be matched by value), otherwise
     /// with secret values masked.
     pub fn header_value(&self, name: &str, value: &str) -> String {
-        if self.headers.contains(&name.to_ascii_lowercase()) {
+        if self.is_secret_header(name) {
             MASK.to_string()
         } else {
             self.text(value)

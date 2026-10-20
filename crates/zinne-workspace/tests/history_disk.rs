@@ -377,3 +377,159 @@ fn binary_body_stored_unmasked_and_capped() {
     assert!(truncated);
     assert_eq!(body_of(&masked), big[..MAX_BODY]);
 }
+
+#[test]
+fn large_sent_body_capped_like_the_response() {
+    let mut result = hand_result(b"ok".to_vec());
+    result.sent.as_mut().unwrap().body = PreparedBody::Bytes(vec![b'b'; 3 * 1024 * 1024]);
+    let stored = stored_send(
+        meta(Path::new("/c")),
+        &Request::default(),
+        &result,
+        &secret_mask(),
+    );
+    let PreparedBody::Bytes(b) = &stored.result.sent.as_ref().unwrap().body else {
+        panic!("bytes expected")
+    };
+    assert_eq!(b.len(), MAX_BODY);
+    // `truncated` is about the response body only.
+    assert!(!stored.meta.truncated);
+}
+
+#[test]
+fn written_masks_values_not_references_or_keys() {
+    let mask = SentMask::default().with_values(&["user".into(), "url".into()]);
+    let draft = Request {
+        name: "my user".into(),
+        url: "{{userId}}/url?q=user".into(),
+        headers: vec![kv("X-Url", "{{user}}")],
+        ..Request::default()
+    };
+    let stored = stored_send(meta(Path::new("/c")), &draft, &hand_result(vec![]), &mask);
+    let expected = Request {
+        name: format!("my {MASK}"),
+        url: format!("{{{{userId}}}}/{MASK}?q={MASK}"),
+        headers: vec![kv("X-Url", "{{user}}")],
+        ..Request::default()
+    };
+    assert_eq!(parse_request(&stored.written).unwrap(), expected);
+    assert!(stored.written.contains("{{userId}}") && stored.written.contains("{{user}}"));
+}
+
+#[test]
+fn error_text_masked() {
+    let mut result = hand_result(vec![]);
+    result.response =
+        Err(zinne_http::HttpError::Connect("refused for tok-SECRET-123".into()).into());
+    let stored = stored_send(
+        meta(Path::new("/c")),
+        &Request::default(),
+        &result,
+        &secret_mask(),
+    );
+    let error = stored.meta.error.clone().unwrap();
+    assert!(
+        !error.contains("tok-SECRET-123") && error.contains(MASK),
+        "{error}"
+    );
+    assert_eq!(stored.meta.status, None);
+    let json = serde_json::to_string(&stored.result).unwrap();
+    assert!(!json.contains("tok-SECRET-123"));
+}
+
+#[test]
+fn assert_expr_redirects_reason_and_file_paths_masked() {
+    let mut result = hand_result(vec![]);
+    result.asserts.push(zinne_runner::AssertResult {
+        expr: "res.body.tok-SECRET-123".into(),
+        op: zinne_core::model::AssertOp::Exists,
+        expected: None,
+        actual: None,
+        passed: false,
+        message: String::new(),
+    });
+    let r = result.response.as_mut().unwrap();
+    r.reason = "OK tok-SECRET-123".into();
+    r.redirects.push(zinne_http::RedirectHop {
+        status: 302,
+        url: "http://x/?k=tok-SECRET-123".into(),
+    });
+    result.sent.as_mut().unwrap().body = PreparedBody::Multipart(vec![zinne_http::PreparedPart {
+        name: "f".into(),
+        kind: zinne_http::PreparedPartKind::File {
+            path: "/data/tok-SECRET-123.bin".into(),
+        },
+    }]);
+    let (masked, _) = masked_for_disk(&result, &secret_mask());
+    let json = serde_json::to_string(&masked).unwrap();
+    assert!(!json.contains("tok-SECRET-123"), "{json}");
+    assert_eq!(masked.asserts[0].expr, format!("res.body.{MASK}"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reflected_basic_credential_masked() {
+    let (_server, dir, mut ws, c) = setup().await;
+    let draft = Request {
+        url: "{{baseUrl}}/echo".into(),
+        auth: Auth::Basic {
+            username: "alice".into(),
+            password: "{{password}}".into(),
+        },
+        ..Request::default()
+    };
+    let t = ws.new_draft(c);
+    ws.update_draft(t, move |r| *r = draft);
+    let ticket = ws.start_run(t, &Handle::current()).unwrap();
+    let finished = ticket.join.await.unwrap();
+    // The raw credential the server saw and will echo back.
+    let raw = finished
+        .result
+        .sent
+        .as_ref()
+        .unwrap()
+        .headers
+        .iter()
+        .find(|(n, _)| n.eq_ignore_ascii_case("authorization"))
+        .map(|(_, v)| v.clone())
+        .unwrap();
+    let credential = raw.strip_prefix("Basic ").unwrap().to_string();
+    let stored = stored_send(
+        meta(dir.path()),
+        &ws.tab(t).unwrap().draft,
+        &finished.result,
+        &finished.mask,
+    );
+    let body = String::from_utf8_lossy(&stored.result.response.as_ref().unwrap().body).into_owned();
+    assert!(
+        body.contains("authorization"),
+        "echo shows the header: {body}"
+    );
+    assert_file_clean(&stored, &[&credential, PASSWORD]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn console_output_with_captured_secret_masked() {
+    let (_server, dir, mut ws, c) = setup().await;
+    let draft = Request {
+        method: Method::Post,
+        url: "{{baseUrl}}/echo".into(),
+        headers: vec![kv("X-Access-Token", NEW_TOKEN)],
+        captures: vec![Capture {
+            var: "token".into(),
+            from: "res.body.headers.x-access-token".into(),
+            enabled: true,
+        }],
+        scripts: zinne_core::model::Scripts {
+            pre: String::new(),
+            post: "console.log('got ' + pm.response.json().headers['x-access-token']);".into(),
+        },
+        ..Request::default()
+    };
+    let (_, stored) = send(&mut ws, c, dir.path(), draft).await;
+    let console = &stored.result.scripts.console;
+    assert!(
+        console.iter().any(|e| e.text.contains(MASK)),
+        "console: {console:?}"
+    );
+    assert_file_clean(&stored, &[NEW_TOKEN]);
+}

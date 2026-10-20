@@ -14,7 +14,6 @@ zinne-postman = { workspace = true }
 zinne-history = { workspace = true }
 uuid = { workspace = true }
 chrono = { workspace = true }
-bytes = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }
 fuzzy-matcher = { workspace = true }
@@ -28,5 +27,6 @@ serde_json = { workspace = true }
 url = { workspace = true }
 
 [dev-dependencies]
+bytes = { workspace = true }
 tempfile = { workspace = true }
 zinne-testserver = { workspace = true }
