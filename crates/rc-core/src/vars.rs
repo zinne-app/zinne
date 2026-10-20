@@ -302,17 +302,47 @@ pub fn dynamic_value(name: &str) -> Option<String> {
             let n = Uuid::new_v4().as_u128() % 10_000;
             Some(format!("user{n}@example.com"))
         }
-        "$randomPassword" => {
-            let u = Uuid::new_v4();
-            let u2 = Uuid::new_v4();
-            let bytes = u.as_bytes().iter().chain(u2.as_bytes());
-            Some(
-                bytes
-                    .take(15)
-                    .map(|b| ALPHANUMERIC[*b as usize % ALPHANUMERIC.len()] as char)
-                    .collect(),
-            )
-        }
+        "$randomPassword" => Some(password_from(
+            *Uuid::new_v4().as_bytes(),
+            *Uuid::new_v4().as_bytes(),
+        )),
         _ => None,
+    }
+}
+
+/// 15 chars of [`ALPHANUMERIC`] from the fully random bytes of two v4 UUIDs:
+/// byte 6 holds the version nibble and byte 8 the variant bits, so both are
+/// skipped (14 random bytes per UUID).
+fn password_from(a: [u8; 16], b: [u8; 16]) -> String {
+    let random = |u: [u8; 16]| {
+        u.into_iter()
+            .enumerate()
+            .filter(|(i, _)| *i != 6 && *i != 8)
+            .map(|(_, b)| b)
+    };
+    random(a)
+        .chain(random(b))
+        .take(15)
+        .map(|b| ALPHANUMERIC[b as usize % ALPHANUMERIC.len()] as char)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// M2: byte 6 (version nibble) and byte 8 (variant bits) aren't random.
+    #[test]
+    fn password_skips_version_and_variant_bytes() {
+        let mut u = [0u8; 16];
+        u[6] = 1;
+        u[8] = 2;
+        assert_eq!(password_from(u, u), "a".repeat(15));
+        let mut v = [0u8; 16];
+        for (i, b) in v.iter_mut().enumerate() {
+            *b = i as u8;
+        }
+        // Bytes 0-5, 7 and 9-15 of the first UUID, then byte 0 of the second.
+        assert_eq!(password_from(v, [0u8; 16]), "abcdefhjklmnopa");
     }
 }
