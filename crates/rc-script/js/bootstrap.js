@@ -601,6 +601,8 @@
     },
   };
   globalThis.pm = pm;
+  // Handed to expect.js, which the engine evaluates next (and which removes it).
+  globalThis.__rc_expect_env = { pm, format, text: responseText };
 
   // ------------------------------------------------------- legacy globals
   globalThis.tests = {};

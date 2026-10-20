@@ -802,25 +802,6 @@ fn body_is_lazy() {
 const NEWMAN_DISABLED_AND_DUPLICATES: &str =
     include_str!("fixtures/disabled-and-duplicates.postman_collection.json");
 
-/// A minimal stand-in until `pm.expect` lands (Task 5): just the chains this fixture uses.
-const EXPECT_SHIM: &str = r#"
-if (!pm.expect) {
-  pm.expect = function (actual) {
-    const check = (ok, what) => {
-      if (!ok) { const e = new Error('expected ' + String(actual) + ' to ' + what); e.name = 'AssertionError'; throw e; }
-    };
-    return { to: {
-      be: {
-        get true() { check(actual === true, 'be true') },
-        get false() { check(actual === false, 'be false') },
-        get undefined() { check(actual === undefined, 'be undefined') },
-      },
-      equal(v) { check(actual === v, 'equal ' + String(v)) },
-    } };
-  };
-}
-"#;
-
 #[test]
 fn newman_disabled_duplicates_script_passes() {
     let doc: serde_json::Value = serde_json::from_str(NEWMAN_DISABLED_AND_DUPLICATES).unwrap();
@@ -839,16 +820,10 @@ fn newman_disabled_duplicates_script_passes() {
         ..Vars::default()
     };
     let mut inp = input(Phase::Post, "", base_request(), vars);
-    inp.scripts = vec![
-        Script {
-            origin: "shim".into(),
-            code: EXPECT_SHIM.into(),
-        },
-        Script {
-            origin: "request".into(),
-            code,
-        },
-    ];
+    inp.scripts = vec![Script {
+        origin: "request".into(),
+        code,
+    }];
     let out = run_phase(inp);
     assert!(out.failures.is_empty(), "{:?}", out.failures);
     let tests: Vec<(&str, &TestOutcome)> = out

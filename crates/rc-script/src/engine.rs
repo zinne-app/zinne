@@ -17,6 +17,7 @@ use crate::bridge::{self, Bridge};
 use crate::types::*;
 
 const BOOTSTRAP: &str = include_str!("../js/bootstrap.js");
+const EXPECT: &str = include_str!("../js/expect.js");
 
 /// Why the interrupt handler stopped the script.
 const RUNNING: u8 = 0;
@@ -302,7 +303,10 @@ impl Sandbox {
             ctx.globals().set("__rc_input", input_json)?;
             let mut opts = EvalOptions::default();
             opts.filename = Some("bootstrap.js".into());
-            ctx.eval_with_options::<(), _>(BOOTSTRAP, opts)
+            ctx.eval_with_options::<(), _>(BOOTSTRAP, opts)?;
+            let mut opts = EvalOptions::default();
+            opts.filename = Some("expect.js".into());
+            ctx.eval_with_options::<(), _>(EXPECT, opts)
         })?;
         Ok(Sandbox {
             context,
