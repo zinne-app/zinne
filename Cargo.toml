@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/zinne-core", "crates/zinne-http", "crates/zinne-runner", "crates/zinne-curl", "crates/zinne-openapi", "crates/zinne-script", "crates/zinne-postman", "crates/zinne-workspace", "crates/zinne-testserver", "crates/zinne-app"]
+members = ["crates/zinne-core", "crates/zinne-http", "crates/zinne-runner", "crates/zinne-curl", "crates/zinne-openapi", "crates/zinne-script", "crates/zinne-postman", "crates/zinne-workspace", "crates/zinne-history", "crates/zinne-testserver", "crates/zinne-app"]
 
 [workspace.package]
 edition = "2024"
@@ -16,6 +16,7 @@ zinne-openapi = { path = "crates/zinne-openapi" }
 zinne-script = { path = "crates/zinne-script" }
 zinne-postman = { path = "crates/zinne-postman" }
 zinne-workspace = { path = "crates/zinne-workspace" }
+zinne-history = { path = "crates/zinne-history" }
 zinne-testserver = { path = "crates/zinne-testserver" }
 
 serde = { version = "1.0.229", features = ["derive"] }
@@ -42,6 +43,7 @@ dirs = "6"
 flate2 = "=1.1.10"
 rquickjs = "=0.14.0"
 serde-saphyr = { version = "=1.3.0", default-features = false, features = ["deserialize"] }
+rusqlite = { version = "=0.40.2", default-features = false, features = ["bundled"] }
 
 # dev-dependencies
 axum = "0.8.9"

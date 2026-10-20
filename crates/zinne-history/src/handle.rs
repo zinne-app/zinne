@@ -1,0 +1,204 @@
+use crate::record::{HistoryError, Owner, SendSummary, StoredSend};
+use crate::store::HistoryStore;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+
+type Reply<T> = Sender<Result<T, String>>;
+
+enum Cmd {
+    Insert(Box<StoredSend>),
+    Rekey(PathBuf, Owner, Owner),
+    RekeyUnder(PathBuf, String, String),
+    DetachUnder(PathBuf, String),
+    ClearOwner(PathBuf, Owner),
+    ClearAll(Reply<()>),
+    List(usize, Reply<Vec<SendSummary>>),
+    Load(i64, Reply<Option<StoredSend>>),
+    Flush(Sender<()>),
+}
+
+#[derive(Default)]
+struct ErrorState {
+    first: Option<String>,
+    reported: bool,
+}
+
+struct Inner {
+    path: PathBuf,
+    tx: Mutex<Option<Sender<Cmd>>>,
+    started: AtomicBool,
+    errors: Arc<Mutex<ErrorState>>,
+}
+
+/// A handle to the history worker thread. The thread and the file start on the first command.
+/// Every method returns immediately; writes are applied in submission order.
+#[derive(Clone)]
+pub struct HistoryHandle {
+    inner: Arc<Inner>,
+}
+
+impl HistoryHandle {
+    pub fn new(path: PathBuf) -> HistoryHandle {
+        HistoryHandle {
+            inner: Arc::new(Inner {
+                path,
+                tx: Mutex::new(None),
+                started: AtomicBool::new(false),
+                errors: Arc::new(Mutex::new(ErrorState::default())),
+            }),
+        }
+    }
+
+    fn send(&self, cmd: Cmd) {
+        let mut guard = self.inner.tx.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.is_none() {
+            let (tx, rx) = mpsc::channel();
+            let path = self.inner.path.clone();
+            let errors = self.inner.errors.clone();
+            std::thread::Builder::new()
+                .name("zinne-history".into())
+                .spawn(move || worker(path, rx, errors))
+                .ok();
+            *guard = Some(tx);
+            self.inner.started.store(true, Ordering::SeqCst);
+        }
+        if let Some(tx) = guard.as_ref() {
+            // A dead worker drops the command, and with it any reply sender.
+            let _ = tx.send(cmd);
+        }
+    }
+
+    pub fn insert(&self, send: StoredSend) {
+        self.send(Cmd::Insert(Box::new(send)));
+    }
+
+    pub fn rekey(&self, root: PathBuf, from: Owner, to: Owner) {
+        self.send(Cmd::Rekey(root, from, to));
+    }
+
+    pub fn rekey_under(&self, root: PathBuf, old: String, new: String) {
+        self.send(Cmd::RekeyUnder(root, old, new));
+    }
+
+    pub fn detach_under(&self, root: PathBuf, path: String) {
+        self.send(Cmd::DetachUnder(root, path));
+    }
+
+    pub fn clear_owner(&self, root: PathBuf, owner: Owner) {
+        self.send(Cmd::ClearOwner(root, owner));
+    }
+
+    /// On a file that can't be opened or decoded, deletes it (and its `-wal`/`-shm`) and starts fresh.
+    pub fn clear_all(&self) -> Receiver<Result<(), String>> {
+        let (tx, rx) = mpsc::channel();
+        self.send(Cmd::ClearAll(tx));
+        rx
+    }
+
+    pub fn list(&self, limit: usize) -> Receiver<Result<Vec<SendSummary>, String>> {
+        let (tx, rx) = mpsc::channel();
+        self.send(Cmd::List(limit, tx));
+        rx
+    }
+
+    pub fn load(&self, id: i64) -> Receiver<Result<Option<StoredSend>, String>> {
+        let (tx, rx) = mpsc::channel();
+        self.send(Cmd::Load(id, tx));
+        rx
+    }
+
+    /// The first write error of the session, once; later errors are not reported.
+    pub fn take_error(&self) -> Option<String> {
+        let mut e = self.inner.errors.lock().unwrap_or_else(|e| e.into_inner());
+        let first = e.first.take();
+        if first.is_some() {
+            e.reported = true;
+        }
+        first
+    }
+
+    /// Resolves once every earlier command has been applied.
+    pub fn flush(&self) -> Receiver<()> {
+        let (tx, rx) = mpsc::channel();
+        self.send(Cmd::Flush(tx));
+        rx
+    }
+
+    /// Whether the worker has started.
+    pub fn opened(&self) -> bool {
+        self.inner.started.load(Ordering::SeqCst)
+    }
+}
+
+fn record(errors: &Mutex<ErrorState>, e: HistoryError) {
+    let mut s = errors.lock().unwrap_or_else(|e| e.into_inner());
+    if s.first.is_none() && !s.reported {
+        s.first = Some(e.to_string());
+    }
+}
+
+fn remove_files(path: &Path) {
+    let _ = std::fs::remove_file(path);
+    for suffix in ["-wal", "-shm"] {
+        let mut s = path.as_os_str().to_owned();
+        s.push(suffix);
+        let _ = std::fs::remove_file(PathBuf::from(s));
+    }
+}
+
+fn worker(path: PathBuf, rx: Receiver<Cmd>, errors: Arc<Mutex<ErrorState>>) {
+    let mut store = HistoryStore::open(&path);
+    for cmd in rx {
+        // A write needs a store; a failed open is reported as that write's error.
+        macro_rules! write {
+            ($f:expr) => {
+                match store.as_mut() {
+                    Ok(s) => {
+                        if let Err(e) = $f(s) {
+                            record(&errors, e);
+                        }
+                    }
+                    Err(e) => record(&errors, e.clone()),
+                }
+            };
+        }
+        match cmd {
+            Cmd::Insert(send) => write!(|s: &mut HistoryStore| s.insert(&send).map(|_| ())),
+            Cmd::Rekey(r, f, t) => write!(|s: &mut HistoryStore| s.rekey(&r, &f, &t)),
+            Cmd::RekeyUnder(r, o, n) => write!(|s: &mut HistoryStore| s.rekey_under(&r, &o, &n)),
+            Cmd::DetachUnder(r, p) => write!(|s: &mut HistoryStore| s.detach_under(&r, &p)),
+            Cmd::ClearOwner(r, o) => write!(|s: &mut HistoryStore| s.clear_owner(&r, &o)),
+            Cmd::ClearAll(reply) => {
+                let done = match store.as_mut().map(|s| s.clear_all()) {
+                    Ok(Ok(())) => Ok(()),
+                    _ => {
+                        drop(store);
+                        remove_files(&path);
+                        HistoryStore::open(&path).map(|_| ())
+                    }
+                };
+                store = HistoryStore::open(&path);
+                let _ = reply.send(done.map_err(|e| e.to_string()));
+            }
+            Cmd::List(limit, reply) => {
+                let r = match &store {
+                    Ok(s) => s.list(limit).map_err(|e| e.to_string()),
+                    Err(e) => Err(e.to_string()),
+                };
+                let _ = reply.send(r);
+            }
+            Cmd::Load(id, reply) => {
+                let r = match &store {
+                    Ok(s) => s.load(id).map_err(|e| e.to_string()),
+                    Err(e) => Err(e.to_string()),
+                };
+                let _ = reply.send(r);
+            }
+            Cmd::Flush(reply) => {
+                let _ = reply.send(());
+            }
+        }
+    }
+}
