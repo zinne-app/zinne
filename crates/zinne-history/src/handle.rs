@@ -179,7 +179,7 @@ fn worker(path: PathBuf, rx: Receiver<Cmd>, errors: Arc<Mutex<ErrorState>>) {
                     Ok(())
                 } else {
                     // Unreadable or failing file: drop the connection, delete the files, start fresh.
-                    store = Err(HistoryError::Io("history is being reset".into()));
+                    drop(store);
                     remove_files(&path);
                     store = HistoryStore::open(&path);
                     store.as_ref().map(|_| ()).map_err(|e| e.clone())
