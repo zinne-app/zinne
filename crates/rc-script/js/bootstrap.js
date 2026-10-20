@@ -363,6 +363,8 @@
     });
   }
 
+  const knownParams = new Map();
+
   // The cURL rule: drop the fragment, move the query into params.
   function setUrl(text) {
     mutable();
@@ -381,12 +383,14 @@
       }
       text = text.slice(0, q);
     }
-    const old = req.variables;
+    // Path params keep their values by name, also across a URL that
+    // dropped them, so a later script can restore the URL.
+    for (const m of req.variables) knownParams.set(m.key, m.value);
     req.url = text;
     req.query = query;
     req.variables = pathParamNames(text).map((name) => {
-      const m = old.find((x) => x.key === name);
-      return { key: name, value: m === undefined ? "" : m.value, disabled: false };
+      const value = knownParams.get(name);
+      return { key: name, value: value === undefined ? "" : value, disabled: false };
     });
   }
 
@@ -456,8 +460,8 @@
       const out = { mode: body.mode };
       if (req.body.mode === "raw") out.raw = req.body.raw;
       if (req.body.mode === "urlencoded") out.urlencoded = urlencoded.all();
-      if (req.body.mode === "formdata") out.formdata = req.body.formdata;
-      if (req.body.mode === "file") out.file = req.body.file;
+      if (req.body.mode === "formdata") out.formdata = req.body.formdata.map((p) => Object.assign({}, p));
+      if (req.body.mode === "file") out.file = { src: req.body.file.src };
       return out;
     },
   };
@@ -539,7 +543,9 @@
   }
   function noop() {}
 
-  // A test whose function returns a promise is recorded when it settles.
+  // A test whose function returns a promise is recorded when it settles,
+  // or as failed if it is still pending when its script's jobs are done.
+  const pending = [];
   function test(name, fn) {
     name = String(name);
     if (typeof fn !== "function") {
@@ -554,9 +560,17 @@
       return pm;
     }
     if (result !== null && typeof result === "object" && typeof result.then === "function") {
+      const entry = { name, open: true };
+      pending.push(entry);
+      const settle = (passed, message) => {
+        if (!entry.open) return;
+        entry.open = false;
+        pending.splice(pending.indexOf(entry), 1);
+        hostTest(name, passed, message, false);
+      };
       result.then(
-        () => hostTest(name, true, null, false),
-        (e) => hostTest(name, false, failureMessage(e), false)
+        () => settle(true, null),
+        (e) => settle(false, failureMessage(e))
       );
     } else {
       hostTest(name, true, null, false);
@@ -612,8 +626,9 @@
     globalThis.responseHeaders = undefined;
   } else {
     Object.defineProperty(globalThis, "responseBody", {
+      // Not enumerable: logging or copying `globalThis` must not read the body.
       get: responseText,
-      enumerable: true,
+      enumerable: false,
       configurable: true,
     });
     globalThis.responseCode = { code: response.code, name: response.status };
@@ -630,9 +645,14 @@
   });
 
   // --------------------------------------------------------------- output
-  // Called by the host after each script: the request state and the legacy
-  // `tests[...]` results (in key order), then `tests` starts empty again.
+  // Called by the host after each script (and its promise jobs): async tests
+  // still pending fail, then the request state and the legacy `tests[...]`
+  // results (in key order); `tests` starts empty again.
   globalThis.__rc_take = function () {
+    for (const entry of pending.splice(0)) {
+      entry.open = false;
+      hostTest(entry.name, false, "test did not complete", false);
+    }
     const t = globalThis.tests;
     const legacyTests = [];
     if (t !== null && typeof t === "object") {

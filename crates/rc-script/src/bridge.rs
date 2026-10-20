@@ -71,7 +71,8 @@ impl Bridge {
     }
 
     /// Read back what `__rc_take()` returned (as JSON text): records the
-    /// legacy tests, and returns the request when a pre-phase script changed it.
+    /// legacy tests and, in the pre phase, returns the request as it stands
+    /// after this script (a later script may undo an earlier one's change).
     pub(crate) fn take(&self, taken: &str) -> Option<Request> {
         let taken: Json = serde_json::from_str(taken).ok()?;
         for t in taken["legacyTests"].as_array().into_iter().flatten() {
@@ -84,8 +85,12 @@ impl Bridge {
             self.record_test(name, outcome);
         }
         let request = &taken["request"];
-        if self.phase == Phase::Post || *request == self.request_json {
+        if self.phase == Phase::Post {
             return None;
+        }
+        // Unchanged: the original, exactly (stale path params included).
+        if *request == self.request_json {
+            return Some(self.request.clone());
         }
         Some(apply_request(&self.request, request))
     }
@@ -237,6 +242,18 @@ fn list_of(v: &Json) -> Vec<KeyValue> {
         .collect()
 }
 
+/// The rows for `url`, values from the script; a name the original request
+/// has keeps its `enabled` flag (scripts don't see or change it).
+fn path_params(original: &Request, url: &str, list: &[KeyValue]) -> Vec<KeyValue> {
+    let mut rows = path_param_rows(url, list);
+    for row in &mut rows {
+        if let Some(old) = original.path_params.iter().find(|kv| kv.name == row.name) {
+            row.enabled = old.enabled;
+        }
+    }
+    rows
+}
+
 /// `original` with the script's changes from the bootstrap's request state.
 /// Auth, asserts and the rest are not exposed and stay as they were.
 fn apply_request(original: &Request, v: &Json) -> Request {
@@ -257,7 +274,7 @@ fn apply_request(original: &Request, v: &Json) -> Request {
     Request {
         method: Method::from_name(&str_of(&v["method"])),
         params: list_of(&v["query"]),
-        path_params: path_param_rows(&url, &list_of(&v["variables"])),
+        path_params: path_params(original, &url, &list_of(&v["variables"])),
         headers: list_of(&v["headers"]),
         url,
         body,

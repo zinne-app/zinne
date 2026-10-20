@@ -110,6 +110,8 @@ struct Row {
     /// Message prefixes of the expected script failures.
     failures: Vec<&'static str>,
     check: Option<fn(&PhaseOutput)>,
+    /// Scripts run after `script` in the same phase.
+    then: Vec<&'static str>,
 }
 
 impl Row {
@@ -126,7 +128,12 @@ impl Row {
             tests: vec![],
             failures: vec![],
             check: None,
+            then: vec![],
         }
+    }
+    fn then(mut self, script: &'static str) -> Row {
+        self.then.push(script);
+        self
     }
     fn post(mut self) -> Row {
         self.phase = Phase::Post;
@@ -172,6 +179,12 @@ impl Row {
         let name = self.name;
         let mut inp = input(self.phase, self.script, self.request, self.vars);
         inp.response = self.response;
+        for (i, code) in self.then.iter().enumerate() {
+            inp.scripts.push(Script {
+                origin: format!("then{i}"),
+                code: (*code).into(),
+            });
+        }
         let out = run_phase(inp);
         let messages: Vec<&str> = out.failures.iter().map(|f| f.message.as_str()).collect();
         assert_eq!(
@@ -501,6 +514,104 @@ fn pm_api_table() {
         .check(|out| {
             assert_eq!(out.request.path_params, vec![kv("id", "7", true)]);
         }),
+        Row::new(
+            "a later script undoes a header add",
+            "pm.request.headers.add({key: 'X-A', value: '1'})",
+        )
+        .then("pm.request.headers.remove('X-A')")
+        .check(|out| assert_eq!(out.request, base_request())),
+        Row::new(
+            "a later script reverts the URL and method",
+            "pm.request.url = 'https://x/a?b=1'; pm.request.method = 'POST'",
+        )
+        .then("pm.request.url = '{{baseUrl}}/users/:id?page=1'; pm.request.method = 'GET'")
+        .check(|out| assert_eq!(out.request, base_request())),
+        Row::new(
+            "a disabled path param survives a header change",
+            "pm.request.headers.add({key: 'X-A', value: '1'})",
+        )
+        .request(Request {
+            url: "{{baseUrl}}/users/:id/:tab".into(),
+            path_params: vec![kv("id", "42", false), kv("tab", "t", true)],
+            ..base_request()
+        })
+        .check(|out| {
+            assert_eq!(
+                out.request.path_params,
+                vec![kv("id", "42", false), kv("tab", "t", true)]
+            );
+            assert_eq!(out.request.headers.last(), Some(&kv("X-A", "1", true)));
+        }),
+        Row::new(
+            "body.raw on a body without one takes the language from Content-Type",
+            "pm.request.body.raw = '<a/>'",
+        )
+        .request(Request {
+            headers: vec![kv("Content-Type", "application/xml", true)],
+            ..base_request()
+        })
+        .check(|out| assert_eq!(out.request.body, Body::Xml("<a/>".into()))),
+        Row::new(
+            "body.raw on a urlencoded body takes the language from Content-Type",
+            "pm.request.body.raw = '{}'",
+        )
+        .request(Request {
+            headers: vec![kv("Content-Type", "application/json", true)],
+            body: Body::FormUrlEncoded(vec![kv("a", "1", true)]),
+            ..base_request()
+        })
+        .check(|out| assert_eq!(out.request.body, Body::Json("{}".into()))),
+        Row::new(
+            "body.raw without a Content-Type is text",
+            "pm.request.body.raw = 'hi'",
+        )
+        .check(|out| assert_eq!(out.request.body, Body::Text("hi".into()))),
+        Row::new(
+            "body.toJSON copies formdata",
+            "const j = pm.request.body.toJSON(); j.formdata[0].value = 'changed'; j.formdata.push({}); \
+             console.log(JSON.stringify(pm.request.body.toJSON().formdata))",
+        )
+        .request(Request {
+            body: Body::Multipart(vec![Part {
+                name: "f".into(),
+                value: PartValue::Text("v".into()),
+                enabled: true,
+            }]),
+            ..base_request()
+        })
+        .console(&[r#"[{"key":"f","type":"text","value":"v","disabled":false}]"#]),
+        Row::new(
+            "body.toJSON copies the file",
+            "const j = pm.request.body.toJSON(); j.file.src = 'other'; \
+             console.log(pm.request.body.toJSON().file.src, pm.request.body.file.src)",
+        )
+        .request(Request {
+            body: Body::File("data.bin".into()),
+            ..base_request()
+        })
+        .console(&["data.bin data.bin"]),
+        Row::new(
+            "an async pm.test that never settles fails",
+            "pm.test('never', function () { return new Promise(function () {}) })",
+        )
+        .then("pm.test('next', function () {})")
+        .tests(vec![
+            ("never", failed("test did not complete")),
+            ("next", Passed),
+        ]),
+        Row::new(
+            "an async pm.test settling in a later script is not recorded twice",
+            "let resolve; globalThis.p = new Promise(r => { resolve = r }); globalThis.go = resolve; \
+             pm.test('late', function () { return p })",
+        )
+        .then("go()")
+        .tests(vec![("late", failed("test did not complete"))]),
+        Row::new(
+            "responseBody is not enumerable",
+            "console.log(Object.keys(globalThis).indexOf('responseBody'), typeof responseBody)",
+        )
+        .post()
+        .console(&["-1 string"]),
         Row::new("method assignment", "pm.request.method = 'POST'").check(|out| {
             assert_eq!(out.request.method, Method::Post);
         }),
@@ -669,6 +780,14 @@ fn huge(code: &str) -> PhaseOutput {
         ..base_response()
     });
     run_phase(inp)
+}
+
+#[test]
+fn logging_globals_does_not_read_the_body() {
+    let out = huge(
+        "console.log(Object.keys(globalThis).length > 0); JSON.stringify(Object.assign({}, globalThis))",
+    );
+    assert!(out.failures.is_empty(), "{:?}", out.failures);
 }
 
 #[test]

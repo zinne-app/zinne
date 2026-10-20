@@ -352,7 +352,7 @@ impl Sandbox {
     }
 
     /// After a script: read back the request and the legacy tests through
-    /// `__rc_take()`. Returns the request when the script changed it.
+    /// `__rc_take()`. In the pre phase, returns the request as it stands now.
     fn take(
         &self,
         bridge: &Bridge,
