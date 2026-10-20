@@ -9,28 +9,10 @@ use gpui_kit::{
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
     TestSupportExt as _, Window, div, px,
 };
-use rc_openapi::{ReportEntry, ReportKind};
+use rc_core::report::ReportEntry;
 use rc_workspace::workspace::CollectionId;
 
 use crate::model::WorkspaceModel;
-
-/// How a report item's kind is shown.
-pub fn kind_label(kind: ReportKind) -> &'static str {
-    match kind {
-        ReportKind::RemoteRef => "Remote $ref",
-        ReportKind::BrokenRef => "Broken $ref",
-        ReportKind::OAuth2 => "OAuth2",
-        ReportKind::OpenIdConnect => "OpenID Connect",
-        ReportKind::ApiKeyInCookie => "API key in cookie",
-        ReportKind::CookieParam => "Cookie parameter",
-        ReportKind::Callbacks => "Callbacks",
-        ReportKind::Webhooks => "Webhooks",
-        ReportKind::NoSample => "No sample",
-        ReportKind::ExternalExample => "External example",
-        ReportKind::NoServers => "No servers",
-        ReportKind::RelativeServer => "Relative server",
-    }
-}
 
 /// The `Import report` dialog of the collection `c` just imported.
 pub struct ReportView {
@@ -99,7 +81,6 @@ impl Render for ReportView {
         let theme = cx.theme();
         let (muted, border) = (theme.muted_foreground, theme.border);
         let rows = self.entries.iter().enumerate().map(|(ix, entry)| {
-            let item = &entry.item;
             let open = entry.request.as_ref().map(|_| {
                 div()
                     .id(SharedString::from(format!("report-open-{ix}")))
@@ -127,14 +108,14 @@ impl Render for ReportView {
                         .flex_none()
                         .text_sm()
                         .text_color(muted)
-                        .child(cell("report-kind", ix, kind_label(item.kind).into())),
+                        .child(cell("report-kind", ix, entry.kind.clone().into())),
                 )
                 .child(
                     v_flex()
                         .flex_1()
                         .min_w_0()
-                        .child(cell("report-message", ix, item.message.clone().into()))
-                        .children(item.operation.clone().map(|op| {
+                        .child(cell("report-message", ix, entry.message.clone().into()))
+                        .children(entry.context.clone().map(|op| {
                             div().text_sm().text_color(muted).child(cell(
                                 "report-operation",
                                 ix,

@@ -37,6 +37,13 @@ pub struct InheritedHeader {
     pub level: InheritLevel,
 }
 
+/// The scripts one level sets.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InheritedScripts {
+    pub level: InheritLevel,
+    pub scripts: Scripts,
+}
+
 struct Level<'a> {
     level: InheritLevel,
     headers: &'a [KeyValue],
@@ -87,6 +94,18 @@ pub fn inherited_headers(collection: &Collection, location: &RelPath) -> Vec<Inh
         merge_enabled(&mut headers, &own, |h| &h.header);
     }
     headers
+}
+
+/// Collection, then each folder down to `location`; levels whose pre and post are both blank are left out.
+pub fn inherited_scripts(collection: &Collection, location: &RelPath) -> Vec<InheritedScripts> {
+    levels(collection, location)
+        .into_iter()
+        .filter(|l| !l.scripts.pre.trim().is_empty() || !l.scripts.post.trim().is_empty())
+        .map(|l| InheritedScripts {
+            level: l.level,
+            scripts: l.scripts.clone(),
+        })
+        .collect()
 }
 
 /// The auth a request at `location` set to `Auth::Inherit` gets, and the

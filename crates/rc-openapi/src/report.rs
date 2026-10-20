@@ -24,3 +24,23 @@ pub struct ReportItem {
     pub operation: Option<String>,
     pub message: String,
 }
+
+impl ReportKind {
+    /// How the kind is shown.
+    pub fn label(self) -> &'static str {
+        match self {
+            ReportKind::RemoteRef => "Remote $ref",
+            ReportKind::BrokenRef => "Broken $ref",
+            ReportKind::OAuth2 => "OAuth2",
+            ReportKind::OpenIdConnect => "OpenID Connect",
+            ReportKind::ApiKeyInCookie => "API key in cookie",
+            ReportKind::CookieParam => "Cookie parameter",
+            ReportKind::Callbacks => "Callbacks",
+            ReportKind::Webhooks => "Webhooks",
+            ReportKind::NoSample => "No sample",
+            ReportKind::ExternalExample => "External example",
+            ReportKind::NoServers => "No servers",
+            ReportKind::RelativeServer => "Relative server",
+        }
+    }
+}

@@ -5,15 +5,16 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use indexmap::IndexMap;
-use rc_core::collection::{Collection, RelPath, ensure_local_ignored, write_atomic};
+use rc_core::collection::{Collection, ensure_local_ignored, write_atomic, write_new_collection};
 use rc_core::format::meta::{
     CollectionMeta, Environment, OpenApiSource, write_collection, write_environment, write_secrets,
 };
 use rc_core::format::write_request;
 use rc_core::model::Scripts;
+use rc_core::report::ReportEntry;
 
 use crate::generate::slug;
-use crate::{Generated, OpenApiError, ReportItem, Snapshot, generate, load_spec};
+use crate::{Generated, OpenApiError, Snapshot, generate, load_spec};
 
 const DEFAULT_NAME: &str = "api";
 
@@ -25,13 +26,6 @@ pub struct ImportPlan {
     pub name: String,
     pub generated: Generated,
     pub snapshot: Snapshot,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ReportEntry {
-    pub item: ReportItem,
-    /// the request the item is about, once written
-    pub request: Option<RelPath>,
 }
 
 #[derive(Clone, Debug)]
@@ -73,34 +67,11 @@ impl ImportPlan {
     /// temp sibling. Off the UI thread.
     pub fn write(&self, dest: &Path) -> io::Result<ImportResult> {
         let dest = std::path::absolute(dest)?;
-        if dest.symlink_metadata().is_ok() {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                format!("{} already exists", dest.display()),
-            ));
-        }
-        let file_name = dest
-            .file_name()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no folder name"))?
-            .to_string_lossy()
-            .into_owned();
-        let parent = dest.parent().map(Path::to_path_buf).unwrap_or_default();
-        fs::create_dir_all(&parent)?;
-        let tmp = parent.join(format!(".{file_name}.importing-{}", std::process::id()));
-        if tmp.symlink_metadata().is_ok() {
-            fs::remove_dir_all(&tmp)?;
-        }
-        fs::create_dir(&tmp)?;
-        let result = self
-            .write_into(&tmp, &dest)
-            .and_then(|r| fs::rename(&tmp, &dest).map(|()| r));
-        match result {
-            Ok(r) => Ok(ImportResult { root: dest, ..r }),
-            Err(e) => {
-                let _ = fs::remove_dir_all(&tmp);
-                Err(e)
-            }
-        }
+        let result = write_new_collection(&dest, |tmp| self.write_into(tmp, &dest))?;
+        Ok(ImportResult {
+            root: dest,
+            ..result
+        })
     }
 
     /// Fill `dir`; `dest` is where it ends up (the source path is relative to it).
@@ -157,13 +128,15 @@ impl ImportPlan {
             .report
             .iter()
             .map(|item| ReportEntry {
+                kind: item.kind.label().to_string(),
+                message: item.message.clone(),
+                context: item.operation.clone(),
                 request: item.operation.as_ref().and_then(|key| {
                     g.operations
                         .iter()
                         .find(|o| &o.key == key)
                         .map(|o| o.path())
                 }),
-                item: item.clone(),
             })
             .collect();
         Ok(ImportResult {

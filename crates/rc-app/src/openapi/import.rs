@@ -21,7 +21,7 @@ use rc_workspace::workspace::{CollectionId, Workspace};
 use crate::dialogs::{error_note, info_note};
 use crate::env::current_collection;
 use crate::model::WorkspaceModel;
-use crate::openapi::ReportView;
+use crate::report::ReportView;
 use crate::shell::Shell;
 use crate::sidebar::message_element;
 

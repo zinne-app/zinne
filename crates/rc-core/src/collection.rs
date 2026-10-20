@@ -800,3 +800,35 @@ pub fn ensure_local_ignored(root: &Path) -> io::Result<()> {
     text.push_str(".local/\n");
     fs::write(path, text)
 }
+
+/// Create the collection folder `dest` (must not exist, as a file or dir): run `fill` on a fresh hidden
+/// sibling `.<name>.importing-<pid>`, then rename it to `dest`. On any error the sibling is removed.
+pub fn write_new_collection<T>(
+    dest: &Path,
+    fill: impl FnOnce(&Path) -> io::Result<T>,
+) -> io::Result<T> {
+    let dest = std::path::absolute(dest)?;
+    if dest.symlink_metadata().is_ok() {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!("{} already exists", dest.display()),
+        ));
+    }
+    let file_name = dest
+        .file_name()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no folder name"))?
+        .to_string_lossy()
+        .into_owned();
+    let parent = dest.parent().map(Path::to_path_buf).unwrap_or_default();
+    fs::create_dir_all(&parent)?;
+    let tmp = parent.join(format!(".{file_name}.importing-{}", std::process::id()));
+    if tmp.symlink_metadata().is_ok() {
+        fs::remove_dir_all(&tmp)?;
+    }
+    fs::create_dir(&tmp)?;
+    let result = fill(&tmp).and_then(|r| fs::rename(&tmp, &dest).map(|()| r));
+    if result.is_err() {
+        let _ = fs::remove_dir_all(&tmp);
+    }
+    result
+}

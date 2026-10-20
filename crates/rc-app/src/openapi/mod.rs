@@ -5,10 +5,8 @@
 //! UI thread and applies it through the model's disk queue (D1, R12).
 
 mod import;
-mod report;
 mod sync;
 
 pub use import::{ImportDialog, import_summary};
 pub(crate) use import::{ReadingSpec, prepare};
-pub use report::{ReportView, kind_label};
 pub use sync::{SyncView, key_bindings as sync_key_bindings, updated_message};

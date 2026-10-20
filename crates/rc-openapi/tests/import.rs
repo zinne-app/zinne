@@ -193,9 +193,9 @@ fn report_entries_link_requests() {
     let plan = ImportPlan::prepare(&spec).unwrap();
     let result = plan.write(&tmp.path().join("u")).unwrap();
     assert_eq!(result.report.len(), plan.generated.report.len());
-    assert!(result.report.iter().any(|e| e.item.operation.is_some()));
+    assert!(result.report.iter().any(|e| e.context.is_some()));
     for e in &result.report {
-        match &e.item.operation {
+        match &e.context {
             Some(key) => {
                 let op = plan
                     .generated

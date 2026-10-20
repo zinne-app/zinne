@@ -28,7 +28,6 @@ use rc_workspace::workspace::{CollectionId, WorkspaceError};
 
 use crate::dialogs::error_note;
 use crate::model::WorkspaceModel;
-use crate::openapi::kind_label;
 use crate::sidebar::message_element;
 
 const OPS_CONTEXT: &str = "SyncOps";
@@ -883,7 +882,7 @@ impl SyncView {
                         .text_color(muted)
                         .children(plan.report.iter().enumerate().map(|(ix, item)| {
                             let text: SharedString =
-                                format!("{}: {}", kind_label(item.kind), item.message).into();
+                                format!("{}: {}", item.kind.label(), item.message).into();
                             div()
                                 .id(SharedString::from(format!("sync-report-{ix}")))
                                 .aria_label(text.clone())
