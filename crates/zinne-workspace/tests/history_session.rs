@@ -63,7 +63,7 @@ fn collection_copy(server: &TestServer) -> TempDir {
 
 struct Setup {
     _server: TestServer,
-    dir: TempDir,
+    _dir: TempDir,
     hist_dir: TempDir,
     ws: Workspace,
     c: CollectionId,
@@ -83,7 +83,7 @@ async fn setup() -> Setup {
     ws.set_active_env(c, Some("local".to_string()));
     Setup {
         _server: server,
-        dir,
+        _dir: dir,
         hist_dir,
         ws,
         c,
@@ -600,5 +600,94 @@ async fn secrets_never_in_history_file() {
             assert!(!contains(&d, f), "decoded value holds `{f}`");
         }
     }
-    assert!(!s.dir.path().join("unused").exists());
+    assert!(stored.written.contains("{{token}}"), "{}", stored.written);
+    assert!(!stored.written.contains(TOKEN));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn delete_during_flight_records_as_deleted() {
+    let mut s = setup().await;
+    let t = s.ws.open_request(s.c, &p("users/list.toml")).unwrap();
+    set_url(&mut s.ws, t, "{{baseUrl}}/slow/1000");
+    let ticket = s.ws.start_run(t, &Handle::current()).unwrap();
+    let key = ticket.key.clone().unwrap();
+    s.ws.file_op(
+        s.c,
+        FileOp::Delete {
+            path: p("users/list.toml"),
+        },
+    )
+    .unwrap();
+    let finished = ticket.join.await.unwrap();
+    s.ws.apply_run_result(t, ticket.run_id, ticket.env_at_send, ticket.key, finished);
+    assert!(s.ws.session().sends(&key).is_empty());
+    let rows = list(&s.h);
+    assert_eq!(rows.len(), 1);
+    assert!(
+        rows[0].meta.owner.to_key().starts_with("deleted:"),
+        "{:?}",
+        rows[0].meta.owner
+    );
+    s.ws.file_op(
+        s.c,
+        FileOp::NewRequest {
+            folder: p("users"),
+            name: "list".into(),
+        },
+    )
+    .unwrap();
+    assert!(s.ws.session().sends(&key).is_empty());
+    assert!(
+        list(&s.h)
+            .iter()
+            .all(|r| !r.meta.owner.to_key().starts_with("req:"))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rename_during_flight_lands_under_new_key() {
+    let mut s = setup().await;
+    let t = s.ws.open_request(s.c, &p("users/list.toml")).unwrap();
+    set_url(&mut s.ws, t, "{{baseUrl}}/slow/1000");
+    let ticket = s.ws.start_run(t, &Handle::current()).unwrap();
+    s.ws.file_op(
+        s.c,
+        FileOp::Rename {
+            path: p("users"),
+            new_name: "people".into(),
+        },
+    )
+    .unwrap();
+    let finished = ticket.join.await.unwrap();
+    s.ws.apply_run_result(t, ticket.run_id, ticket.env_at_send, ticket.key, finished);
+    let new_key = req_key(s.c, "people/list.toml");
+    assert_eq!(s.ws.session().sends(&new_key).len(), 1);
+    assert!(
+        s.ws.session()
+            .sends(&req_key(s.c, "users/list.toml"))
+            .is_empty()
+    );
+    let rows = list(&s.h);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].meta.owner,
+        Owner::Request("people/list.toml".into())
+    );
+    assert_eq!(rows[0].meta.location, "people/list.toml");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn draft_saved_then_closed_in_flight_lands_on_the_request() {
+    let mut s = setup().await;
+    let t = s.ws.new_draft(s.c);
+    set_url(&mut s.ws, t, "{{baseUrl}}/slow/500");
+    let ticket = s.ws.start_run(t, &Handle::current()).unwrap();
+    s.ws.save_tab_as(t, p("late2.toml")).unwrap();
+    s.ws.force_close_tab(t);
+    let finished = ticket.join.await.unwrap();
+    s.ws.apply_run_result(t, ticket.run_id, ticket.env_at_send, ticket.key, finished);
+    assert_eq!(s.ws.session().sends(&req_key(s.c, "late2.toml")).len(), 1);
+    let rows = list(&s.h);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].meta.owner, Owner::Request("late2.toml".into()));
 }

@@ -829,8 +829,11 @@ impl WorkspaceModel {
             let history = this
                 .update(cx, |m, cx| {
                     cx.notify();
+                    // Only a send that reached the network queued an insert.
+                    let mut queued = false;
                     match joined {
                         Ok(finished) => {
+                            queued = finished.result.sent.is_some();
                             // Applied even when the tab is gone: the send
                             // still belongs to its request's session list.
                             let c = m.ws.tab(tab).map(|t| t.collection);
@@ -849,7 +852,7 @@ impl WorkspaceModel {
                             }
                         }
                     }
-                    m.ws.history().cloned()
+                    m.ws.history().filter(|_| queued).cloned()
                 })
                 .ok()
                 .flatten();

@@ -233,7 +233,7 @@ fn runner_owns_a_runtime() {
     let t = ws.open_request(c, &p("auth/login.toml")).unwrap();
     let ticket = ws.start_run(t, &rt).unwrap();
     let finished = rt.block_on(ticket.join).unwrap();
-    assert_eq!(finished.result.response.unwrap().status, 200);
+    assert_eq!(finished.result.response.as_ref().unwrap().status, 200);
 }
 
 #[tokio::test(flavor = "multi_thread")]

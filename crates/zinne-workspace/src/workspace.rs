@@ -1,10 +1,11 @@
 //! The headless workspace: open collections, request tabs with their drafts,
 //! saving, closing and file operations. The UI renders and drives this model.
 
+use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use tokio_util::sync::CancellationToken;
 use zinne_core::collection::{
@@ -52,6 +53,20 @@ impl OpenCollection {
         &self.canonical_root
     }
 }
+
+/// Whose history a run in flight belongs to. Shared between the workspace
+/// (which rewrites it when the request is renamed, deleted or saved while the
+/// run is out) and the readers that record the send, each of which reads it
+/// at its own time.
+#[derive(Clone, Debug)]
+pub struct RunOwner {
+    pub key: HistoryKey,
+    /// The request was deleted meanwhile: its session history is dropped, so
+    /// this send is kept on disk only, under a `Deleted` owner.
+    pub deleted: bool,
+}
+
+pub type OwnerCell = Arc<Mutex<RunOwner>>;
 
 #[derive(Debug)]
 pub struct Tab {
@@ -279,6 +294,8 @@ pub struct Workspace {
     collections_revision: u64,
     history: Option<HistoryHandle>,
     session: SessionHistory,
+    /// The owner cell of every run in flight, by run id.
+    inflight: HashMap<u64, OwnerCell>,
 }
 
 /// `path` is `ancestor` or lies below it.
@@ -327,6 +344,7 @@ impl Workspace {
             collections_revision: 0,
             history: None,
             session: SessionHistory::new(),
+            inflight: HashMap::new(),
         }
     }
 
@@ -344,6 +362,58 @@ impl Workspace {
 
     pub(crate) fn session_mut(&mut self) -> &mut SessionHistory {
         &mut self.session
+    }
+
+    pub(crate) fn register_inflight(&mut self, run_id: u64, cell: OwnerCell) {
+        self.inflight.insert(run_id, cell);
+    }
+
+    /// The owner of run `run_id` as it is now; the run leaves the table.
+    pub(crate) fn take_inflight(&mut self, run_id: u64) -> Option<RunOwner> {
+        let cell = self.inflight.remove(&run_id)?;
+        let owner = cell.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        Some(owner)
+    }
+
+    /// Rewrite the cells of in-flight runs of collection `c` whose owner is a
+    /// request at or under `old` to the same place under `new`.
+    fn inflight_retarget(&mut self, c: CollectionId, old: &RelPath, new: &RelPath) {
+        for cell in self.inflight.values() {
+            let mut o = cell.lock().unwrap_or_else(|e| e.into_inner());
+            if o.key.collection != c || o.deleted {
+                continue;
+            }
+            if let Owner::Request(p) = &o.key.owner {
+                let p = RelPath::from(p.as_str());
+                if is_within(&p, old) {
+                    o.key.owner = Owner::Request(reroot(&p, old, new).as_str().to_string());
+                }
+            }
+        }
+    }
+
+    /// In-flight runs of requests at or under `path` are of deleted requests.
+    fn inflight_delete(&mut self, c: CollectionId, path: &RelPath) {
+        for cell in self.inflight.values() {
+            let mut o = cell.lock().unwrap_or_else(|e| e.into_inner());
+            if o.key.collection == c
+                && !o.deleted
+                && matches!(&o.key.owner, Owner::Request(p) if is_within(&RelPath::from(p.as_str()), path))
+            {
+                o.key.owner = Owner::Deleted(Uuid::new_v4());
+                o.deleted = true;
+            }
+        }
+    }
+
+    /// In-flight runs of draft `id` now belong to the request at `path`.
+    fn inflight_draft_saved(&mut self, c: CollectionId, id: Uuid, path: &RelPath) {
+        for cell in self.inflight.values() {
+            let mut o = cell.lock().unwrap_or_else(|e| e.into_inner());
+            if o.key.collection == c && o.key.owner == Owner::Draft(id) {
+                o.key.owner = Owner::Request(path.as_str().to_string());
+            }
+        }
     }
 
     /// The history identity of the tab's request, `None` for an unknown tab
@@ -705,6 +775,7 @@ impl Workspace {
                 h.rekey(root, from.owner.clone(), to.owner.clone());
             }
             self.session.rekey(&from, to);
+            self.inflight_draft_saved(done.c, id, &done.path);
         }
         match done.result {
             Ok(()) if stale => Err(WorkspaceError::StaleSave),
@@ -862,12 +933,14 @@ impl Workspace {
                 TabEffect::Retarget { old, new } => {
                     self.retarget(c, &old, &new);
                     self.session.rekey_under(c, &old, &new);
+                    self.inflight_retarget(c, &old, &new);
                     if let Some((h, root)) = self.history_root(c) {
                         h.rekey_under(root, old.as_str().to_string(), new.as_str().to_string());
                     }
                 }
                 TabEffect::CloseUnder(path) => {
                     self.session.drop_under(c, &path);
+                    self.inflight_delete(c, &path);
                     if let Some((h, root)) = self.history_root(c) {
                         h.detach_under(root, path.as_str().to_string());
                     }

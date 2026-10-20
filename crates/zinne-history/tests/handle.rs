@@ -101,3 +101,31 @@ fn clear_all_on_healthy_store_keeps_working() {
     assert_eq!(h.list(10).recv().unwrap().unwrap().len(), 1);
     assert_eq!(h.take_error(), None);
 }
+
+#[test]
+fn builder_runs_on_worker_in_queue_order() {
+    use std::sync::{Arc, Mutex};
+    let dir = TempDir::new().unwrap();
+    let h = HistoryHandle::new(dir.path().join("h.sqlite"));
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let l = Arc::clone(&log);
+    h.insert(send("a.toml", 1));
+    h.insert_with(move || {
+        l.lock()
+            .unwrap()
+            .push(std::thread::current().name().map(str::to_string));
+        Some(send("b.toml", 2))
+    });
+    // Queued after the builder, so it sees (and clears) the built row.
+    h.clear_owner(PathBuf::from("/r"), Owner::Request("b.toml".into()));
+    h.insert_with(|| None);
+    h.flush().recv().unwrap();
+    assert_eq!(
+        *log.lock().unwrap(),
+        vec![Some("zinne-history".to_string())]
+    );
+    let list = h.list(10).recv().unwrap().unwrap();
+    let at: Vec<_> = list.iter().map(|s| s.meta.at_ms).collect();
+    assert_eq!(at, vec![1]);
+    assert_eq!(h.take_error(), None);
+}

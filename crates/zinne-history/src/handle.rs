@@ -5,10 +5,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 
+/// Produces a row on the worker thread; `None` records nothing.
+pub type Builder = Box<dyn FnOnce() -> Option<StoredSend> + Send>;
+
 type Reply<T> = Sender<Result<T, String>>;
 
 enum Cmd {
     Insert(Box<StoredSend>),
+    InsertWith(Builder),
     Rekey(PathBuf, Owner, Owner),
     RekeyUnder(PathBuf, String, String),
     DetachUnder(PathBuf, String),
@@ -72,6 +76,13 @@ impl HistoryHandle {
 
     pub fn insert(&self, send: StoredSend) {
         self.send(Cmd::Insert(Box::new(send)));
+    }
+
+    /// Queue an insert whose row is built on the worker thread, in queue
+    /// order, when its turn comes. Lets the caller skip the cost of building
+    /// (masking a large body, say) and read state as late as that turn.
+    pub fn insert_with(&self, build: impl FnOnce() -> Option<StoredSend> + Send + 'static) {
+        self.send(Cmd::InsertWith(Box::new(build)));
     }
 
     pub fn rekey(&self, root: PathBuf, from: Owner, to: Owner) {
@@ -166,6 +177,11 @@ fn worker(path: PathBuf, rx: Receiver<Cmd>, errors: Arc<Mutex<ErrorState>>) {
         }
         match cmd {
             Cmd::Insert(send) => write!(|s: &mut HistoryStore| s.insert(&send).map(|_| ())),
+            Cmd::InsertWith(build) => {
+                if let Some(send) = build() {
+                    write!(|s: &mut HistoryStore| s.insert(&send).map(|_| ()))
+                }
+            }
             Cmd::Rekey(r, f, t) => write!(|s: &mut HistoryStore| s.rekey(&r, &f, &t)),
             Cmd::RekeyUnder(r, o, n) => write!(|s: &mut HistoryStore| s.rekey_under(&r, &o, &n)),
             Cmd::DetachUnder(r, p) => write!(|s: &mut HistoryStore| s.detach_under(&r, &p)),
