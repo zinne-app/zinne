@@ -1,9 +1,11 @@
 //! Headless script sandbox: Postman-style pre-request and post-response
 //! scripts run in QuickJS, one fresh runtime per phase. No GPUI.
 
+mod analyze;
 mod bridge;
 mod engine;
 mod types;
 
+pub use analyze::{SUPPORTED, UnsupportedCall, analyze};
 pub use engine::run_phase;
 pub use types::*;
