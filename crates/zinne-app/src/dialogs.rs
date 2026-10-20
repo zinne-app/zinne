@@ -98,7 +98,11 @@ impl SaveAsDialog {
         let t = ws.tab(tab)?;
         let mut folders = Vec::new();
         folders_of(&ws.collection(t.collection)?.collection.tree, &mut folders);
-        let current = t.location.as_ref().map_or_else(RelPath::root, parent_of);
+        let current = match (&t.location, &t.folder) {
+            (Some(l), _) => parent_of(l),
+            (None, Some(f)) => f.clone(),
+            (None, None) => RelPath::root(),
+        };
         let start = folders.iter().position(|f| *f == current).unwrap_or(0);
         let title = t.title();
         let view = cx.new(|cx| {
@@ -148,6 +152,19 @@ impl SaveAsDialog {
             .iter()
             .map(|f| folder_label(f).to_string())
             .collect()
+    }
+
+    /// The label of the folder now chosen.
+    pub fn selected_folder(&self, cx: &App) -> String {
+        let ix = self
+            .folder
+            .read(cx)
+            .selected_index(cx)
+            .map_or(0, |ix| ix.row);
+        self.folders
+            .get(ix)
+            .map_or_else(|| folder_label(&RelPath::root()), folder_label)
+            .to_string()
     }
 
     /// Pick the folder listed as `label`.

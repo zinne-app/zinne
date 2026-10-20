@@ -11,6 +11,7 @@ use tokio_util::sync::CancellationToken;
 use zinne_core::collection::{
     Collection, LoadError, LoadProblem, RelPath, SaveError, changed_on_disk,
 };
+use zinne_core::format::parse_request;
 use zinne_core::fsops::slugify;
 use zinne_core::model::Request;
 use zinne_core::path_params::sync_path_params;
@@ -107,6 +108,15 @@ pub enum RunState {
         cancel: CancellationToken,
     },
     Done(Arc<RunResult>),
+}
+
+/// Where "Open as draft" put the draft.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DraftFolder {
+    /// The original request's folder.
+    Original,
+    /// The collection root: the original folder is gone.
+    Root,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -241,12 +251,15 @@ impl Tab {
     }
 
     /// Where the request resolves inherited settings from: its file, or for
-    /// an unsaved draft `untitled.toml` at the collection root, so it
-    /// inherits the collection's settings.
+    /// an unsaved draft `untitled.toml` in its folder (the collection root
+    /// without one), so it inherits that folder's settings.
     pub fn effective_location(&self) -> RelPath {
-        self.location
-            .clone()
-            .unwrap_or_else(|| RelPath::root().join("untitled.toml"))
+        self.location.clone().unwrap_or_else(|| {
+            self.folder
+                .clone()
+                .unwrap_or_else(RelPath::root)
+                .join("untitled.toml")
+        })
     }
 }
 
@@ -514,6 +527,20 @@ impl Workspace {
             .map(|c| c.id)
     }
 
+    /// The collection open at `canonical_root` (symlinks resolved), the form
+    /// history records. Touches no files.
+    pub fn collection_at(&self, canonical_root: &Path) -> Option<CollectionId> {
+        self.find_open(canonical_root)
+    }
+
+    /// The read-only tab showing saved send `id`, if one is open.
+    pub fn history_tab(&self, id: i64) -> Option<TabId> {
+        self.tabs
+            .iter()
+            .find(|t| t.history_entry.as_ref().is_some_and(|(i, _)| *i == id))
+            .map(|t| t.id)
+    }
+
     pub fn close_collection(&mut self, id: CollectionId) -> CloseOutcome {
         if self.tabs.iter().any(|t| t.collection == id && t.is_dirty()) {
             return CloseOutcome::NeedsConfirm;
@@ -643,6 +670,84 @@ impl Workspace {
         }
         let req = self.collection(c)?.collection.request(path)?.clone();
         Some(self.push_tab(c, Some(path.clone()), Some(req.clone()), req))
+    }
+
+    /// Open the saved send `id` in a read-only tab (reusing the one already
+    /// showing it) and make it active. The tab shows the as-written request
+    /// renamed `History: <name>`, counts as clean, and holds the stored result.
+    /// The collection is `c` when it is open, else the first open one, which
+    /// the caller guarantees exists (the app opens the entry's collection
+    /// first).
+    pub fn open_history_entry(
+        &mut self,
+        c: Option<CollectionId>,
+        id: i64,
+        send: Arc<StoredSend>,
+    ) -> TabId {
+        if let Some(t) = self
+            .tabs
+            .iter()
+            .find(|t| t.history_entry.as_ref().is_some_and(|(i, _)| *i == id))
+        {
+            let tab = t.id;
+            self.active_tab = Some(tab);
+            return tab;
+        }
+        let collection = c
+            .filter(|c| self.collection(*c).is_some())
+            .or_else(|| self.collections.first().map(|o| o.id))
+            .expect("a history entry opens in an open collection");
+        let mut draft = parse_request(&send.written).unwrap_or_default();
+        draft.name = format!("History: {}", draft.name);
+        let run = RunState::Done(Arc::new(send.result.clone()));
+        let tab = self.push_tab(collection, None, Some(draft.clone()), draft);
+        if let Some(t) = self.tab_mut(tab) {
+            t.draft_id = None;
+            t.run = run;
+            t.history_entry = Some((id, send));
+        }
+        tab
+    }
+
+    /// Turn a history tab's as-written request into an unsaved draft in the
+    /// collection open at the send's root. The draft keeps the original
+    /// request's folder when it is still in the tree; otherwise it sits at
+    /// the root. Fails when that collection isn't open.
+    pub fn open_as_draft(
+        &mut self,
+        entry_tab: TabId,
+    ) -> Result<(TabId, DraftFolder), WorkspaceError> {
+        let t = self.tab(entry_tab).ok_or_else(|| no_tab(entry_tab))?;
+        let Some((_, send)) = t.history_entry.clone() else {
+            return Err(io::Error::other("not a history tab").into());
+        };
+        let root = &send.meta.collection_root;
+        let c = self.find_open(root).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("collection {} is not open", root.display()),
+            )
+        })?;
+        let draft = parse_request(&send.written).map_err(|e| {
+            io::Error::new(io::ErrorKind::InvalidData, format!("saved request: {e}"))
+        })?;
+        let parent = parent_of(&RelPath::from(send.meta.location.as_str()));
+        let col = &self
+            .collection(c)
+            .ok_or_else(|| no_collection(c))?
+            .collection;
+        let probe = parent.join("untitled.toml");
+        let in_tree = col.folder_chain(&probe).len() == parent.components().count() + 1;
+        let (folder, how) = match (parent.is_root(), in_tree) {
+            (true, _) => (None, DraftFolder::Original),
+            (false, true) => (Some(parent), DraftFolder::Original),
+            (false, false) => (None, DraftFolder::Root),
+        };
+        let tab = self.push_tab(c, None, None, draft);
+        if let Some(t) = self.tab_mut(tab) {
+            t.folder = folder;
+        }
+        Ok((tab, how))
     }
 
     /// A new unsaved request named "Untitled".
@@ -800,6 +905,9 @@ impl Workspace {
     /// file is a plain save. Touches no files.
     pub fn begin_save_as(&mut self, tab: TabId, path: RelPath) -> Result<SaveJob, WorkspaceError> {
         let t = self.tab(tab).ok_or_else(|| no_tab(tab))?;
+        if t.history_entry.is_some() {
+            return Err(io::Error::other("a history tab is read-only").into());
+        }
         if t.conflict.is_some() {
             return Err(WorkspaceError::ConflictPending);
         }

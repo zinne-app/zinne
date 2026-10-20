@@ -48,11 +48,12 @@ pub enum CommandId {
     ShowRequestHistory,
     ClearRequestHistory,
     BackToLatest,
+    OpenAsDraft,
     Quit,
 }
 
 impl CommandId {
-    pub const ALL: [CommandId; 44] = [
+    pub const ALL: [CommandId; 45] = [
         CommandId::Send,
         CommandId::Cancel,
         CommandId::Save,
@@ -96,6 +97,7 @@ impl CommandId {
         CommandId::ShowRequestHistory,
         CommandId::ClearRequestHistory,
         CommandId::BackToLatest,
+        CommandId::OpenAsDraft,
         CommandId::Quit,
     ];
 }
@@ -288,6 +290,7 @@ pub const COMMANDS: &[CommandInfo] = &[
     plain(CommandId::ShowRequestHistory, "Show Request History"),
     plain(CommandId::ClearRequestHistory, "Clear Request History"),
     plain(CommandId::BackToLatest, "Back to Latest Send"),
+    plain(CommandId::OpenAsDraft, "Open as Draft"),
     cmd(CommandId::Quit, "Quit", Some("cmd-q"), Some("ctrl-q"), None),
 ];
 

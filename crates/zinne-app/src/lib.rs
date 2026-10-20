@@ -6,6 +6,7 @@ pub mod curl;
 pub mod dialogs;
 pub mod env;
 pub mod finder;
+pub mod history;
 pub mod model;
 pub mod openapi;
 pub mod palette;

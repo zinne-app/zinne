@@ -16,6 +16,7 @@ zinne-http = { workspace = true }
 zinne-curl = { workspace = true }
 zinne-openapi = { workspace = true }
 zinne-postman = { workspace = true }
+zinne-history = { workspace = true }
 bytes = { workspace = true }
 chrono = { workspace = true }
 dirs = { workspace = true }
@@ -23,7 +24,6 @@ serde_json = { workspace = true }
 gpui-kit = { version = "=0.7.3", features = ["tree-sitter", "tree-sitter-javascript", "tree-sitter-toml"] }
 
 [dev-dependencies]
-zinne-history = { workspace = true }
 gpui-kit = { version = "=0.7.3", features = ["test-support"] }
 tempfile = { workspace = true }
 zinne-testserver = { workspace = true }

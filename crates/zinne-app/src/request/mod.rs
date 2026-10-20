@@ -29,7 +29,7 @@ use zinne_core::path_params::{path_param_names, path_param_rows};
 use zinne_workspace::workspace::{CloseOutcome, Tab, TabId, Workspace};
 
 use crate::actions::{CloseTab, CopyAsCurl};
-use crate::dialogs::error_note;
+use crate::dialogs::{error_note, info_note};
 use crate::model::{ModelEvent, WorkspaceModel};
 use crate::sidebar::message_element;
 use asserts::{AssertsEditor, AssertsEvent};
@@ -134,6 +134,11 @@ impl TabBar {
             ModelEvent::HistorySaveFailed { error } => {
                 format!("History couldn't be saved: {error}")
             }
+            ModelEvent::HistoryNote {
+                message,
+                error: false,
+            } => return window.push_notification(info_note(message.clone()), cx),
+            ModelEvent::HistoryNote { message, .. } => message.clone(),
             _ => return,
         };
         window.push_notification(error_note(message), cx);

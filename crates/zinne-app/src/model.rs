@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use gpui_kit::{AppContext as _, Context, EventEmitter, Global, Task};
+use gpui_kit::{AppContext as _, AsyncApp, Context, EventEmitter, Global, Task, WeakEntity};
 use zinne_core::collection::{Collection, Folder, LoadError, Node, RelPath};
 use zinne_openapi::{ApplySummary, Choices, SyncPlan};
 use zinne_postman::{EnvImport, EnvImportSummary};
@@ -16,7 +16,7 @@ use zinne_workspace::env_edit::EnvEdit;
 use zinne_workspace::runs::{RunTicket, Runner, RuntimeSave};
 use zinne_workspace::settings::Settings;
 use zinne_workspace::workspace::{
-    CollectionId, FileOp, LoadedCollection, SaveJob, TabId, Workspace, WorkspaceError,
+    CollectionId, DraftFolder, FileOp, LoadedCollection, SaveJob, TabId, Workspace, WorkspaceError,
 };
 
 use crate::watch::Watch;
@@ -141,6 +141,9 @@ pub enum ModelEvent {
     /// A send could not be written to the history file; reported once per
     /// session. The send itself landed.
     HistorySaveFailed { error: String },
+    /// Opening a saved send, or turning it into a draft, hit something the
+    /// user should read; `error` picks the notification's kind.
+    HistoryNote { message: String, error: bool },
 }
 
 impl EventEmitter<ModelEvent> for WorkspaceModel {}
@@ -874,6 +877,88 @@ impl WorkspaceModel {
         .detach();
     }
 
+    /// Open saved send `id` in a read-only tab. It is read on the history
+    /// worker (the UI thread never touches the file). With no collection
+    /// open, the send's own collection is opened first; a send of a
+    /// collection that is not open lands in the first open one. A send
+    /// that is already open just becomes active.
+    pub fn open_history_entry(&mut self, id: i64, cx: &mut Context<Self>) {
+        if let Some(tab) = self.ws.history_tab(id) {
+            self.ws.activate_tab(tab);
+            cx.notify();
+            return;
+        }
+        let Some(history) = self.ws.history().cloned() else {
+            return;
+        };
+        let rx = history.load(id);
+        cx.spawn(async move |this, cx| {
+            let loaded = cx.background_spawn(async move { rx.recv() }).await;
+            let send = match loaded {
+                Ok(Ok(Some(send))) => Arc::new(send),
+                Ok(Ok(None)) => {
+                    return note(&this, "That send is no longer in history.", cx);
+                }
+                Ok(Err(e)) => return note(&this, format!("History can't be read: {e}"), cx),
+                Err(_) => return,
+            };
+            let root = send.meta.collection_root.clone();
+            let none_open = this
+                .update(cx, |m, _| m.ws.collections().is_empty())
+                .unwrap_or(false);
+            if none_open && !open_root(&this, &root, cx).await {
+                return;
+            }
+            this.update(cx, |m, cx| {
+                let c = m.ws.collection_at(&root);
+                m.ws.open_history_entry(c, id, send);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Turn the history tab `entry` into an unsaved draft in its original
+    /// collection (opened first, off the UI thread, when it is closed). A
+    /// draft whose folder is gone sits at the collection root, and says so.
+    pub fn open_as_draft(&mut self, entry: TabId, cx: &mut Context<Self>) {
+        let Some(root) = self
+            .ws
+            .tab(entry)
+            .and_then(|t| t.history_entry.as_ref())
+            .map(|(_, s)| s.meta.collection_root.clone())
+        else {
+            return;
+        };
+        if self.ws.collection_at(&root).is_some() {
+            return self.finish_open_as_draft(entry, cx);
+        }
+        cx.spawn(async move |this, cx| {
+            if open_root(&this, &root, cx).await {
+                this.update(cx, |m, cx| m.finish_open_as_draft(entry, cx))
+                    .ok();
+            }
+        })
+        .detach();
+    }
+
+    fn finish_open_as_draft(&mut self, entry: TabId, cx: &mut Context<Self>) {
+        match self.ws.open_as_draft(entry) {
+            Ok((_, DraftFolder::Root)) => cx.emit(ModelEvent::HistoryNote {
+                message: "The original folder is gone; the draft uses the collection root."
+                    .to_string(),
+                error: false,
+            }),
+            Ok(_) => {}
+            Err(e) => cx.emit(ModelEvent::HistoryNote {
+                message: format!("Could not open as a draft: {e}"),
+                error: true,
+            }),
+        }
+        cx.notify();
+    }
+
     /// Load the collection at `root` off the UI thread, then open it, watch
     /// it for changes on disk and save the settings with it first in the
     /// recent list (a failed save emits [`ModelEvent::SettingsSaveFailed`]).
@@ -988,4 +1073,38 @@ fn folder_at<'a>(root: &'a Folder, path: &RelPath) -> Option<&'a Folder> {
             _ => None,
         })
     })
+}
+
+fn note(this: &WeakEntity<WorkspaceModel>, message: impl Into<String>, cx: &mut AsyncApp) {
+    let message = message.into();
+    this.update(cx, |_, cx| {
+        cx.emit(ModelEvent::HistoryNote {
+            message,
+            error: true,
+        })
+    })
+    .ok();
+}
+
+/// Open the collection at `root` in the background. `false` when it could
+/// not be opened; the reason is then reported as a note.
+async fn open_root(this: &WeakEntity<WorkspaceModel>, root: &Path, cx: &mut AsyncApp) -> bool {
+    let Ok(task) = this.update(cx, |m, cx| m.open_in_background(root.to_path_buf(), cx)) else {
+        return false;
+    };
+    match task.await {
+        Ok(Some(_)) => true,
+        Ok(None) => {
+            note(
+                this,
+                format!("The collection folder {} no longer exists.", root.display()),
+                cx,
+            );
+            false
+        }
+        Err(e) => {
+            note(this, format!("Could not open the collection: {e}"), cx);
+            false
+        }
+    }
 }

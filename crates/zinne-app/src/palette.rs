@@ -48,6 +48,8 @@ pub struct Situation {
     pub has_openapi: bool,
     /// The active tab's dock is showing an older send.
     pub viewing_send: bool,
+    /// The active tab is a read-only history tab.
+    pub read_only: bool,
 }
 
 impl Situation {
@@ -74,6 +76,7 @@ impl Situation {
             selected,
             has_openapi: current_collection(ws).is_some_and(|c| !ws.openapi_sources(c).is_empty()),
             viewing_send,
+            read_only: active.is_some_and(|t| t.history_entry.is_some()),
         }
     }
 }
@@ -83,8 +86,11 @@ impl Situation {
 pub fn applies(id: CommandId, s: Situation) -> bool {
     use CommandId::*;
     match id {
-        Send | Save | SaveAs | CloseTab | NextTab | PrevTab | FocusUrl | FindInBody
-        | CopyAsCurl | ShowConsole | ShowRequestHistory | ClearRequestHistory => s.has_tab,
+        Send | Save | SaveAs | CopyAsCurl | ShowRequestHistory | ClearRequestHistory => {
+            s.has_tab && !s.read_only
+        }
+        CloseTab | NextTab | PrevTab | FocusUrl | FindInBody | ShowConsole => s.has_tab,
+        OpenAsDraft => s.has_tab && s.read_only,
         BackToLatest => s.has_tab && s.viewing_send,
         Cancel => s.running,
         SwitchEnvironment

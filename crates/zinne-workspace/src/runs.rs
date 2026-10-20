@@ -146,6 +146,9 @@ impl Workspace {
     /// when the tab or its collection is missing.
     pub fn start_run(&mut self, tab: TabId, rt: &Handle) -> Option<RunTicket> {
         let t = self.tab(tab)?;
+        if t.history_entry.is_some() {
+            return None;
+        }
         let t_collection = t.collection;
         let request = t.draft.clone();
         let location = t.effective_location();

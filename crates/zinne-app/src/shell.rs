@@ -29,9 +29,9 @@ use crate::actions::{
     BackToLatest, Cancel, ClearCookies, ClearRequestHistory, ClearRuntimeValues, CloseTab,
     CommandPalette, CopyAsCurl, EditEnvironment, FindRequest, FocusUrl, ImportOpenApi,
     ImportPostmanCollection, ImportPostmanEnvironment, NewRequest, NewRequestFromCurl, NextTab,
-    OpenCollection, PrevTab, Quit, ReloadFromDisk, Save, SaveAs, Send, ShowConsole, ShowCookies,
-    ShowRequestHistory, SwitchEnvironment, ThemeFrappe, ThemeLatte, ThemeMacchiato, ThemeMocha,
-    ThemeSystem, ToggleDockSide, ToggleSidebar, UpdateFromOpenApi, key_label,
+    OpenAsDraft, OpenCollection, PrevTab, Quit, ReloadFromDisk, Save, SaveAs, Send, ShowConsole,
+    ShowCookies, ShowRequestHistory, SwitchEnvironment, ThemeFrappe, ThemeLatte, ThemeMacchiato,
+    ThemeMocha, ThemeSystem, ToggleDockSide, ToggleSidebar, UpdateFromOpenApi, key_label,
 };
 use crate::cookies::{CookiesView, clear_cookies};
 use crate::curl::{CurlDialog, copy_as_curl};
@@ -42,6 +42,7 @@ use crate::env::current_collection;
 use crate::env::editor::EnvEditor;
 use crate::env::switcher::EnvSwitcher;
 use crate::finder::Finder;
+use crate::history::entry::HistoryEntryView;
 use crate::model::{ModelEvent, WorkspaceModel};
 use crate::openapi::{ImportDialog, ReadingSpec, SyncView, prepare, updated_message};
 use crate::palette::Palette;
@@ -66,6 +67,7 @@ pub struct Shell {
     tab_bar: Entity<TabBar>,
     url_bar: Entity<UrlBar>,
     request_editor: Entity<RequestEditor>,
+    history_entry: Entity<HistoryEntryView>,
     response_dock: Entity<ResponseDock>,
     env_switcher: Entity<EnvSwitcher>,
     finder: Option<WeakEntity<Finder>>,
@@ -98,6 +100,7 @@ impl Shell {
         let tab_bar = cx.new(|cx| TabBar::new(model.clone(), focus.clone(), window, cx));
         let url_bar = cx.new(|cx| UrlBar::new(model.clone(), window, cx));
         let request_editor = cx.new(|cx| RequestEditor::new(model.clone(), window, cx));
+        let history_entry = cx.new(|cx| HistoryEntryView::new(model.clone(), cx));
         let response_dock = cx.new(|cx| ResponseDock::new(model.clone(), window, cx));
         let env_switcher = cx.new(|cx| EnvSwitcher::new(model.clone(), window, cx));
         let subscriptions = vec![
@@ -150,6 +153,7 @@ impl Shell {
             tab_bar,
             url_bar,
             request_editor,
+            history_entry,
             response_dock,
             env_switcher,
             finder: None,
@@ -180,6 +184,10 @@ impl Shell {
 
     pub fn request_editor(&self) -> &Entity<RequestEditor> {
         &self.request_editor
+    }
+
+    pub fn history_entry(&self) -> &Entity<HistoryEntryView> {
+        &self.history_entry
     }
 
     pub fn response_dock(&self) -> &Entity<ResponseDock> {
@@ -336,6 +344,24 @@ impl Shell {
             .update(cx, |dock, cx| dock.clear_history(cx));
     }
 
+    fn open_as_draft(&mut self, _: &OpenAsDraft, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.active_tab(cx) else {
+            return;
+        };
+        if self.is_read_only(tab, cx) {
+            self.model.update(cx, |m, cx| m.open_as_draft(tab, cx));
+        }
+    }
+
+    /// Whether `tab` is a read-only history tab.
+    fn is_read_only(&self, tab: TabId, cx: &App) -> bool {
+        self.model
+            .read(cx)
+            .ws
+            .tab(tab)
+            .is_some_and(|t| t.history_entry.is_some())
+    }
+
     fn back_to_latest(&mut self, _: &BackToLatest, _: &mut Window, cx: &mut Context<Self>) {
         self.response_dock
             .update(cx, |dock, cx| dock.back_to_latest(cx));
@@ -386,6 +412,7 @@ impl Shell {
     /// session before copying secret values.
     fn copy_as_curl(&mut self, _: &CopyAsCurl, window: &mut Window, cx: &mut Context<Self>) {
         match self.active_tab(cx) {
+            Some(tab) if self.is_read_only(tab, cx) => {}
             Some(tab) => copy_as_curl(&self.model, tab, window, cx),
             None => cx.propagate(),
         }
@@ -396,6 +423,9 @@ impl Shell {
         let Some(tab) = self.active_tab(cx) else {
             return cx.propagate();
         };
+        if self.is_read_only(tab, cx) {
+            return;
+        }
         let ws = &self.model.read(cx).ws;
         if ws.tab(tab).is_some_and(|t| t.location.is_none()) {
             return self.open_save_as(tab, window, cx);
@@ -405,6 +435,7 @@ impl Shell {
 
     fn save_as(&mut self, _: &SaveAs, window: &mut Window, cx: &mut Context<Self>) {
         match self.active_tab(cx) {
+            Some(tab) if self.is_read_only(tab, cx) => {}
             Some(tab) => self.open_save_as(tab, window, cx),
             None => cx.propagate(),
         }
@@ -871,6 +902,7 @@ impl Shell {
 
     fn send(&mut self, _: &Send, _: &mut Window, cx: &mut Context<Self>) {
         match self.active_tab(cx) {
+            Some(tab) if self.is_read_only(tab, cx) => {}
             Some(tab) => self.model.update(cx, |m, cx| m.send(tab, cx)),
             None => cx.propagate(),
         }
@@ -1003,15 +1035,27 @@ impl Shell {
             .and_then(|t| t.conflict.as_ref())
             .map(|c| matches!(c, Conflict::Deleted));
         let dock_side = ws.settings().dock;
+        let read_only = ws.tab(active).is_some_and(|t| t.history_entry.is_some());
         let banner = deleted.map(|deleted| conflict_banner(active, deleted, cx));
-        let editor = v_flex()
-            .id("request-editor")
-            .key_context("RequestTab")
-            .test_support()
-            .size_full()
-            .children(banner)
-            .child(self.url_bar.clone())
-            .child(div().flex_1().min_h_0().child(self.request_editor.clone()));
+        let editor = if read_only {
+            div()
+                .id("request-editor")
+                .key_context("RequestTab")
+                .test_support()
+                .size_full()
+                .child(self.history_entry.clone())
+                .into_any_element()
+        } else {
+            v_flex()
+                .id("request-editor")
+                .key_context("RequestTab")
+                .test_support()
+                .size_full()
+                .children(banner)
+                .child(self.url_bar.clone())
+                .child(div().flex_1().min_h_0().child(self.request_editor.clone()))
+                .into_any_element()
+        };
         let dock = div()
             .id("response-dock")
             .test_support()
@@ -1181,6 +1225,7 @@ impl Render for Shell {
             .on_action(cx.listener(Self::show_request_history))
             .on_action(cx.listener(Self::clear_request_history))
             .on_action(cx.listener(Self::back_to_latest))
+            .on_action(cx.listener(Self::open_as_draft))
             .on_action(cx.listener(Self::show_cookies))
             .on_action(cx.listener(Self::clear_cookies))
             .on_action(cx.listener(Self::new_request))
