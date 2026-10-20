@@ -416,6 +416,98 @@ async fn huge_body_oom_reported_response_kept() {
     assert_eq!(r.scripts.failures[0].kind, FailureKind::OutOfMemory);
 }
 
+/// `environments/local.toml` for `base_url` declaring `secrets`.
+fn env_with_secrets(base_url: &str, secrets: &str) -> String {
+    format!("secrets = [{secrets}]\n\n[vars]\nbaseUrl = \"{base_url}\"\n")
+}
+
+/// Runtime values with `local`'s `name` set to `value`.
+fn runtime_with(name: &str, value: &str) -> RuntimeVars {
+    let mut rt = RuntimeVars::default();
+    rt.set_env("local", name, value.into());
+    rt
+}
+
+/// Runs `rel` and cancels it after `after`.
+async fn run_cancelled_after(c: &Collection, rel: &str, after: Duration) -> RunResult {
+    let cancel = CancellationToken::new();
+    let trigger = cancel.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(after).await;
+        trigger.cancel();
+    });
+    run_with(
+        c,
+        rel,
+        Some("local"),
+        &RuntimeVars::default(),
+        Limits::default(),
+        cancel,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn cancelled_pre_phase_still_reports_its_secrets() {
+    let srv = rc_testserver::spawn().await;
+    let pre = "pm.environment.set('token', 's3cr3t-pre');\n\
+               pm.variables.set('pass', 'l0cal-pre');\n\
+               console.log(pm.environment.get('token'), pm.variables.get('pass'));\n\
+               while(true){}";
+    let (_d, c) = make_collection(
+        &srv.base_url,
+        &[
+            (
+                "environments/local.toml",
+                &env_with_secrets(&srv.base_url, "\"token\", \"pass\""),
+            ),
+            ("r.toml", &request_toml("/echo", pre, "", "")),
+        ],
+    );
+    let r = run_cancelled_after(&c, "r.toml", Duration::from_millis(100)).await;
+    assert_eq!(r.response, Err(RunError::Http(HttpError::Cancelled)));
+    assert_eq!(r.scripts.console[0].text, "s3cr3t-pre l0cal-pre");
+    assert!(r.runtime_ops.is_empty(), "{:?}", r.runtime_ops);
+    assert_eq!(r.secret_values, ["s3cr3t-pre", "l0cal-pre"]);
+}
+
+/// T7b: a cancelled post phase keeps the response, asserts and captures and
+/// drops only its own writes; the secrets it set are still reported.
+#[tokio::test]
+async fn cancelled_post_phase_keeps_response_and_reports_secrets() {
+    let srv = rc_testserver::spawn().await;
+    let post = "pm.environment.set('token', 's3cr3t-post');\n\
+                console.log(pm.environment.get('token'));\n\
+                while(true){}";
+    let extra = format!("{STATUS_ASSERT}\n[[capture]]\nvar = \"m\"\nfrom = \"res.body.method\"\n");
+    let (_d, c) = make_collection(
+        &srv.base_url,
+        &[
+            (
+                "environments/local.toml",
+                &env_with_secrets(&srv.base_url, "\"token\""),
+            ),
+            (
+                "r.toml",
+                &request_toml("/echo", "pm.environment.set('pre', '1')", post, &extra),
+            ),
+        ],
+    );
+    let r = run_cancelled_after(&c, "r.toml", Duration::from_millis(300)).await;
+    assert!(r.response.is_ok(), "{:?}", r.response);
+    assert_eq!(r.scripts.failures.len(), 1, "{:?}", r.scripts.failures);
+    assert_eq!(r.scripts.failures[0].kind, FailureKind::Cancelled);
+    assert_eq!(r.scripts.failures[0].phase, Phase::Post);
+    assert_eq!(r.asserts.len(), 1);
+    assert!(r.asserts[0].passed);
+    assert_eq!(r.captures.len(), 1);
+    assert_eq!(r.captures[0].value.as_deref(), Some("GET"));
+    // The pre phase's write stays; the cancelled post phase's is dropped.
+    assert_eq!(r.runtime_ops, [env_op("pre", "1")]);
+    assert_eq!(r.secret_values, ["s3cr3t-post"]);
+}
+
+/// R7: before pre, after pre and after post, deduplicated in that order.
 #[tokio::test]
 async fn secret_values_cover_script_writes() {
     let srv = rc_testserver::spawn().await;
@@ -424,46 +516,44 @@ async fn secret_values_cover_script_writes() {
         &[
             (
                 "environments/local.toml",
-                &format!(
-                    "secrets = [\"token\"]\n\n[vars]\nbaseUrl = \"{}\"\n",
-                    srv.base_url
-                ),
+                &env_with_secrets(&srv.base_url, "\"token\", \"other\""),
             ),
             (
                 "r.toml",
                 &request_toml(
                     "/echo",
-                    "pm.environment.set('token', 's3cr3t-1')",
+                    "pm.environment.set('token', 's3cr3t-1'); pm.environment.set('other', 's3cr3t-0')",
                     "pm.environment.set('token', 's3cr3t-2')",
                     "",
                 ),
             ),
         ],
     );
-    let r = run_req(&c, "r.toml", Some("local"), &RuntimeVars::default()).await;
+    let rt = runtime_with("token", "s3cr3t-0");
+    let r = run_req(&c, "r.toml", Some("local"), &rt).await;
     assert!(r.scripts.failures.is_empty(), "{:?}", r.scripts.failures);
-    assert!(
-        r.secret_values.contains(&"s3cr3t-1".to_string()),
-        "{:?}",
-        r.secret_values
-    );
-    assert!(
-        r.secret_values.contains(&"s3cr3t-2".to_string()),
-        "{:?}",
-        r.secret_values
-    );
+    assert_eq!(r.secret_values, ["s3cr3t-0", "s3cr3t-1", "s3cr3t-2"]);
 }
 
+/// T7a: without scripts no secret values are collected (`SentMask` covers
+/// that case), even when the environment has some.
 #[tokio::test]
 async fn no_scripts_no_report() {
     let srv = rc_testserver::spawn().await;
     let (_d, c) = make_collection(
         &srv.base_url,
-        &[("r.toml", "name = \"R\"\nurl = \"{{baseUrl}}/echo\"\n")],
+        &[
+            (
+                "environments/local.toml",
+                &env_with_secrets(&srv.base_url, "\"token\""),
+            ),
+            ("r.toml", "name = \"R\"\nurl = \"{{baseUrl}}/echo\"\n"),
+        ],
     );
-    let r = run_req(&c, "r.toml", Some("local"), &RuntimeVars::default()).await;
+    let rt = runtime_with("token", "s3cr3t-0");
+    let r = run_req(&c, "r.toml", Some("local"), &rt).await;
     assert!(r.response.is_ok());
     assert!(r.scripts.is_empty());
     assert!(r.runtime_ops.is_empty());
-    assert!(r.secret_values.is_empty());
+    assert!(r.secret_values.is_empty(), "{:?}", r.secret_values);
 }

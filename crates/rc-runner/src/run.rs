@@ -30,6 +30,9 @@ pub struct RunInput<'a> {
     pub limits: Limits,
 }
 
+/// A cancelled pre phase ends the run as a cancelled send does (R4): nothing
+/// is sent and its writes are dropped. A cancelled post phase keeps the
+/// response, asserts and captures, and drops only its own writes.
 #[derive(Debug, Clone)]
 pub struct RunResult {
     /// Unresolved variable names. Empty when preparing failed.
@@ -43,7 +46,9 @@ pub struct RunResult {
     pub scripts: ScriptReport,
     /// Runtime writes of both phases, in order, with `VarTarget::Env` mapped (R6); locals are not here.
     pub runtime_ops: Vec<RuntimeOp>,
-    /// R7: values bound to declared-secret names during the run.
+    /// R7: values bound to declared-secret names during the run, including
+    /// those a cancelled phase set. Empty for a run without scripts, which
+    /// `SentMask` already covers.
     pub secret_values: Vec<String>,
 }
 
@@ -78,6 +83,24 @@ impl ScriptState<'_> {
                 self.secret_values.push(v);
             }
         }
+    }
+
+    /// R7 for a cancelled phase: its writes are dropped, but the secret
+    /// values they bound may already be in its console and test output.
+    fn note_dropped_secrets(&mut self, c: &Collection, env: Option<&str>, ops: Vec<VarOp>) {
+        if ops.is_empty() {
+            return;
+        }
+        let mut scratch = ScriptState {
+            working: Cow::Owned(self.working.as_ref().clone()),
+            locals: self.locals.clone(),
+            report: ScriptReport::default(),
+            runtime_ops: Vec::new(),
+            secret_values: std::mem::take(&mut self.secret_values),
+        };
+        scratch.apply(ops, env);
+        scratch.note_secrets(c, env);
+        self.secret_values = scratch.secret_values;
     }
 
     /// Maps a phase's writes (R6) and applies them to the working copy and
@@ -151,19 +174,18 @@ fn phase_scripts(
         .collect()
 }
 
-/// Runs a non-empty phase on a blocking thread. A panic there becomes one
-/// `Error` failure and leaves `request` unchanged.
-async fn run_blocking(input: PhaseInput) -> PhaseOutput {
+/// Runs a non-empty phase on a blocking thread. A panic there comes back
+/// as one `Error` failure naming the phase, with no other output.
+async fn run_blocking(input: PhaseInput) -> Result<PhaseOutput, ScriptFailure> {
     let phase = input.phase;
-    let request = input.request.clone();
     let origin = input
         .scripts
         .first()
         .map(|s| s.origin.clone())
         .unwrap_or_default();
-    match tokio::task::spawn_blocking(move || run_phase(input)).await {
-        Ok(out) => out,
-        Err(e) => {
+    tokio::task::spawn_blocking(move || run_phase(input))
+        .await
+        .map_err(|e| {
             let text = match e.try_into_panic() {
                 Ok(p) => p
                     .downcast_ref::<&str>()
@@ -172,21 +194,19 @@ async fn run_blocking(input: PhaseInput) -> PhaseOutput {
                     .unwrap_or_else(|| "unknown panic".into()),
                 Err(e) => e.to_string(),
             };
-            PhaseOutput {
-                request,
-                ops: Vec::new(),
-                tests: Vec::new(),
-                failures: vec![ScriptFailure {
-                    phase,
-                    origin,
-                    kind: FailureKind::Error,
-                    message: format!("script engine crashed: {text}"),
-                }],
-                console: Vec::new(),
-                console_dropped: 0,
-                cancelled: false,
+            ScriptFailure {
+                phase,
+                origin,
+                kind: FailureKind::Error,
+                message: format!("{}: {text}", crash_text(phase)),
             }
-        }
+        })
+}
+
+fn crash_text(phase: Phase) -> &'static str {
+    match phase {
+        Phase::Pre => "script engine crashed in the pre-request phase",
+        Phase::Post => "script engine crashed in the post-response phase",
     }
 }
 
@@ -227,7 +247,10 @@ pub async fn run(
         runtime_ops: Vec::new(),
         secret_values: Vec::new(),
     };
-    st.note_secrets(c, env);
+    // T7a: a run without scripts is covered by `SentMask` alone.
+    if !pre.is_empty() || !post.is_empty() {
+        st.note_secrets(c, env);
+    }
 
     if !pre.is_empty() {
         let out = run_blocking(PhaseInput {
@@ -240,15 +263,22 @@ pub async fn run(
             cancelled: Arc::clone(&cancelled),
         })
         .await;
-        st.report.absorb(&out);
-        if out.cancelled {
-            // R4: nothing is sent and the phase's writes are dropped.
-            let err = Err(RunError::Http(HttpError::Cancelled));
-            return st.finish(Vec::new(), None, err, Vec::new(), Vec::new());
+        match out {
+            Ok(out) => {
+                st.report.absorb(&out);
+                if out.cancelled || cancel.is_cancelled() {
+                    // R4: nothing is sent and the phase's writes are dropped.
+                    st.note_dropped_secrets(c, env, out.ops);
+                    let err = Err(RunError::Http(HttpError::Cancelled));
+                    return st.finish(Vec::new(), None, err, Vec::new(), Vec::new());
+                }
+                eff.request = out.request;
+                st.apply(out.ops, env);
+                st.note_secrets(c, env);
+            }
+            // The request stays as it was.
+            Err(crash) => st.report.failures.push(crash),
         }
-        eff.request = out.request;
-        st.apply(out.ops, env);
-        st.note_secrets(c, env);
     }
 
     let prepared = match prepare(&eff, &st.vars(c, env), &c.root, defaults) {
@@ -287,11 +317,18 @@ pub async fn run(
             cancelled,
         })
         .await;
-        st.report.absorb(&out);
-        // A cancelled phase's writes never land; the response is kept.
-        if !out.cancelled {
-            st.apply(out.ops, env);
-            st.note_secrets(c, env);
+        match out {
+            // T7b: a cancelled phase's writes never land; the response is kept.
+            Ok(out) if out.cancelled => {
+                st.report.absorb(&out);
+                st.note_dropped_secrets(c, env, out.ops);
+            }
+            Ok(out) => {
+                st.report.absorb(&out);
+                st.apply(out.ops, env);
+                st.note_secrets(c, env);
+            }
+            Err(crash) => st.report.failures.push(crash),
         }
     }
 
