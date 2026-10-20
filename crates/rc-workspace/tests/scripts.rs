@@ -89,8 +89,10 @@ async fn pre_script_secret_is_masked_everywhere_and_persisted() {
              pm.request.headers.add({{key:'X-T', value: pm.environment.get('token')}});\n\
              console.log('t=' + pm.environment.get('token'));"
         ),
-        "pm.test('got ' + pm.environment.get('token'), () => pm.expect(1).to.equal(2));\n\
-         pm.test('plain  name ✓ τ', () => {});",
+        "pm.test('got ' + pm.environment.get('token'),\n\
+           () => pm.expect(pm.environment.get('token')).to.equal('x'));\n\
+         pm.test('plain  name ✓ τ', () => {});\n\
+         throw new Error('boom ' + pm.environment.get('token'));",
     );
     ws.update_draft(t, |r| {
         r.asserts = vec![Assert {
@@ -126,8 +128,24 @@ async fn pre_script_secret_is_masked_everywhere_and_persisted() {
     // A passing test name without a secret is left byte-identical.
     assert_eq!(result.scripts.tests[1].name, "plain  name ✓ τ");
     assert_eq!(result.scripts.tests[1].outcome, TestOutcome::Passed);
+    // The script's own error is masked too.
+    let failures: Vec<&str> = result
+        .scripts
+        .failures
+        .iter()
+        .map(|f| f.message.as_str())
+        .collect();
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert!(
+        failures[0].contains(&format!("boom {MASK}")) && !failures[0].contains(TOKEN),
+        "{}",
+        failures[0]
+    );
     match &test.outcome {
-        TestOutcome::Failed(message) => assert!(!message.contains(TOKEN), "{message}"),
+        TestOutcome::Failed(message) => assert!(
+            message.contains(MASK) && !message.contains(TOKEN),
+            "{message}"
+        ),
         other => panic!("expected a failure, got {other:?}"),
     }
     let mask = &ws.tab(t).unwrap().sent_mask;
