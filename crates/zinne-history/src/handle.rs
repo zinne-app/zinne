@@ -1,5 +1,6 @@
 use crate::record::{HistoryError, Owner, SendSummary, StoredSend};
 use crate::store::HistoryStore;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -61,12 +62,21 @@ impl HistoryHandle {
             let (tx, rx) = mpsc::channel();
             let path = self.inner.path.clone();
             let errors = self.inner.errors.clone();
-            std::thread::Builder::new()
+            let spawned = std::thread::Builder::new()
                 .name("zinne-history".into())
-                .spawn(move || worker(path, rx, errors))
-                .ok();
-            *guard = Some(tx);
-            self.inner.started.store(true, Ordering::SeqCst);
+                .spawn(move || worker(path, rx, errors));
+            match spawned {
+                Ok(_) => {
+                    *guard = Some(tx);
+                    self.inner.started.store(true, Ordering::SeqCst);
+                }
+                // No worker: this command is dropped (its reply, if any,
+                // fails) and the next command tries again.
+                Err(e) => record(
+                    &self.inner.errors,
+                    HistoryError::Io(format!("can't start the history thread: {e}")),
+                ),
+            }
         }
         if let Some(tx) = guard.as_ref() {
             // A dead worker drops the command, and with it any reply sender.
@@ -159,66 +169,90 @@ fn remove_files(path: &Path) {
     }
 }
 
+/// The message of a caught panic.
+fn panic_text(p: Box<dyn std::any::Any + Send>) -> HistoryError {
+    let msg = p
+        .downcast_ref::<&str>()
+        .map(|s| s.to_string())
+        .or_else(|| p.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "unknown panic".to_string());
+    HistoryError::Io(format!("history worker panicked: {msg}"))
+}
+
 fn worker(path: PathBuf, rx: Receiver<Cmd>, errors: Arc<Mutex<ErrorState>>) {
-    let mut store = HistoryStore::open(&path);
+    let mut store = catch_unwind(AssertUnwindSafe(|| HistoryStore::open(&path)))
+        .unwrap_or_else(|p| Err(panic_text(p)));
     for cmd in rx {
-        // A write needs a store; a failed open is reported as that write's error.
-        macro_rules! write {
-            ($f:expr) => {
-                match store.as_mut() {
-                    Ok(s) => {
-                        if let Err(e) = $f(s) {
-                            record(&errors, e);
-                        }
-                    }
-                    Err(e) => record(&errors, e.clone()),
-                }
-            };
+        // A panic in a builder or in SQLite is recorded as an error and the
+        // worker goes on; a reply sender in the command is dropped with it.
+        if let Err(p) = catch_unwind(AssertUnwindSafe(|| apply(cmd, &mut store, &path, &errors))) {
+            record(&errors, panic_text(p));
         }
-        match cmd {
-            Cmd::Insert(send) => write!(|s: &mut HistoryStore| s.insert(&send).map(|_| ())),
-            Cmd::InsertWith(build) => {
-                if let Some(send) = build() {
-                    write!(|s: &mut HistoryStore| s.insert(&send).map(|_| ()))
+    }
+}
+
+fn apply(
+    cmd: Cmd,
+    store: &mut Result<HistoryStore, HistoryError>,
+    path: &Path,
+    errors: &Mutex<ErrorState>,
+) {
+    // A write needs a store; a failed open is reported as that write's error.
+    macro_rules! write {
+        ($f:expr) => {
+            match store.as_mut() {
+                Ok(s) => {
+                    if let Err(e) = $f(s) {
+                        record(errors, e);
+                    }
                 }
+                Err(e) => record(errors, e.clone()),
             }
-            Cmd::Rekey(r, f, t) => write!(|s: &mut HistoryStore| s.rekey(&r, &f, &t)),
-            Cmd::RekeyUnder(r, o, n) => write!(|s: &mut HistoryStore| s.rekey_under(&r, &o, &n)),
-            Cmd::DetachUnder(r, p) => write!(|s: &mut HistoryStore| s.detach_under(&r, &p)),
-            Cmd::ClearOwner(r, o) => write!(|s: &mut HistoryStore| s.clear_owner(&r, &o)),
-            Cmd::ClearAll(reply) => {
-                let cleared = match store.as_mut() {
-                    Ok(s) => s.clear_all(),
-                    Err(e) => Err(e.clone()),
-                };
-                let done = if cleared.is_ok() {
-                    Ok(())
-                } else {
-                    // Unreadable or failing file: drop the connection, delete the files, start fresh.
-                    drop(store);
-                    remove_files(&path);
-                    store = HistoryStore::open(&path);
-                    store.as_ref().map(|_| ()).map_err(|e| e.clone())
-                };
-                let _ = reply.send(done.map_err(|e| e.to_string()));
+        };
+    }
+    match cmd {
+        Cmd::Insert(send) => write!(|s: &mut HistoryStore| s.insert(&send).map(|_| ())),
+        Cmd::InsertWith(build) => {
+            if let Some(send) = build() {
+                write!(|s: &mut HistoryStore| s.insert(&send).map(|_| ()))
             }
-            Cmd::List(limit, reply) => {
-                let r = match &store {
-                    Ok(s) => s.list(limit).map_err(|e| e.to_string()),
-                    Err(e) => Err(e.to_string()),
-                };
-                let _ = reply.send(r);
-            }
-            Cmd::Load(id, reply) => {
-                let r = match &store {
-                    Ok(s) => s.load(id).map_err(|e| e.to_string()),
-                    Err(e) => Err(e.to_string()),
-                };
-                let _ = reply.send(r);
-            }
-            Cmd::Flush(reply) => {
-                let _ = reply.send(());
-            }
+        }
+        Cmd::Rekey(r, f, t) => write!(|s: &mut HistoryStore| s.rekey(&r, &f, &t)),
+        Cmd::RekeyUnder(r, o, n) => write!(|s: &mut HistoryStore| s.rekey_under(&r, &o, &n)),
+        Cmd::DetachUnder(r, p) => write!(|s: &mut HistoryStore| s.detach_under(&r, &p)),
+        Cmd::ClearOwner(r, o) => write!(|s: &mut HistoryStore| s.clear_owner(&r, &o)),
+        Cmd::ClearAll(reply) => {
+            let cleared = match store.as_mut() {
+                Ok(s) => s.clear_all(),
+                Err(e) => Err(e.clone()),
+            };
+            let done = if cleared.is_ok() {
+                Ok(())
+            } else {
+                // Unreadable or failing file: drop the connection, delete the files, start fresh.
+                *store = Err(HistoryError::Io("reopening".into()));
+                remove_files(path);
+                *store = HistoryStore::open(path);
+                store.as_ref().map(|_| ()).map_err(|e| e.clone())
+            };
+            let _ = reply.send(done.map_err(|e| e.to_string()));
+        }
+        Cmd::List(limit, reply) => {
+            let r = match &*store {
+                Ok(s) => s.list(limit).map_err(|e| e.to_string()),
+                Err(e) => Err(e.to_string()),
+            };
+            let _ = reply.send(r);
+        }
+        Cmd::Load(id, reply) => {
+            let r = match &*store {
+                Ok(s) => s.load(id).map_err(|e| e.to_string()),
+                Err(e) => Err(e.to_string()),
+            };
+            let _ = reply.send(r);
+        }
+        Cmd::Flush(reply) => {
+            let _ = reply.send(());
         }
     }
 }

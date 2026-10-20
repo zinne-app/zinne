@@ -69,6 +69,10 @@ impl HistoryStore {
             std::fs::create_dir_all(parent).map_err(|e| HistoryError::Io(e.to_string()))?;
         }
         let conn = Connection::open(path)?;
+        // Another process (a second app window) may hold the file briefly.
+        conn.busy_timeout(std::time::Duration::from_secs(2))?;
+        // A deleted row's bytes are overwritten, not left in free pages.
+        conn.execute_batch("PRAGMA secure_delete=ON;")?;
         conn.query_row("PRAGMA journal_mode=WAL", [], |_| Ok(()))?;
         conn.execute_batch(SCHEMA)?;
         Ok(HistoryStore { conn })
@@ -182,7 +186,8 @@ impl HistoryStore {
         let tx = self.conn.transaction()?;
         let rows: Vec<(i64, String, String)> = {
             let mut stmt = tx.prepare(
-                "SELECT id, owner, location FROM sends WHERE root = ?1 AND owner LIKE 'req:%'",
+                // Every owner: a draft's or deleted request's `location` moves too.
+                "SELECT id, owner, location FROM sends WHERE root = ?1",
             )?;
             stmt.query_map(params![root], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
                 .collect::<Result<_, _>>()?
@@ -259,12 +264,20 @@ impl HistoryStore {
             "DELETE FROM sends WHERE root = ?1 AND owner = ?2",
             params![root, owner.to_key()],
         )?;
-        Ok(())
+        self.checkpoint()
     }
 
     pub fn clear_all(&mut self) -> Result<(), HistoryError> {
         self.conn
             .execute_batch("DELETE FROM sends; DELETE FROM aliases; VACUUM;")?;
+        self.checkpoint()
+    }
+
+    /// Copy the WAL into the main file and empty it, so cleared rows'
+    /// old page images don't stay in the `-wal` sidecar.
+    fn checkpoint(&mut self) -> Result<(), HistoryError> {
+        self.conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
         Ok(())
     }
 }

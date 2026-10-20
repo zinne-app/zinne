@@ -278,3 +278,74 @@ fn detach_after_save_repoints_the_alias() {
     assert!(matches!(l[0].meta.owner, Owner::Deleted(_)));
     assert_eq!(l[0].meta.owner, l[1].meta.owner);
 }
+
+#[test]
+fn rekey_under_moves_location_of_draft_and_deleted_rows() {
+    let dir = TempDir::new().unwrap();
+    let mut s = open(&dir);
+    let root = PathBuf::from("/r");
+    let draft = Owner::Draft(Uuid::new_v4());
+    let deleted = Owner::Deleted(Uuid::new_v4());
+    s.insert(&send_at(&root, draft.clone(), 1, "a/x.toml"))
+        .unwrap();
+    s.insert(&send_at(&root, deleted.clone(), 2, "a/y.toml"))
+        .unwrap();
+    s.insert(&send_at(&root, draft.clone(), 3, "b/z.toml"))
+        .unwrap();
+    s.rekey_under(&root, "a", "c").unwrap();
+    let mut want = vec![
+        (draft.clone(), "c/x.toml".to_string()),
+        (deleted, "c/y.toml".to_string()),
+        (draft, "b/z.toml".to_string()),
+    ];
+    want.sort_by_key(|(o, l)| (o.to_key(), l.clone()));
+    assert_eq!(owners(&s), want);
+}
+
+/// Every file in `dir`, raw.
+fn raw_bytes(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(dir).unwrap() {
+        let p = e.unwrap().path();
+        if p.is_file() {
+            out.push((p.clone(), std::fs::read(&p).unwrap()));
+        }
+    }
+    out
+}
+
+fn holds(hay: &[u8], needle: &str) -> bool {
+    hay.windows(needle.len()).any(|w| w == needle.as_bytes())
+}
+
+#[test]
+fn cleared_rows_leave_no_bytes_behind() {
+    for all in [false, true] {
+        let dir = TempDir::new().unwrap();
+        let mut s = open(&dir);
+        let root = PathBuf::from("/r");
+        let mut gone = send(&root, req("gone.toml"), 1);
+        gone.written = "url = \"ZZ-DISTINCTIVE-CLEARED-TEXT\"\n".into();
+        s.insert(&gone).unwrap();
+        s.insert(&send(&root, req("kept.toml"), 2)).unwrap();
+        let sub = dir.path().join("sub");
+        assert!(
+            raw_bytes(&sub)
+                .iter()
+                .any(|(_, b)| holds(b, "ZZ-DISTINCTIVE-CLEARED-TEXT")),
+            "the row was written"
+        );
+        if all {
+            s.clear_all().unwrap();
+        } else {
+            s.clear_owner(&root, &req("gone.toml")).unwrap();
+        }
+        for (path, bytes) in raw_bytes(&sub) {
+            assert!(
+                !holds(&bytes, "ZZ-DISTINCTIVE-CLEARED-TEXT"),
+                "{} still holds the cleared row (all = {all})",
+                path.display()
+            );
+        }
+    }
+}

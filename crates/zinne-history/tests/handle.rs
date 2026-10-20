@@ -179,3 +179,17 @@ fn insert_1mb_send_under_50ms() {
     println!("insert_ms={median:.2}");
     assert!(median < 50.0, "median insert {median:.2} ms");
 }
+
+#[test]
+fn panicking_builder_is_reported_and_worker_survives() {
+    let dir = TempDir::new().unwrap();
+    let h = HistoryHandle::new(dir.path().join("h.sqlite"));
+    h.insert_with(|| panic!("builder blew up"));
+    h.flush().recv().expect("the worker still answers a flush");
+    let err = h.take_error().expect("the panic is reported");
+    assert!(err.contains("builder blew up"), "{err}");
+    h.insert(send("a.toml", 1));
+    h.flush().recv().unwrap();
+    let list = h.list(10).recv().unwrap().unwrap();
+    assert_eq!(list.len(), 1);
+}
