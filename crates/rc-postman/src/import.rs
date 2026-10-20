@@ -69,12 +69,12 @@ pub struct ImportResult {
 }
 
 /// One environment as written: file stem, `[vars]`, and the secrets in order.
-struct EnvOut<'a> {
-    file_name: String,
+pub(crate) struct EnvOut<'a> {
+    pub(crate) file_name: String,
     /// `environment <name>`; `None` for the R19 `default` environment.
-    context: Option<String>,
-    vars: IndexMap<String, String>,
-    secrets: Vec<(&'a str, &'a str)>,
+    pub(crate) context: Option<String>,
+    pub(crate) vars: IndexMap<String, String>,
+    pub(crate) secrets: Vec<(&'a str, &'a str)>,
 }
 
 impl PostmanImport {
@@ -100,33 +100,7 @@ impl PostmanImport {
 
         let mut environments: Vec<PmEnvironment> = Vec::new();
         let mut globals: IndexMap<String, String> = IndexMap::new();
-        for path in extra {
-            let file = read_file(path)?;
-            match file.kind {
-                FileKind::Collection(_) => {
-                    return Err(PostmanError::NotAnEnvironment(path.clone()));
-                }
-                FileKind::Environment => {
-                    let (mut env, items) = map_environment(&file);
-                    report.extend(items);
-                    let base = if env.name.chars().any(|c| c.is_ascii_alphanumeric()) {
-                        env.file_name.clone()
-                    } else {
-                        DEFAULT_ENV_FILE.to_string()
-                    };
-                    env.file_name =
-                        unique(&base, |n| environments.iter().any(|e| e.file_name == n));
-                    environments.push(env);
-                }
-                FileKind::Globals => {
-                    let (vars, items) = map_globals(&file);
-                    report.extend(items);
-                    for (name, value) in vars {
-                        merge_first(&mut globals, name, value, "globals", &mut report);
-                    }
-                }
-            }
-        }
+        read_extras(extra, &mut environments, &mut globals, &mut report)?;
         // R18: a name both define keeps the collection's value.
         for (name, value) in &globals {
             if mapped.vars.get(name).is_some_and(|first| first != value) {
@@ -198,11 +172,7 @@ impl PostmanImport {
 
     /// The confirmed `Collection`-scope secret names, in candidate order.
     fn collection_secrets(&self) -> Vec<&str> {
-        self.secrets
-            .iter()
-            .filter(|c| c.secret && c.scope == SecretScope::Collection)
-            .map(|c| c.name.as_str())
-            .collect()
+        collection_secrets(&self.secrets)
     }
 
     /// The collection's `[vars]` then the globals it lacks (R18), secrets included.
@@ -216,87 +186,18 @@ impl PostmanImport {
         vars
     }
 
-    /// For each candidate, the index of the environment it belongs to.
-    /// `secret_candidates` lists each environment's candidates in turn, in
-    /// its variable order, so a walk in that order pairs them up even when
-    /// two environments share a name.
-    fn candidate_owners(&self) -> Vec<Option<usize>> {
-        let mut owners = vec![None; self.secrets.len()];
-        let mut next = 0;
-        for (ix, env) in self.environments.iter().enumerate() {
-            for name in env.vars.keys() {
-                if let Some(c) = self.secrets.get(next)
-                    && matches!(c.scope, SecretScope::Environment(_))
-                    && &c.name == name
-                {
-                    owners[next] = Some(ix);
-                    next += 1;
-                }
-            }
-        }
-        owners
-    }
-
-    /// The environments to write, R19 applied.
-    /// Also returns a `VariableConflict` entry for each environment that keeps
-    /// its own value of a collection secret (Ruling T12a), and one more when
-    /// that leaves the collection's value in no environment. Never with values.
+    /// The environments to write, R19 applied: [`environments_out`], plus
+    /// the `default` environment when there is none to hold a collection secret.
     fn environments_out<'a>(
         &'a self,
         merged: &'a IndexMap<String, String>,
     ) -> (Vec<EnvOut<'a>>, Vec<ReportEntry>) {
-        let owners = self.candidate_owners();
         let shared: Vec<(&str, &str)> = self
             .collection_secrets()
             .into_iter()
             .map(|name| (name, merged.get(name).map_or("", String::as_str)))
             .collect();
-        let mut conflicts: Vec<ReportEntry> = Vec::new();
-        let mut placed: Vec<&str> = Vec::new();
-        let conflict = |message: String, context: Option<String>| ReportEntry {
-            kind: ReportKind::VariableConflict.label().to_string(),
-            message,
-            context,
-            request: None,
-        };
-        let mut out: Vec<EnvOut> = self
-            .environments
-            .iter()
-            .enumerate()
-            .map(|(ix, env)| {
-                let context = Some(format!("environment {}", env.name));
-                let mut vars = env.vars.clone();
-                let mut secrets = Vec::new();
-                for (c, owner) in self.secrets.iter().zip(&owners) {
-                    if c.secret && *owner == Some(ix) {
-                        let value = env.vars.get(&c.name).map_or("", String::as_str);
-                        secrets.push((c.name.as_str(), value));
-                        vars.shift_remove(&c.name);
-                    }
-                }
-                // The environment's own value of a name wins there (Postman priority).
-                for &(name, value) in &shared {
-                    if env.vars.contains_key(name) {
-                        conflicts.push(conflict(
-                            format!(
-                                "`{name}`: environment {} defines its own value; the collection's value was not copied there",
-                                env.name
-                            ),
-                            context.clone(),
-                        ));
-                    } else {
-                        secrets.push((name, value));
-                        placed.push(name);
-                    }
-                }
-                EnvOut {
-                    file_name: env.file_name.clone(),
-                    context,
-                    vars,
-                    secrets,
-                }
-            })
-            .collect();
+        let (mut out, conflicts) = environments_out(&self.environments, &self.secrets, &shared);
         if out.is_empty() && !shared.is_empty() {
             out.push(EnvOut {
                 file_name: DEFAULT_ENV.to_string(),
@@ -304,15 +205,6 @@ impl PostmanImport {
                 vars: IndexMap::new(),
                 secrets: shared,
             });
-        } else {
-            for &(name, _) in &shared {
-                if !placed.contains(&name) {
-                    conflicts.push(conflict(
-                        format!("`{name}`'s collection value was dropped: every environment defines its own"),
-                        None,
-                    ));
-                }
-            }
         }
         (out, conflicts)
     }
@@ -368,26 +260,12 @@ impl PostmanImport {
                 .collect();
             write_atomic(&secrets_file.to_path(dir), &write_secrets(&values, None))?;
             for (name, _) in &env.secrets {
-                moved.push(ReportEntry {
-                    kind: ReportKind::SecretMoved.label().to_string(),
-                    message: format!("{name} moved to {}", secrets_file.as_str()),
-                    context: env.context.clone(),
-                    request: None,
-                });
+                moved.push(secret_moved(name, &secrets_file, env.context.clone()));
             }
         }
         ensure_local_ignored(dir)?;
 
-        let mut report: Vec<ReportEntry> = self
-            .report
-            .iter()
-            .map(|item| ReportEntry {
-                kind: item.kind.label().to_string(),
-                message: item.message.clone(),
-                context: item.item.clone(),
-                request: item.request.and_then(|ix| paths.get(ix).cloned()),
-            })
-            .collect();
+        let mut report = report_entries(&self.report, &paths);
         report.extend(conflicts);
         report.extend(moved);
         Ok(ImportResult {
@@ -396,6 +274,188 @@ impl PostmanImport {
             requests: paths.len(),
         })
     }
+}
+
+/// The confirmed `Collection`-scope secret names, in candidate order.
+pub(crate) fn collection_secrets(secrets: &[SecretCandidate]) -> Vec<&str> {
+    secrets
+        .iter()
+        .filter(|c| c.secret && c.scope == SecretScope::Collection)
+        .map(|c| c.name.as_str())
+        .collect()
+}
+
+/// For each candidate, the index of the environment it belongs to.
+/// `secret_candidates` lists each environment's candidates in turn, in
+/// its variable order, so a walk in that order pairs them up even when
+/// two environments share a name.
+fn candidate_owners(
+    environments: &[PmEnvironment],
+    secrets: &[SecretCandidate],
+) -> Vec<Option<usize>> {
+    let mut owners = vec![None; secrets.len()];
+    let mut next = 0;
+    for (ix, env) in environments.iter().enumerate() {
+        for name in env.vars.keys() {
+            if let Some(c) = secrets.get(next)
+                && matches!(c.scope, SecretScope::Environment(_))
+                && &c.name == name
+            {
+                owners[next] = Some(ix);
+                next += 1;
+            }
+        }
+    }
+    owners
+}
+
+/// A `VariableConflict` report entry.
+pub(crate) fn conflict(message: String, context: Option<String>) -> ReportEntry {
+    ReportEntry {
+        kind: ReportKind::VariableConflict.label().to_string(),
+        message,
+        context,
+        request: None,
+    }
+}
+
+/// Ruling T12a: environment `env` defines `name` itself, so the collection's
+/// value was not copied there. Never carries a value.
+pub(crate) fn shadowed(name: &str, env: &str, context: Option<String>) -> ReportEntry {
+    conflict(
+        format!(
+            "`{name}`: environment {env} defines its own value; the collection's value was not copied there"
+        ),
+        context,
+    )
+}
+
+/// A `SecretMoved` report entry for `name`, now in `file`.
+pub(crate) fn secret_moved(name: &str, file: &RelPath, context: Option<String>) -> ReportEntry {
+    ReportEntry {
+        kind: ReportKind::SecretMoved.label().to_string(),
+        message: format!("{name} moved to {}", file.as_str()),
+        context,
+        request: None,
+    }
+}
+
+/// `prepare`'s report as generic entries; `paths` maps request indices.
+pub(crate) fn report_entries(items: &[ReportItem], paths: &[RelPath]) -> Vec<ReportEntry> {
+    items
+        .iter()
+        .map(|item| ReportEntry {
+            kind: item.kind.label().to_string(),
+            message: item.message.clone(),
+            context: item.item.clone(),
+            request: item.request.and_then(|ix| paths.get(ix).cloned()),
+        })
+        .collect()
+}
+
+/// The imported environments as written, R19 applied: each keeps its
+/// confirmed secrets apart, and takes each `shared` (collection or global)
+/// secret it doesn't define itself. Also returns a `VariableConflict` entry
+/// for each environment that keeps its own value of a shared secret (Ruling
+/// T12a), and one more when that leaves a shared value in no environment.
+/// No environments → no entries; the caller decides where `shared` goes.
+pub(crate) fn environments_out<'a>(
+    environments: &'a [PmEnvironment],
+    secrets: &'a [SecretCandidate],
+    shared: &[(&'a str, &'a str)],
+) -> (Vec<EnvOut<'a>>, Vec<ReportEntry>) {
+    let owners = candidate_owners(environments, secrets);
+    let mut conflicts: Vec<ReportEntry> = Vec::new();
+    let mut placed: Vec<&str> = Vec::new();
+    let out: Vec<EnvOut> = environments
+        .iter()
+        .enumerate()
+        .map(|(ix, env)| {
+            let context = Some(format!("environment {}", env.name));
+            let mut vars = env.vars.clone();
+            let mut env_secrets = Vec::new();
+            for (c, owner) in secrets.iter().zip(&owners) {
+                if c.secret && *owner == Some(ix) {
+                    let value = env.vars.get(&c.name).map_or("", String::as_str);
+                    env_secrets.push((c.name.as_str(), value));
+                    vars.shift_remove(&c.name);
+                }
+            }
+            // The environment's own value of a name wins there (Postman priority).
+            for &(name, value) in shared {
+                if env.vars.contains_key(name) {
+                    conflicts.push(shadowed(name, &env.name, context.clone()));
+                } else {
+                    env_secrets.push((name, value));
+                    placed.push(name);
+                }
+            }
+            EnvOut {
+                file_name: env.file_name.clone(),
+                context,
+                vars,
+                secrets: env_secrets,
+            }
+        })
+        .collect();
+    if !out.is_empty() {
+        for &(name, _) in shared {
+            if !placed.contains(&name) {
+                conflicts.push(conflict(
+                    format!(
+                        "`{name}`'s collection value was dropped: every environment defines its own"
+                    ),
+                    None,
+                ));
+            }
+        }
+    }
+    (out, conflicts)
+}
+
+/// An environment's file name before de-duplication: its slug, or
+/// `environment` when the name has nothing to slug.
+pub(crate) fn env_base(env: &PmEnvironment) -> String {
+    if env.name.chars().any(|c| c.is_ascii_alphanumeric()) {
+        slugify(&env.name)
+    } else {
+        DEFAULT_ENV_FILE.to_string()
+    }
+}
+
+/// Read + map each environment or globals file in `paths` (a collection →
+/// `NotAnEnvironment`). Environment `file_name`s are made unique within the
+/// import; globals files merge, first value of a name kept.
+pub(crate) fn read_extras(
+    paths: &[PathBuf],
+    environments: &mut Vec<PmEnvironment>,
+    globals: &mut IndexMap<String, String>,
+    report: &mut Vec<ReportItem>,
+) -> Result<(), PostmanError> {
+    for path in paths {
+        let file = read_file(path)?;
+        match file.kind {
+            FileKind::Collection(_) => {
+                return Err(PostmanError::NotAnEnvironment(path.clone()));
+            }
+            FileKind::Environment => {
+                let (mut env, items) = map_environment(&file);
+                report.extend(items);
+                env.file_name = unique(&env_base(&env), |n| {
+                    environments.iter().any(|e| e.file_name == n)
+                });
+                environments.push(env);
+            }
+            FileKind::Globals => {
+                let (vars, items) = map_globals(&file);
+                report.extend(items);
+                for (name, value) in vars {
+                    merge_first(globals, name, value, "globals", report);
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Each folder's `_folder.toml` when it isn't the default (R14: `order` with

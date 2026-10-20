@@ -5,6 +5,7 @@ mod auth;
 mod body;
 mod collection;
 mod env;
+mod env_import;
 mod error;
 mod import;
 mod read;
@@ -13,6 +14,7 @@ mod secrets;
 
 pub use collection::{PmCollection, PmFolder, PmNode, PmRequest, map_collection};
 pub use env::{PmEnvironment, map_environment, map_globals};
+pub use env_import::{EnvImport, EnvImportSummary};
 pub use error::PostmanError;
 pub use import::{ImportResult, ImportSummary, PostmanImport};
 pub use read::{FileKind, PostmanFile, SchemaVersion, read_file};
