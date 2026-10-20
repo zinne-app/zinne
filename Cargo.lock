@@ -5953,171 +5953,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rc-app"
-version = "0.1.0"
-dependencies = [
- "bytes",
- "dirs 6.0.0",
- "gpui-kit",
- "rc-core",
- "rc-curl",
- "rc-http",
- "rc-openapi",
- "rc-postman",
- "rc-runner",
- "rc-testserver",
- "rc-workspace",
- "serde_json",
- "tempfile",
-]
-
-[[package]]
-name = "rc-core"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "indexmap",
- "percent-encoding",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "toml 1.1.8+spec-1.1.0",
- "toml_edit 0.25.17+spec-1.1.0",
- "uuid",
-]
-
-[[package]]
-name = "rc-curl"
-version = "0.1.0"
-dependencies = [
- "rc-core",
- "serde_json",
- "thiserror 2.0.21",
- "url",
-]
-
-[[package]]
-name = "rc-http"
-version = "0.1.0"
-dependencies = [
- "bytes",
- "mime_guess",
- "rc-testserver",
- "reqwest",
- "reqwest_cookie_store",
- "rustls",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tokio-util",
-]
-
-[[package]]
-name = "rc-openapi"
-version = "0.1.0"
-dependencies = [
- "flate2",
- "indexmap",
- "pretty_assertions",
- "rc-core",
- "serde",
- "serde-saphyr",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "toml 1.1.8+spec-1.1.0",
- "url",
-]
-
-[[package]]
-name = "rc-postman"
-version = "0.1.0"
-dependencies = [
- "indexmap",
- "pretty_assertions",
- "rc-core",
- "rc-script",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "url",
-]
-
-[[package]]
-name = "rc-runner"
-version = "0.1.0"
-dependencies = [
- "base64 0.23.1",
- "bytes",
- "indexmap",
- "mime_guess",
- "rc-core",
- "rc-http",
- "rc-postman",
- "rc-script",
- "rc-testserver",
- "regex",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tokio-util",
- "url",
-]
-
-[[package]]
-name = "rc-script"
-version = "0.1.0"
-dependencies = [
- "bytes",
- "indexmap",
- "rc-core",
- "rquickjs",
- "serde_json",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "rc-testserver"
-version = "0.1.0"
-dependencies = [
- "axum",
- "axum-server",
- "flate2",
- "rcgen",
- "serde_json",
- "tempfile",
- "tokio",
-]
-
-[[package]]
-name = "rc-workspace"
-version = "0.1.0"
-dependencies = [
- "dirs 6.0.0",
- "fuzzy-matcher",
- "indexmap",
- "rc-core",
- "rc-curl",
- "rc-http",
- "rc-openapi",
- "rc-postman",
- "rc-runner",
- "rc-testserver",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tokio-util",
- "toml 1.1.8+spec-1.1.0",
- "toml_edit 0.25.17+spec-1.1.0",
- "url",
-]
-
-[[package]]
 name = "rcgen"
 version = "0.14.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9722,6 +9557,171 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.9",
+]
+
+[[package]]
+name = "zinne-app"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "dirs 6.0.0",
+ "gpui-kit",
+ "serde_json",
+ "tempfile",
+ "zinne-core",
+ "zinne-curl",
+ "zinne-http",
+ "zinne-openapi",
+ "zinne-postman",
+ "zinne-runner",
+ "zinne-testserver",
+ "zinne-workspace",
+]
+
+[[package]]
+name = "zinne-core"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "indexmap",
+ "percent-encoding",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "toml 1.1.8+spec-1.1.0",
+ "toml_edit 0.25.17+spec-1.1.0",
+ "uuid",
+]
+
+[[package]]
+name = "zinne-curl"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "thiserror 2.0.21",
+ "url",
+ "zinne-core",
+]
+
+[[package]]
+name = "zinne-http"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "mime_guess",
+ "reqwest",
+ "reqwest_cookie_store",
+ "rustls",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "zinne-testserver",
+]
+
+[[package]]
+name = "zinne-openapi"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "indexmap",
+ "pretty_assertions",
+ "serde",
+ "serde-saphyr",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "toml 1.1.8+spec-1.1.0",
+ "url",
+ "zinne-core",
+]
+
+[[package]]
+name = "zinne-postman"
+version = "0.1.0"
+dependencies = [
+ "indexmap",
+ "pretty_assertions",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "url",
+ "zinne-core",
+ "zinne-script",
+]
+
+[[package]]
+name = "zinne-runner"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "bytes",
+ "indexmap",
+ "mime_guess",
+ "regex",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "url",
+ "zinne-core",
+ "zinne-http",
+ "zinne-postman",
+ "zinne-script",
+ "zinne-testserver",
+]
+
+[[package]]
+name = "zinne-script"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "indexmap",
+ "rquickjs",
+ "serde_json",
+ "thiserror 2.0.21",
+ "zinne-core",
+]
+
+[[package]]
+name = "zinne-testserver"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "axum-server",
+ "flate2",
+ "rcgen",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "zinne-workspace"
+version = "0.1.0"
+dependencies = [
+ "dirs 6.0.0",
+ "fuzzy-matcher",
+ "indexmap",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "toml 1.1.8+spec-1.1.0",
+ "toml_edit 0.25.17+spec-1.1.0",
+ "url",
+ "zinne-core",
+ "zinne-curl",
+ "zinne-http",
+ "zinne-openapi",
+ "zinne-postman",
+ "zinne-runner",
+ "zinne-testserver",
 ]
 
 [[package]]

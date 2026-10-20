@@ -1,0 +1,28 @@
+[package]
+name = "zinne-workspace"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+zinne-core = { workspace = true }
+zinne-http = { workspace = true }
+zinne-runner = { workspace = true }
+zinne-curl = { workspace = true }
+zinne-openapi = { workspace = true }
+zinne-postman = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+fuzzy-matcher = { workspace = true }
+dirs = { workspace = true }
+serde = { workspace = true }
+toml = { workspace = true }
+toml_edit = { workspace = true }
+indexmap = { workspace = true }
+thiserror = { workspace = true }
+serde_json = { workspace = true }
+url = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+zinne-testserver = { workspace = true }

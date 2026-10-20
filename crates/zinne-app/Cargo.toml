@@ -1,0 +1,27 @@
+[package]
+name = "zinne-app"
+version.workspace = true
+edition.workspace = true
+license = "GPL-3.0-or-later"
+
+[[bin]]
+name = "zinne"
+path = "src/main.rs"
+
+[dependencies]
+zinne-core = { workspace = true }
+zinne-workspace = { workspace = true }
+zinne-runner = { workspace = true }
+zinne-http = { workspace = true }
+zinne-curl = { workspace = true }
+zinne-openapi = { workspace = true }
+zinne-postman = { workspace = true }
+bytes = { workspace = true }
+dirs = { workspace = true }
+serde_json = { workspace = true }
+gpui-kit = { version = "=0.7.3", features = ["tree-sitter", "tree-sitter-javascript", "tree-sitter-toml"] }
+
+[dev-dependencies]
+gpui-kit = { version = "=0.7.3", features = ["test-support"] }
+tempfile = { workspace = true }
+zinne-testserver = { workspace = true }

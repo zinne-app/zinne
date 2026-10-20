@@ -1,20 +1,20 @@
-# rest-client
+# Zinne
 
 A fast, native desktop REST client, in the same space as Postman and Bruno, built for developers who test their own backend APIs and share collections with their team through git. It opens instantly and stays responsive even with large responses, never touches the OS keychain, has no accounts and no cloud, and never phones home. Everything is stored as plain files that work naturally with git.
 
 ## License
 
-The app (`crates/rc-app`) is licensed under the GNU General Public License, version 3 or later ([`LICENSE-GPL`](LICENSE-GPL)). You can share and change it, but a version you distribute must stay open source under the same license.
+The app (`crates/zinne-app`) is licensed under the GNU General Public License, version 3 or later ([`LICENSE-GPL`](LICENSE-GPL)). You can share and change it, but a version you distribute must stay open source under the same license.
 
 The library crates (every other crate under `crates/`) are licensed under either of MIT ([`LICENSE-MIT`](LICENSE-MIT)) or Apache-2.0 ([`LICENSE-APACHE`](LICENSE-APACHE)), at your option, so you can use them in your own projects.
 
 ## Running
 
 ```sh
-cargo run -p rc-app --release
+cargo run -p zinne-app --release
 ```
 
-The app reopens the most recent collection. Set `RC_OPEN=<dir>` to open another collection at startup instead.
+The app reopens the most recent collection. Set `ZINNE_OPEN=<dir>` to open another collection at startup instead.
 
 ### Linux
 
@@ -63,7 +63,7 @@ On Linux, Ctrl replaces ⌘. Every command, including those without a key, is in
 
 **The snapshot.** Import keeps a copy of the spec under `.openapi/` in the collection. It is the base of the three-way merge, so commit it with the collection.
 
-**Vendored fixture.** The large-spec performance test uses GitHub's `api.github.com.yaml` (MIT, Copyright (c) 2020 GitHub), stored gzip'd in `crates/rc-openapi/tests/fixtures/large/` with its `LICENSE` and a `SOURCE.md`. Tests never use the network.
+**Vendored fixture.** The large-spec performance test uses GitHub's `api.github.com.yaml` (MIT, Copyright (c) 2020 GitHub), stored gzip'd in `crates/zinne-openapi/tests/fixtures/large/` with its `LICENSE` and a `SOURCE.md`. Tests never use the network.
 
 ## Path params
 
@@ -73,7 +73,7 @@ On Linux, Ctrl replaces ⌘. Every command, including those without a key, is in
 
 **Where scripts run.** A request, a folder and the collection can each have a pre-request and a post-response script (the `[script]` table of the request, folder or collection file, with `pre` and `post` fields). A run goes: pre scripts (collection, then each folder from the outside in, then the request), the request is prepared and sent, post scripts (same order), asserts, captures. Asserts see the variables after the post scripts, and a capture wins over a script write of the same name. A run without scripts creates no script runtime at all.
 
-**Supported `pm.*` subset.** Scripts run in an embedded QuickJS with no network, file or timer access. The subset is the list in `rc_script::SUPPORTED`:
+**Supported `pm.*` subset.** Scripts run in an embedded QuickJS with no network, file or timer access. The subset is the list in `zinne_script::SUPPORTED`:
 - Tests: `pm.test`, `pm.test.skip`, `pm.expect` (Chai-style assertions).
 - Context: `pm.response.*`, `pm.request.*` (editable in the pre phase, read-only after), `pm.info.*`.
 - Variables, each with `get`, `set`, `unset`, `has`, `toObject` and `replaceIn`: `pm.environment` (plus `pm.environment.name`), `pm.collectionVariables`, `pm.globals` and `pm.variables`.
@@ -99,7 +99,7 @@ QuickJS cannot interrupt a single long native call (a huge `'x'.repeat(n)`, for 
 
 **Import Postman Environment.** *Import Postman Environment...* adds an environment or a globals file to the open collection, with the same secrets toggles and report. Globals go into the collection's variables; a name that both define keeps the collection's value and is reported.
 
-**Vendored fixtures.** The Postman importer's tests use files from postmanlabs' postman-collection-transformer, newman and postman-code-generators, vendored unchanged under `crates/rc-postman/tests/fixtures/postman/` and licensed Apache-2.0. Two files there are hand-written for this project and under its own license, not Apache-2.0: `edge-cases.v2.1.json` and `secrets.postman_environment.json`. The license text, repositories, commits and checksums are in `SOURCE.md` there.
+**Vendored fixtures.** The Postman importer's tests use files from postmanlabs' postman-collection-transformer, newman and postman-code-generators, vendored unchanged under `crates/zinne-postman/tests/fixtures/postman/` and licensed Apache-2.0. Two files there are hand-written for this project and under its own license, not Apache-2.0: `edge-cases.v2.1.json` and `secrets.postman_environment.json`. The license text, repositories, commits and checksums are in `SOURCE.md` there.
 
 ## Performance checks
 
@@ -109,6 +109,6 @@ The performance checks are ignored tests. Run them in release:
 cargo test --workspace --release -- --ignored --nocapture
 ```
 
-The large-spec check (`cargo test --release -p rc-openapi --test perf_import -- --ignored --nocapture`) imports, loads and self-syncs the GitHub API description and prints its timings. The startup checks run the app with `RC_MEASURE_STARTUP=1`, which prints `startup_ms=<n>` and quits without writing any settings. They need a display (and, on macOS, an unlocked screen for the reopen case), and are skipped with a message otherwise. Set `RC_REQUIRE_DISPLAY=1` to make a missing display fail them instead, as the CI perf job does.
+The large-spec check (`cargo test --release -p zinne-openapi --test perf_import -- --ignored --nocapture`) imports, loads and self-syncs the GitHub API description and prints its timings. The startup checks run the app with `ZINNE_MEASURE_STARTUP=1`, which prints `startup_ms=<n>` and quits without writing any settings. They need a display (and, on macOS, an unlocked screen for the reopen case), and are skipped with a message otherwise. Set `ZINNE_REQUIRE_DISPLAY=1` to make a missing display fail them instead, as the CI perf job does.
 
-The script checks (`cargo test --release -p rc-script --test perf_context -- --ignored --nocapture` and `cargo test --release -p rc-runner --test run -- --ignored --nocapture`) print `phase_us=<n>`, the median cost of one script phase (bound: 10 ms), and `script_overhead_us=<n>`, the extra time of a request with a pre and a post script over the same request without (bound: 25 ms). `overhead_under_5ms` still measures a request with no scripts.
+The script checks (`cargo test --release -p zinne-script --test perf_context -- --ignored --nocapture` and `cargo test --release -p zinne-runner --test run -- --ignored --nocapture`) print `phase_us=<n>`, the median cost of one script phase (bound: 10 ms), and `script_overhead_us=<n>`, the extra time of a request with a pre and a post script over the same request without (bound: 25 ms). `overhead_under_5ms` still measures a request with no scripts.

@@ -32,7 +32,7 @@ jobs:
     runs-on: macos-latest
     env:
       # A startup check that cannot open a window fails instead of skipping.
-      RC_REQUIRE_DISPLAY: "1"
+      ZINNE_REQUIRE_DISPLAY: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

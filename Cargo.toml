@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/rc-core", "crates/rc-http", "crates/rc-runner", "crates/rc-curl", "crates/rc-openapi", "crates/rc-script", "crates/rc-postman", "crates/rc-workspace", "crates/rc-testserver", "crates/rc-app"]
+members = ["crates/zinne-core", "crates/zinne-http", "crates/zinne-runner", "crates/zinne-curl", "crates/zinne-openapi", "crates/zinne-script", "crates/zinne-postman", "crates/zinne-workspace", "crates/zinne-testserver", "crates/zinne-app"]
 
 [workspace.package]
 edition = "2024"
@@ -8,15 +8,15 @@ license = "MIT OR Apache-2.0"
 version = "0.1.0"
 
 [workspace.dependencies]
-rc-core = { path = "crates/rc-core" }
-rc-http = { path = "crates/rc-http" }
-rc-runner = { path = "crates/rc-runner" }
-rc-curl = { path = "crates/rc-curl" }
-rc-openapi = { path = "crates/rc-openapi" }
-rc-script = { path = "crates/rc-script" }
-rc-postman = { path = "crates/rc-postman" }
-rc-workspace = { path = "crates/rc-workspace" }
-rc-testserver = { path = "crates/rc-testserver" }
+zinne-core = { path = "crates/zinne-core" }
+zinne-http = { path = "crates/zinne-http" }
+zinne-runner = { path = "crates/zinne-runner" }
+zinne-curl = { path = "crates/zinne-curl" }
+zinne-openapi = { path = "crates/zinne-openapi" }
+zinne-script = { path = "crates/zinne-script" }
+zinne-postman = { path = "crates/zinne-postman" }
+zinne-workspace = { path = "crates/zinne-workspace" }
+zinne-testserver = { path = "crates/zinne-testserver" }
 
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
