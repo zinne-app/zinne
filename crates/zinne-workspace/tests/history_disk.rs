@@ -586,3 +586,30 @@ fn passed_secrets_masked_everywhere() {
     assert!(!contains(&body_of(&stored.result), "lit-SECRET-9"));
     assert!(!stored.meta.url.contains("lit-SECRET-9"));
 }
+
+/// A long secret that embeds a shorter one, cut in half by the first cut:
+/// masking the shorter one inside the half grows that tail past what a
+/// fixed-size tail drop removes, so no prefix of the long one may survive.
+#[test]
+fn precut_half_of_a_secret_holding_another_secret_is_not_kept() {
+    let long = format!("ZQXWVUTSRP{}", "abc".repeat(30));
+    let shrink = "QWERTYUIOP".repeat(10);
+    let secrets = vec![long.clone(), "abc".to_string(), shrink.clone()];
+    let longest = SentMask::default().with_values(&secrets).longest_len();
+    let mut body = shrink.repeat(1000);
+    body.push_str(&"x".repeat(MAX_BODY + longest - 50 - body.len()));
+    body.push_str(&long);
+    body.push_str(&"y".repeat(MAX_BODY));
+    let (masked, truncated) = masked_for_disk(
+        &hand_result(body.into_bytes()),
+        &SentMask::default(),
+        &secrets,
+    );
+    assert!(truncated);
+    let stored = body_of(&masked);
+    assert!(stored.len() <= MAX_BODY);
+    assert!(
+        !contains(&stored, "ZQXWVUTSRP"),
+        "a prefix of the long secret was stored"
+    );
+}

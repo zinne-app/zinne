@@ -186,19 +186,21 @@ fn mask_and_cap(body: &[u8], mask: &SentMask) -> (Vec<u8>, bool) {
                 end -= 1;
             }
             let precut = end < text.len();
+            // A precut can split a secret before masking sees it whole: move
+            // the cut back to that secret's start, again until the cut
+            // splits none (moving it can split one that held the first, a
+            // shorter secret inside a longer one), so no prefix survives.
+            if precut {
+                while let Some(start) = mask.straddle_start(text, end) {
+                    end = start;
+                }
+            }
             let masked = mask.text(&text[..end]);
-            // After a precut, the last `longest` bytes may hold the start of
-            // a secret that was cut off before masking could see it whole.
-            let keep = if precut {
-                masked.len().saturating_sub(longest)
-            } else {
-                masked.len()
-            };
-            let mut end = keep.min(MAX_BODY);
+            let mut end = masked.len().min(MAX_BODY);
             while !masked.is_char_boundary(end) {
                 end -= 1;
             }
-            let cut = end < masked.len();
+            let cut = precut || end < masked.len();
             let mut bytes = masked.into_bytes();
             bytes.truncate(end);
             (bytes, cut)

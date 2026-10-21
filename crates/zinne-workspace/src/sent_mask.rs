@@ -242,6 +242,28 @@ impl SentMask {
         self.values.first().map_or(0, String::len)
     }
 
+    /// The earliest start of a masked value form occurring in `text` that a
+    /// cut at byte `end` would split (it starts before `end` and ends after
+    /// it); `None` when the cut splits no secret.
+    pub fn straddle_start(&self, text: &str, end: usize) -> Option<usize> {
+        let bytes = text.as_bytes();
+        self.values
+            .iter()
+            .filter_map(|v| {
+                let n = v.len();
+                let lo = (end + 1).saturating_sub(n);
+                let hi = (end + n - 1).min(bytes.len());
+                if n < 2 || hi < lo + n {
+                    return None;
+                }
+                bytes[lo..hi]
+                    .windows(n)
+                    .position(|w| w == v.as_bytes())
+                    .map(|p| lo + p)
+            })
+            .min()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.values.is_empty() && self.headers.is_empty()
     }
