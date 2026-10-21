@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# Build Zinne.app (Apple Silicon, ad-hoc signed) and an unsigned .dmg in dist/.
+# Touches nothing outside the repo. The last stdout line is `dmg=<path>`.
+# Needs Xcode Command Line Tools (codesign, vtool, plutil, hdiutil ship with macOS).
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+target=aarch64-apple-darwin
+dist="$root/dist"
+app="$dist/Zinne.app"
+
+version=$(cargo metadata --no-deps --format-version 1 --manifest-path "$root/Cargo.toml" |
+  /usr/bin/python3 -c 'import json, sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "zinne-app"))')
+dmg="$dist/Zinne-$version-arm64.dmg"
+
+if ! rustup target list --installed | grep -qx "$target"; then
+  rustup target add "$target"
+fi
+cargo build --release -p zinne-app --target "$target" --manifest-path "$root/Cargo.toml" >&2
+bin="$root/target/$target/release/zinne"
+
+# Zinne.app
+mkdir -p "$dist"
+rm -rf "$app"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+ditto "$bin" "$app/Contents/MacOS/zinne"
+ditto "$root/assets/icon/zinne.icns" "$app/Contents/Resources/zinne.icns"
+
+# The deployment target the binary was linked with.
+minos=$(vtool -show-build "$app/Contents/MacOS/zinne" | awk '$1 == "minos" { print $2; exit }')
+[ -n "$minos" ] || { echo "bundle-macos: no minos in the binary's build version" >&2; exit 1; }
+
+cat >"$app/Contents/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key>
+	<string>dev.zinne.app</string>
+	<key>CFBundleName</key>
+	<string>Zinne</string>
+	<key>CFBundleDisplayName</key>
+	<string>Zinne</string>
+	<key>CFBundleExecutable</key>
+	<string>zinne</string>
+	<key>CFBundleIconFile</key>
+	<string>zinne</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>$version</string>
+	<key>CFBundleVersion</key>
+	<string>$version</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>$minos</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.developer-tools</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+</dict>
+</plist>
+EOF
+plutil -lint -s "$app/Contents/Info.plist"
+
+codesign --force -s - "$app" >&2
+codesign --verify --strict "$app"
+
+# The .dmg: Zinne.app next to an Applications link.
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+ditto "$app" "$stage/Zinne.app"
+ln -s /Applications "$stage/Applications"
+rm -f "$dmg"
+hdiutil create -quiet -format UDZO -volname Zinne -srcfolder "$stage" "$dmg"
+
+echo "dmg=$dmg"
