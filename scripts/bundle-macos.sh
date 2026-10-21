@@ -1,17 +1,21 @@
 #!/usr/bin/env bash
-# Build Zinne.app (Apple Silicon, ad-hoc signed) and an unsigned .dmg in dist/.
-# Touches nothing outside the repo. The last stdout line is `dmg=<path>`.
+# Build Zinne.app (Apple Silicon, ad-hoc signed) and an unsigned .dmg.
+#   bundle-macos.sh [output dir]   (default: dist/ in the repo)
+# Only the .dmg is written there; the .app is assembled in a temporary
+# directory, so no second Zinne.app shows up in Spotlight or Open With.
+# Touches nothing else outside the repo. The last stdout line is `dmg=<path>`.
 # Needs Xcode Command Line Tools (codesign, vtool, plutil, hdiutil ship with macOS).
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 target=aarch64-apple-darwin
-dist="$root/dist"
-app="$dist/Zinne.app"
+out_dir="${1:-$root/dist}"
 
 version=$(cargo metadata --no-deps --format-version 1 --manifest-path "$root/Cargo.toml" |
   /usr/bin/python3 -c 'import json, sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "zinne-app"))')
-dmg="$dist/Zinne-$version-arm64.dmg"
+mkdir -p "$out_dir"
+out_dir="$(cd "$out_dir" && pwd)"
+dmg="$out_dir/Zinne-$version-arm64.dmg"
 
 if ! rustup target list --installed | grep -qx "$target"; then
   rustup target add "$target"
@@ -19,9 +23,10 @@ fi
 cargo build --release -p zinne-app --target "$target" --manifest-path "$root/Cargo.toml" >&2
 bin="$root/target/$target/release/zinne"
 
-# Zinne.app
-mkdir -p "$dist"
-rm -rf "$app"
+# Zinne.app, staged next to an Applications link: the .dmg's contents.
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+app="$stage/Zinne.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 ditto "$bin" "$app/Contents/MacOS/zinne"
 ditto "$root/assets/icon/zinne.icns" "$app/Contents/Resources/zinne.icns"
@@ -65,10 +70,7 @@ plutil -lint -s "$app/Contents/Info.plist"
 codesign --force -s - "$app" >&2
 codesign --verify --strict "$app"
 
-# The .dmg: Zinne.app next to an Applications link.
-stage=$(mktemp -d)
-trap 'rm -rf "$stage"' EXIT
-ditto "$app" "$stage/Zinne.app"
+# The .dmg.
 ln -s /Applications "$stage/Applications"
 rm -f "$dmg"
 hdiutil create -quiet -format UDZO -volname Zinne -srcfolder "$stage" "$dmg"

@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Build Zinne.app and its .dmg with bundle-macos.sh, then check them.
+# Build Zinne.app and its .dmg with bundle-macos.sh into a temporary directory,
+# then check the app inside the mounted .dmg (what ships). dist/ is never
+# touched, so the .dmg a released cask points to keeps its sha256.
 # Needs an unlocked screen: the last checks start the bundled binary.
 # Prints `ok: <name>` per check and stops at the first `FAIL: <name>: <detail>`.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
-app="$root/dist/Zinne.app"
 startup_timeout=30
 
 fail() { # <name> <detail>
@@ -13,14 +14,54 @@ fail() { # <name> <detail>
   exit 1
 }
 ok() { echo "ok: $1"; }
+digest() { # <file> -> sha256, or "none"
+  if [ -e "$1" ]; then shasum -a 256 "$1" | awk '{ print $1 }'; else echo none; fi
+}
 
 version=$(cargo metadata --no-deps --format-version 1 --manifest-path "$root/Cargo.toml" |
   /usr/bin/python3 -c 'import json, sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "zinne-app"))')
 
-out=$("$root/scripts/bundle-macos.sh") || fail bundle "bundle-macos.sh exited $?"
+tmp=$(mktemp -d)
+mnt="$tmp/mnt"
+out_dir="$tmp/out"
+mkdir "$mnt"
+pid=
+cleanup() {
+  [ -n "$pid" ] && kill -9 "$pid" 2>/dev/null
+  hdiutil detach -quiet "$mnt" 2>/dev/null || true
+  rm -rf "$tmp"
+}
+trap cleanup EXIT
+
+dist_dmg="$root/dist/Zinne-$version-arm64.dmg"
+dist_before=$(digest "$dist_dmg")
+
+out=$("$root/scripts/bundle-macos.sh" "$out_dir") || fail bundle "bundle-macos.sh exited $?"
 dmg=$(printf '%s\n' "$out" | tail -n 1)
 [[ "$dmg" == dmg=* ]] || fail bundle "last line is not dmg=<path>: $dmg"
 dmg=${dmg#dmg=}
+
+# dmg_name
+[ "$dmg" = "$out_dir/Zinne-$version-arm64.dmg" ] || fail dmg_name "$dmg"
+[ -f "$dmg" ] || fail dmg_name "$dmg does not exist"
+ok dmg_name
+
+# no_app_left: a Zinne.app outside the .dmg would show up in Spotlight next to the installed one.
+[ ! -e "$out_dir/Zinne.app" ] || fail no_app_left "Zinne.app left in the output directory"
+ok no_app_left
+
+# dist_untouched
+[ "$(digest "$dist_dmg")" = "$dist_before" ] || fail dist_untouched "$dist_dmg changed"
+[ ! -e "$root/dist/Zinne.app" ] || fail dist_untouched "dist/Zinne.app exists"
+ok dist_untouched
+
+# dmg_contents
+hdiutil attach -quiet -nobrowse -readonly -mountpoint "$mnt" "$dmg" || fail dmg_contents "hdiutil attach failed"
+app="$mnt/Zinne.app"
+[ -d "$app" ] || fail dmg_contents "no Zinne.app inside"
+[ -L "$mnt/Applications" ] || fail dmg_contents "Applications is not a symlink"
+[ "$(readlink "$mnt/Applications")" = /Applications ] || fail dmg_contents "Applications points elsewhere"
+ok dmg_contents
 
 # layout
 [ -f "$app/Contents/Info.plist" ] || fail layout "no Contents/Info.plist"
@@ -58,27 +99,6 @@ ok arch
 codesign --verify --strict "$app" 2>/dev/null || fail signature "codesign --verify --strict failed"
 ok signature
 
-# dmg_name
-[[ "$dmg" == */dist/Zinne-"$version"-arm64.dmg ]] || fail dmg_name "$dmg"
-[ -f "$dmg" ] || fail dmg_name "$dmg does not exist"
-ok dmg_name
-
-# dmg_contents
-tmp=$(mktemp -d)
-mnt="$tmp/mnt"
-mkdir "$mnt"
-cleanup() {
-  hdiutil detach -quiet "$mnt" 2>/dev/null || true
-  rm -rf "$tmp"
-}
-trap cleanup EXIT
-hdiutil attach -quiet -nobrowse -readonly -mountpoint "$mnt" "$dmg" || fail dmg_contents "hdiutil attach failed"
-[ -x "$mnt/Zinne.app/Contents/MacOS/zinne" ] || fail dmg_contents "no Zinne.app inside"
-[ -L "$mnt/Applications" ] || fail dmg_contents "Applications is not a symlink"
-[ "$(readlink "$mnt/Applications")" = /Applications ] || fail dmg_contents "Applications points elsewhere"
-hdiutil detach -quiet "$mnt" || fail dmg_contents "hdiutil detach failed"
-ok dmg_contents
-
 # startup
 home="$tmp/home"
 mkdir "$home"
@@ -91,8 +111,9 @@ pid=$!
 waited=0
 while kill -0 "$pid" 2>/dev/null; do
   if [ "$waited" -ge "$startup_timeout" ]; then
-    kill "$pid" 2>/dev/null || true
+    kill -9 "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
+    pid=
     fail startup "no frame within $startup_timeout s (screen locked or no display?)"
   fi
   sleep 1
@@ -100,6 +121,7 @@ while kill -0 "$pid" 2>/dev/null; do
 done
 status=0
 wait "$pid" || status=$?
+pid=
 [ "$status" -eq 0 ] || fail startup "exited $status: $(tail -n 5 "$log")"
 grep -Eq '^startup_ms=[0-9]+$' "$log" || fail startup "no startup_ms line: $(tail -n 5 "$log")"
 ok startup

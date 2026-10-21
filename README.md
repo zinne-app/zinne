@@ -49,7 +49,7 @@ An app opened from Finder, the Dock or Spotlight doesn't get your shell's enviro
 
 Keep the `.dmg` the cask points to in `dist/` until you've installed or upgraded. Older ones can be deleted.
 
-`scripts/check-bundle.sh` builds the bundle and checks it: layout, `Info.plist`, arm64, the signature, the `.dmg` contents, and a startup run under a throwaway home folder. It needs an unlocked screen. `scripts/test-update-cask.sh` tests the cask updates against throwaway taps.
+`scripts/check-bundle.sh` builds the bundle into a temporary directory, so `dist/` is never touched, and checks the app inside the mounted `.dmg`: layout, `Info.plist`, arm64, the signature, and a startup run under a throwaway home folder. It needs an unlocked screen. `scripts/test-update-cask.sh` tests the cask updates against throwaway taps.
 
 ## Default keys
 
