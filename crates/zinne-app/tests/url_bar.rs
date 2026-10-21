@@ -14,7 +14,7 @@ use gpui_kit::{
 use tempfile::TempDir;
 use zinne_app::actions::keymap;
 use zinne_app::model::{ModelEvent, RunnerGlobal, WorkspaceModel};
-use zinne_app::request::url_bar::{UrlBar, chip_color, source_label};
+use zinne_app::request::url_bar::{UrlBar, chip_color, highlight_color, source_label};
 use zinne_app::shell::Shell;
 use zinne_app::theme::load_themes;
 use zinne_core::collection::RelPath;
@@ -736,4 +736,37 @@ fn path_chips_show_raw_values(cx: &mut TestAppContext) {
         label(&mut s, ("path-chip", 1usize)).as_deref(),
         Some(":k (empty)")
     );
+}
+
+#[gpui_kit::test]
+fn url_colours_vars_and_path_params(cx: &mut TestAppContext) {
+    let mut s = open(cx, false);
+    let t = open_tab(&mut s, "users/list.toml");
+    let url = "http://h:8080/u/:id/:k/{{baseUrl}}/{{nope}}?q=:x";
+    type_url(&mut s, url);
+    s.model.update(s.vcx, |m, cx| {
+        m.ws.update_draft(t, |r| r.path_params[0].value = "7".into());
+        cx.notify();
+    });
+    s.vcx.run_until_parked();
+
+    // Left to right; the port and the query's `:x` are not params.
+    let spans = s.vcx.update(|_, cx| s.url_bar.read(cx).url_highlights(cx));
+    let spans: Vec<(&str, bool)> = spans
+        .iter()
+        .map(|(r, bad)| (&url[r.clone()], *bad))
+        .collect();
+    assert_eq!(
+        spans,
+        [
+            (":id", false),
+            (":k", true),
+            ("{{baseUrl}}", false),
+            ("{{nope}}", true)
+        ]
+    );
+    s.vcx.update(|_, cx| {
+        assert_eq!(highlight_color(true, cx), cx.theme().danger);
+        assert_eq!(highlight_color(false, cx), cx.theme().primary);
+    });
 }

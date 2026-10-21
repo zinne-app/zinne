@@ -1,11 +1,13 @@
 //! The URL bar of the active tab: method select, URL input, Send/Cancel, and
 //! the variables strip with one chip per `{{var}}` in the URL. A cURL command
-//! pasted into the URL field replaces the tab's draft (see `curl.rs`).
+//! pasted into the URL field replaces the tab's draft (see `curl.rs`). The
+//! field colours each `{{var}}` and `:param` the way its chip reads.
 
 use std::collections::HashSet;
+use std::ops::Range;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState, TextDecoration};
 use gpui_kit::component::searchable_list::{
     SearchableListChange, SearchableListDelegate, SearchableListItem,
 };
@@ -15,13 +17,13 @@ use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, IndexPath, Sizable as _, h_flex, v_flex,
 };
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, Focusable as _, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Task, TestSupportExt as _, Window, div, prelude::FluentBuilder as _,
-    px,
+    App, AppContext as _, Context, Entity, Focusable as _, HighlightStyle, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, Window,
+    div, prelude::FluentBuilder as _, px,
 };
 use zinne_core::model::{KeyValue, Method};
-use zinne_core::path_params::path_param_rows;
+use zinne_core::path_params::{path_param_refs, path_param_rows};
 use zinne_core::vars::VarSource;
 use zinne_workspace::env_edit::VarChip;
 use zinne_workspace::sent_mask::MASK;
@@ -200,6 +202,16 @@ pub fn chip_color(view: &ChipView, cx: &App) -> Hsla {
     }
 }
 
+/// The colour of a `{{var}}` or `:param` in the URL field: the danger colour
+/// when unresolved or empty, else the primary colour.
+pub fn highlight_color(unresolved: bool, cx: &App) -> Hsla {
+    if unresolved {
+        cx.theme().danger
+    } else {
+        cx.theme().primary
+    }
+}
+
 pub struct UrlBar {
     model: Entity<WorkspaceModel>,
     method: Entity<SelectState<MethodList>>,
@@ -294,6 +306,29 @@ impl UrlBar {
             .collect()
     }
 
+    /// Each `{{var}}` and path `:param` of the URL, left to right, with
+    /// whether it is unresolved (a param: whether its value is empty).
+    pub fn url_highlights(&self, cx: &App) -> Vec<(Range<usize>, bool)> {
+        let ws = &self.model.read(cx).ws;
+        let Some(draft) = self.shown.and_then(|t| ws.tab(t)).map(|t| &t.draft) else {
+            return Vec::new();
+        };
+        let rows = path_param_rows(&draft.url, &draft.path_params);
+        let params = path_param_refs(&draft.url).into_iter().map(|r| {
+            let empty = rows
+                .iter()
+                .any(|kv| kv.name == r.name && kv.value.is_empty());
+            (r.range, empty)
+        });
+        let vars = self
+            .chips
+            .iter()
+            .map(|c| (c.range.clone(), c.value.is_none()));
+        let mut spans: Vec<_> = params.chain(vars).collect();
+        spans.sort_by_key(|(r, _)| r.start);
+        spans
+    }
+
     /// Whether the URL input holds focus.
     pub fn url_focused(&self, window: &Window, cx: &App) -> bool {
         self.url.focus_handle(cx).contains_focused(window, cx)
@@ -311,6 +346,8 @@ impl UrlBar {
         let Some(tab) = ws.active_tab().and_then(|t| ws.tab(t)) else {
             self.shown = None;
             self.chips.clear();
+            self.url
+                .update(cx, |s, cx| s.set_text_decorations(Vec::new(), cx));
             return;
         };
         let (id, url, method) = (tab.id, tab.draft.url.clone(), tab.draft.method.clone());
@@ -323,6 +360,19 @@ impl UrlBar {
         if switched || self.url.read(cx).value() != url {
             self.url.update(cx, |s, cx| s.set_value(url, window, cx));
         }
+        let decorations = self
+            .url_highlights(cx)
+            .into_iter()
+            .map(|(range, unresolved)| {
+                let style = HighlightStyle {
+                    color: Some(highlight_color(unresolved, cx)),
+                    ..Default::default()
+                };
+                TextDecoration::new(range, style)
+            })
+            .collect();
+        self.url
+            .update(cx, |s, cx| s.set_text_decorations(decorations, cx));
         if switched || self.method_text(cx).as_deref() != Some(method.as_str()) {
             let custom = matches!(method, Method::Custom(_)).then_some(method.as_str());
             let list = MethodList::new(custom);

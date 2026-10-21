@@ -51,3 +51,8 @@ axum-server = { version = "0.8.0", features = ["tls-rustls"] }
 rcgen = "0.14.10"
 tempfile = "3.27.0"
 pretty_assertions = "1.4.1"
+
+# gpui-base with `InputState::set_text_decorations`, so the URL bar can colour
+# its `{{vars}}` and `:params` (see vendor/gpui-base, "Zinne patch").
+[patch.crates-io]
+gpui-base = { path = "vendor/gpui-base" }
