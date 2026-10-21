@@ -24,6 +24,33 @@ Building on Linux needs these packages (Debian/Ubuntu names):
 sudo apt-get install -y pkg-config libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libfontconfig-dev libfreetype-dev
 ```
 
+## Installing on macOS
+
+Zinne installs through a local Homebrew tap, from a `.dmg` built on your own Mac. The build is for Apple Silicon only and isn't signed with a Developer ID (it's ad-hoc signed). The cask installs the app into `~/Applications`, so no `sudo` is needed, and removes the quarantine flag Homebrew sets, so Gatekeeper doesn't block it.
+
+One-time setup:
+
+```sh
+scripts/release-local.sh                  # builds dist/Zinne-<version>-arm64.dmg, creates the tap
+brew tap zinne-app/zinne ~/homebrew-zinne
+brew trust --cask zinne-app/zinne/zinne      # Homebrew 7 refuses casks from untrusted taps
+brew install --cask zinne
+```
+
+The cask also links a `zinne` command into Homebrew's `bin`. `brew uninstall --cask zinne` removes the app and the command. `brew uninstall --zap --cask zinne` also deletes `~/.config/zinne` (settings) and `~/.local/share/zinne` (history).
+
+An app opened from Finder, the Dock or Spotlight doesn't get your shell's environment variables. `ZINNE_OPEN`, `XDG_CONFIG_HOME`/`XDG_DATA_HOME` and `HTTP(S)_PROXY`/`NO_PROXY` only take effect when you start it with the `zinne` command. The "System" proxy setting reads only those variables, not the macOS proxy settings or PAC files, so an app opened from the Dock connects directly.
+
+### Releasing
+
+1. Bump `version` in the root `Cargo.toml`. Homebrew won't upgrade to a version it already has.
+2. Run `scripts/release-local.sh`. It refuses a version already in the cask, or a tap with uncommitted changes, before it builds anything. `--force` overwrites the cask's current version. `ZINNE_TAP_DIR` points it at another tap (default `~/homebrew-zinne`). It commits the cask in the tap and never pushes.
+3. Run `brew upgrade --cask zinne`. Homebrew warns that "zinne's signer changed so macOS may prompt at next launch". Every ad-hoc build has a new signature, and the app still opens.
+
+Keep the `.dmg` the cask points to in `dist/` until you've installed or upgraded. Older ones can be deleted.
+
+`scripts/check-bundle.sh` builds the bundle and checks it: layout, `Info.plist`, arm64, the signature, the `.dmg` contents, and a startup run under a throwaway home folder. It needs an unlocked screen. `scripts/test-update-cask.sh` tests the cask updates against throwaway taps.
+
 ## Default keys
 
 On Linux, Ctrl replaces ⌘. Every command, including those without a key, is in the command palette.

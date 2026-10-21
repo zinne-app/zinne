@@ -59,8 +59,16 @@ cask "zinne" do
 
   depends_on arch: :arm64
 
-  app "Zinne.app"
-  binary "#{appdir}/Zinne.app/Contents/MacOS/zinne"
+  # ~/Applications: copying into /Applications needs sudo on the owner's Mac.
+  app "Zinne.app", target: "~/Applications/Zinne.app"
+  binary "#{Dir.home}/Applications/Zinne.app/Contents/MacOS/zinne"
+
+  # Homebrew quarantines the download; an ad-hoc signed app is then blocked.
+  postflight_steps do
+    run "/usr/bin/xattr",
+        args:           ["-dr", "com.apple.quarantine", "#{Dir.home}/Applications/Zinne.app"],
+        writable_paths: ["#{Dir.home}/Applications/Zinne.app"]
+  end
 
   zap trash: [
     "~/.config/zinne",
@@ -235,7 +243,17 @@ t_check_refuses_before_a_build() {
   pass $c
 }
 
+t_template_clears_quarantine() {
+  local c=template_clears_quarantine
+  setup $c
+  run 0.9.0 "$(fake_dmg 0.9.0 one)"
+  check $c "exit 0" test "$status" -eq 0 || return
+  check $c "postflight clears quarantine" grep -q '"-dr", "com.apple.quarantine", "#{Dir.home}/Applications/Zinne.app"' "$tap/Casks/zinne.rb" || return
+  pass $c
+}
+
 t_missing_tap_is_created
+t_template_clears_quarantine
 t_check_refuses_before_a_build
 t_update_bumps_three_lines
 t_same_version_same_sha_is_noop

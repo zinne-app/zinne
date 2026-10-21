@@ -108,8 +108,16 @@ $url_line
 
   depends_on arch: :arm64
 
-  app "Zinne.app"
-  binary "#{appdir}/Zinne.app/Contents/MacOS/zinne"
+  # ~/Applications: copying into /Applications needs sudo on the owner's Mac.
+  app "Zinne.app", target: "~/Applications/Zinne.app"
+  binary "#{Dir.home}/Applications/Zinne.app/Contents/MacOS/zinne"
+
+  # Homebrew quarantines the download; an ad-hoc signed app is then blocked.
+  postflight_steps do
+    run "/usr/bin/xattr",
+        args:           ["-dr", "com.apple.quarantine", "#{Dir.home}/Applications/Zinne.app"],
+        writable_paths: ["#{Dir.home}/Applications/Zinne.app"]
+  end
 
   zap trash: [
     "~/.config/zinne",
