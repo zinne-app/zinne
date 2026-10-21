@@ -222,3 +222,23 @@ fn json_slash_escaped_form_is_masked() {
     let echoed = r#"{"k":"a\/b\/SECRET"}"#;
     assert_eq!(mask.text(echoed), format!(r#"{{"k":"{MASK}"}}"#));
 }
+
+/// Two secrets that overlap in the text are both masked whole: masking the
+/// longer one first must not leave the start of the shorter one behind.
+#[test]
+fn overlapping_secrets_leave_no_fragment() {
+    let mask = SentMask::default().with_values(&[
+        "PREFIX-SECRET-1".to_string(),
+        "SECRET-1-TAIL-LONGER".to_string(),
+    ]);
+    let out = mask.text("a PREFIX-SECRET-1-TAIL-LONGER b");
+    assert_eq!(out, format!("a {MASK} b"));
+}
+
+/// A secret that overlaps itself (`aaa` in `aaaa`) is masked over the whole
+/// run, not left with a trailing piece.
+#[test]
+fn self_overlapping_secret_masks_the_whole_run() {
+    let mask = SentMask::default().with_values(&["aaa".to_string()]);
+    assert_eq!(mask.text("x aaaa y"), format!("x {MASK} y"));
+}

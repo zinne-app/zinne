@@ -3,6 +3,7 @@
 //! however the draft or environment changes afterwards.
 
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::path::Path;
 
 use zinne_core::collection::{Collection, RelPath};
@@ -242,26 +243,42 @@ impl SentMask {
         self.values.first().map_or(0, String::len)
     }
 
-    /// The earliest start of a masked value form occurring in `text` that a
-    /// cut at byte `end` would split (it starts before `end` and ends after
-    /// it); `None` when the cut splits no secret.
+    /// Where a cut at byte `end` of `text` would split a secret (a joined
+    /// run of overlapping value forms that starts before `end` and ends
+    /// after it), the start of that run; `None` when the cut splits none.
     pub fn straddle_start(&self, text: &str, end: usize) -> Option<usize> {
-        let bytes = text.as_bytes();
-        self.values
-            .iter()
-            .filter_map(|v| {
-                let n = v.len();
-                let lo = (end + 1).saturating_sub(n);
-                let hi = (end + n - 1).min(bytes.len());
-                if n < 2 || hi < lo + n {
-                    return None;
-                }
-                bytes[lo..hi]
-                    .windows(n)
-                    .position(|w| w == v.as_bytes())
-                    .map(|p| lo + p)
-            })
-            .min()
+        let mut hi = (end + self.longest_len()).min(text.len());
+        while !text.is_char_boundary(hi) {
+            hi += 1;
+        }
+        self.secret_ranges(&text[..hi])
+            .into_iter()
+            .find(|r| r.start < end && end < r.end)
+            .map(|r| r.start)
+    }
+
+    /// The byte ranges of `text` holding a value form, every occurrence
+    /// counted (overlapping ones too) and overlapping ones joined, in order,
+    /// so masking a range never leaves part of a secret beside it.
+    fn secret_ranges(&self, text: &str) -> Vec<Range<usize>> {
+        let mut found = Vec::new();
+        for v in &self.values {
+            let mut from = 0;
+            while let Some(i) = text[from..].find(v.as_str()) {
+                let start = from + i;
+                found.push(start..start + v.len());
+                from = start + text[start..].chars().next().map_or(1, char::len_utf8);
+            }
+        }
+        found.sort_by_key(|r| r.start);
+        let mut joined: Vec<Range<usize>> = Vec::new();
+        for r in found {
+            match joined.last_mut() {
+                Some(last) if r.start < last.end => last.end = last.end.max(r.end),
+                _ => joined.push(r),
+            }
+        }
+        joined
     }
 
     pub fn is_empty(&self) -> bool {
@@ -270,12 +287,18 @@ impl SentMask {
 
     /// `text` with every secret value replaced by [`MASK`].
     pub fn text(&self, text: &str) -> String {
-        let mut out = text.to_string();
-        for v in &self.values {
-            if out.contains(v.as_str()) {
-                out = out.replace(v.as_str(), MASK);
-            }
+        let ranges = self.secret_ranges(text);
+        if ranges.is_empty() {
+            return text.to_string();
         }
+        let mut out = String::with_capacity(text.len());
+        let mut at = 0;
+        for r in ranges {
+            out.push_str(&text[at..r.start]);
+            out.push_str(MASK);
+            at = r.end;
+        }
+        out.push_str(&text[at..]);
         out
     }
 

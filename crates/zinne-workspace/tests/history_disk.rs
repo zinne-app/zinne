@@ -613,3 +613,54 @@ fn precut_half_of_a_secret_holding_another_secret_is_not_kept() {
         "a prefix of the long secret was stored"
     );
 }
+
+/// A secret that ends before the first cut but overlaps another secret the
+/// cut splits: neither may leave a fragment.
+#[test]
+fn precut_split_chain_of_overlapping_secrets_leaves_no_fragment() {
+    let first = format!("FIRSTSECRET{}", "q".repeat(40));
+    let second = format!("{}SECONDSECRET{}", "q".repeat(30), "z".repeat(40));
+    let secrets = vec![first.clone(), second.clone()];
+    let longest = SentMask::default().with_values(&secrets).longest_len();
+    let shrink = "QWERTYUIOP".repeat(10);
+    let mut all = secrets.clone();
+    all.push(shrink.clone());
+    // `first` then `second` overlapping on their shared `q`s, the cut landing
+    // inside `second` after `first` has ended.
+    let joined = format!(
+        "FIRSTSECRET{}SECONDSECRET{}",
+        "q".repeat(40),
+        "z".repeat(40)
+    );
+    assert!(joined.contains(&first) && joined.contains(&second));
+    let mut body = shrink.repeat(1000);
+    let first_end = MAX_BODY + longest - 20;
+    body.push_str(&"x".repeat(first_end - first.len() - body.len()));
+    body.push_str(&joined);
+    body.push_str(&"y".repeat(MAX_BODY));
+    let (masked, truncated) =
+        masked_for_disk(&hand_result(body.into_bytes()), &SentMask::default(), &all);
+    assert!(truncated);
+    let stored = body_of(&masked);
+    assert!(
+        !contains(&stored, "FIRSTSE"),
+        "a fragment of the first secret was stored"
+    );
+    assert!(
+        !contains(&stored, "SECONDSE"),
+        "a fragment of the second secret was stored"
+    );
+}
+
+/// A long run of a self-overlapping secret past the cap is handled in one
+/// step and masks to one mark, not walked back byte by byte.
+#[test]
+fn long_run_of_a_self_overlapping_secret_is_fast() {
+    let body = "a".repeat(3 * MAX_BODY).into_bytes();
+    let secrets = vec!["aaa".to_string()];
+    let started = std::time::Instant::now();
+    let (masked, truncated) = masked_for_disk(&hand_result(body), &SentMask::default(), &secrets);
+    assert!(truncated);
+    assert!(!contains(&body_of(&masked), "aa"));
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+}
