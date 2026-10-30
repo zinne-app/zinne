@@ -6,7 +6,7 @@
 //! Enter, through the model's disk-op queue, so files are written off the UI
 //! thread.
 
-use crate::ui::dialog::{DialogSize, done_footer};
+use crate::ui::dialog::{DialogSize, done_action_footer};
 use crate::ui::empty::empty_state;
 use std::cell::Cell;
 
@@ -128,7 +128,15 @@ impl EnvEditor {
                 .title(message_element("env-title", "Environments".into()))
                 .w(DialogSize::L.width())
                 .child(view.clone())
-                .footer(done_footer())
+                .footer(done_action_footer())
+                // Done closes the dialog itself, once any name typed lands.
+                .on_ok({
+                    let view = view.clone();
+                    move |_, window, cx| {
+                        view.update(cx, |e, cx| e.done(window, cx));
+                        false
+                    }
+                })
         });
         Some(editor)
     }
@@ -157,6 +165,8 @@ impl EnvEditor {
                 }
             }),
         ];
+        let this = cx.entity().downgrade();
+        model.update(cx, |m, _| m.env_dialog_opened(c, this.into()));
         let open = model.read(cx).ws.collection(c);
         let scopes = scopes_of(open);
         let active = open

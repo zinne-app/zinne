@@ -186,6 +186,8 @@ pub(super) struct NameEdit {
     error: Option<EnvNameError>,
     /// The edit committed, until its result comes back.
     committing: Option<EnvEdit>,
+    /// Done was clicked: the dialog closes once the name lands.
+    close_when_done: bool,
     _subscription: Subscription,
 }
 
@@ -518,6 +520,7 @@ impl EnvEditor {
             input,
             error: None,
             committing: None,
+            close_when_done: false,
             _subscription: subscription,
         });
         cx.notify();
@@ -543,6 +546,17 @@ impl EnvEditor {
             self.close_name(false, window, cx);
         } else {
             self.commit_name(window, cx);
+        }
+    }
+
+    /// Done was clicked: close the dialog. A name in the field is committed
+    /// first, as on blur (spec §5), and the dialog closes once it lands; a
+    /// refused name keeps the field, and the dialog, open.
+    pub(super) fn done(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.blur_name(window, cx);
+        match &mut self.name_edit {
+            Some(edit) => edit.close_when_done = edit.committing.is_some(),
+            None => window.close_dialog(cx),
         }
     }
 
@@ -637,10 +651,14 @@ impl EnvEditor {
             return;
         }
         edit.committing = None;
+        let close_dialog = std::mem::take(&mut edit.close_when_done);
         match result {
             Ok(()) => {
                 self.name_edit = None;
                 self.op_error = None;
+                if close_dialog {
+                    return window.close_dialog(cx);
+                }
                 self.show_named(done, window, cx);
             }
             Err(WorkspaceError::EnvName(error)) => {

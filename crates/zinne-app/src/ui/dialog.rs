@@ -72,6 +72,16 @@ pub fn done_footer() -> DialogFooter {
     )
 }
 
+/// Done, for a dialog whose `on_ok` decides whether it closes yet.
+pub fn done_action_footer() -> DialogFooter {
+    DialogFooter::new().child(
+        div()
+            .id("dialog-done")
+            .test_support()
+            .child(DialogAction::new().child(Button::new("done").label("Done"))),
+    )
+}
+
 /// Cancel, then a danger button `ok` that confirms.
 pub fn confirm_footer(ok: &'static str) -> impl IntoElement {
     DialogFooter::new()

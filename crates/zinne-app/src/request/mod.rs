@@ -135,24 +135,27 @@ impl TabBar {
                 }
             }
             ModelEvent::RunFailed { message, .. } => format!("The request failed: {message}"),
-            // The Environments dialog notes what went wrong with its own
-            // operations: a refused name under its field, a failed write at
-            // the top of its right pane.
             ModelEvent::EnvEditFinished {
-                result: Err(WorkspaceError::EnvName(_)),
-                ..
-            }
-            | ModelEvent::EnvEditFinished {
-                edit:
-                    EnvEdit::AddEnvironment { .. }
-                    | EnvEdit::RenameEnvironment { .. }
-                    | EnvEdit::DuplicateEnvironment { .. }
-                    | EnvEdit::DeleteEnvironment { .. }
-                    | EnvEdit::MoveEnvironment { .. }
-                    | EnvEdit::RemoveLeftovers { .. },
-                ..
-            } => return,
-            ModelEvent::EnvEditFinished { result: Err(e), .. } => {
+                collection,
+                edit,
+                result: Err(e),
+            } => {
+                // The Environments dialog, while open, notes what went wrong
+                // with its own operations: a refused name under its field, a
+                // failed write at the top of its right pane.
+                let noted = matches!(e, WorkspaceError::EnvName(_))
+                    || matches!(
+                        edit,
+                        EnvEdit::AddEnvironment { .. }
+                            | EnvEdit::RenameEnvironment { .. }
+                            | EnvEdit::DuplicateEnvironment { .. }
+                            | EnvEdit::DeleteEnvironment { .. }
+                            | EnvEdit::MoveEnvironment { .. }
+                            | EnvEdit::RemoveLeftovers { .. }
+                    );
+                if noted && self.model.read(cx).env_dialog_open(*collection) {
+                    return;
+                }
                 format!("Couldn't change variables: {e}")
             }
             ModelEvent::RuntimeSaveFailed { error, .. } => {

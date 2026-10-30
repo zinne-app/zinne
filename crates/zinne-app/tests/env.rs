@@ -1126,6 +1126,99 @@ fn blur_commits_valid_and_keeps_invalid(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn done_commits_valid_name_and_keeps_invalid(cx: &mut TestAppContext) {
+    let mut s = open(cx, "", false);
+    start_add(&mut s, "qa");
+    click(&mut s, "dialog-done");
+    draw(&mut s);
+    assert!(exists(&s, "environments/qa.toml"));
+    assert!(!dialog_open(&mut s));
+
+    // A refused name keeps the field, and the dialog, open with its note.
+    start_add(&mut s, "LOCAL");
+    click(&mut s, "dialog-done");
+    draw(&mut s);
+    assert!(dialog_open(&mut s));
+    assert_eq!(name_field(&mut s), Some(NameField::Add));
+    assert_eq!(
+        name_error(&mut s).as_deref(),
+        Some("An environment named “LOCAL” already exists.")
+    );
+    assert_eq!(label(&mut s, "notification-message"), None);
+    // Fixed, Done commits it and closes.
+    s.vcx.simulate_keystrokes("cmd-a");
+    s.vcx.simulate_input("prod");
+    s.vcx.run_until_parked();
+    click(&mut s, "dialog-done");
+    draw(&mut s);
+    assert!(exists(&s, "environments/prod.toml"));
+    assert!(!dialog_open(&mut s));
+}
+
+#[gpui_kit::test]
+fn done_closes_an_empty_add_and_an_unchanged_rename(cx: &mut TestAppContext) {
+    let mut s = open(cx, "", false);
+    start_add(&mut s, "");
+    click(&mut s, "dialog-done");
+    draw(&mut s);
+    assert!(!dialog_open(&mut s));
+
+    press(&mut s, CommandId::EditEnvironment);
+    with_editor(&mut s, |e, window, cx| {
+        e.start_rename("staging", window, cx)
+    });
+    click(&mut s, "dialog-done");
+    draw(&mut s);
+    assert!(!dialog_open(&mut s));
+    let envs = fs::read_dir(s.dir.path().join("environments")).unwrap();
+    assert_eq!(envs.count(), 2);
+}
+
+#[gpui_kit::test]
+fn env_op_failure_without_the_dialog_is_toasted(cx: &mut TestAppContext) {
+    let mut s = open(cx, "", false);
+    let c = s.c;
+    // Refused by name, with no field to show the note under.
+    s.model.update(s.vcx, |m, cx| {
+        let edit = EnvEdit::AddEnvironment {
+            name: "local".into(),
+        };
+        m.queue_env_edit(c, edit, cx);
+    });
+    s.vcx.run_until_parked();
+    assert_eq!(
+        label(&mut s, "notification-message").as_deref(),
+        Some("Couldn't change variables: An environment named “local” already exists.")
+    );
+}
+
+#[gpui_kit::test]
+fn delete_failing_after_the_dialog_closed_is_toasted(cx: &mut TestAppContext) {
+    let mut s = open(cx, "", false);
+    press(&mut s, CommandId::EditEnvironment);
+    let external = format!(
+        "{}# edited elsewhere\n",
+        read(&s, "environments/local.toml")
+    );
+    fs::write(s.dir.path().join("environments/local.toml"), &external).unwrap();
+    s.vcx.simulate_keystrokes("escape");
+    s.vcx.run_until_parked();
+    draw(&mut s);
+    assert!(!dialog_open(&mut s));
+    let c = s.c;
+    s.model.update(s.vcx, |m, cx| {
+        let edit = EnvEdit::DeleteEnvironment {
+            name: "local".into(),
+        };
+        m.queue_env_edit(c, edit, cx);
+    });
+    s.vcx.run_until_parked();
+    let toast = label(&mut s, "notification-message").unwrap_or_default();
+    assert!(toast.starts_with("Couldn't change variables: "), "{toast}");
+    assert_eq!(read(&s, "environments/local.toml"), external);
+}
+
+#[gpui_kit::test]
 fn blur_on_empty_add_cancels(cx: &mut TestAppContext) {
     let mut s = open(cx, "", false);
     start_add(&mut s, "");
@@ -1196,6 +1289,35 @@ fn remove_leftovers_link_clears_and_allows_add(cx: &mut TestAppContext) {
     assert!(exists(&s, "environments/qa.toml"));
     assert_eq!(name_field(&mut s), None);
     assert_eq!(selected_scope(&mut s), VarScope::Environment("qa".into()));
+}
+
+#[gpui_kit::test]
+fn remove_leftovers_link_removes_them_by_their_name_on_disk(cx: &mut TestAppContext) {
+    let mut s = open(cx, "", false);
+    fs::write(
+        s.dir.path().join(".local/secrets/qa.toml"),
+        "token = \"old\"\n",
+    )
+    .unwrap();
+    let c = s.c;
+    s.model
+        .update(s.vcx, |m, cx| m.queue_reload(c, Vec::new(), cx));
+    s.vcx.run_until_parked();
+    start_add(&mut s, "QA");
+    enter(&mut s);
+    assert_eq!(
+        name_error(&mut s).as_deref(),
+        Some("Leftover files for “qa” exist from an earlier environment.")
+    );
+    click(&mut s, "env-remove-leftovers");
+    draw(&mut s);
+    assert!(label(&mut s, "env-op-error").is_none());
+    assert_eq!(name_error(&mut s), None);
+    let secrets = fs::read_dir(s.dir.path().join(".local/secrets")).unwrap();
+    assert_eq!(secrets.count(), 1);
+    enter(&mut s);
+    assert!(exists(&s, "environments/QA.toml"));
+    assert_eq!(name_field(&mut s), None);
 }
 
 #[gpui_kit::test]

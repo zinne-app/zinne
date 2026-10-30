@@ -7,7 +7,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use gpui_kit::{AppContext as _, AsyncApp, Context, EventEmitter, Global, Task, WeakEntity};
+use gpui_kit::{
+    AnyWeakEntity, AppContext as _, AsyncApp, Context, EventEmitter, Global, Task, WeakEntity,
+};
 use zinne_core::collection::{Collection, Folder, LoadError, Node, RelPath};
 use zinne_history::Owner;
 use zinne_openapi::{ApplySummary, Choices, SyncPlan};
@@ -54,6 +56,9 @@ pub struct WorkspaceModel {
     /// The one task waiting for queued history inserts to land is running,
     /// so sends in flight share it instead of each holding a thread.
     history_waiting: bool,
+    /// The Environments dialogs opened, by collection; one is open while
+    /// its view is alive.
+    env_dialogs: Vec<(CollectionId, AnyWeakEntity)>,
 }
 
 /// How far quitting got.
@@ -256,6 +261,7 @@ impl WorkspaceModel {
             secret_copy_confirmed: false,
             history_pending: false,
             history_waiting: false,
+            env_dialogs: Vec::new(),
         }
     }
 
@@ -373,6 +379,20 @@ impl WorkspaceModel {
     pub fn queue_save_as(&mut self, tab: TabId, path: RelPath, cx: &mut Context<Self>) {
         self.disk_ops.push_back(DiskOp::SaveAs(tab, path));
         self.next_disk_op(cx);
+    }
+
+    /// An Environments dialog for collection `c` opened, showing `view`.
+    pub fn env_dialog_opened(&mut self, c: CollectionId, view: AnyWeakEntity) {
+        self.env_dialogs.retain(|(_, v)| v.upgrade().is_some());
+        self.env_dialogs.push((c, view));
+    }
+
+    /// An Environments dialog for collection `c` is open, to report its
+    /// operations' failures itself.
+    pub fn env_dialog_open(&self, c: CollectionId) -> bool {
+        self.env_dialogs
+            .iter()
+            .any(|(id, v)| *id == c && v.upgrade().is_some())
     }
 
     /// Queue an edit of collection `c`'s variables. Its files are written off
