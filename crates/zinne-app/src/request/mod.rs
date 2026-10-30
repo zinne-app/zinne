@@ -5,6 +5,7 @@
 pub mod asserts;
 pub mod auth;
 pub mod body;
+pub mod choice;
 pub mod kv_table;
 pub mod path_params;
 pub mod scripts;

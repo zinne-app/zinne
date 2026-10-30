@@ -383,6 +383,54 @@ fn inherited_headers_listed_read_only(cx: &mut TestAppContext) {
     assert_eq!(rows[0].2, "Inherited from collection");
 }
 
+const API_KEY_AUTH: &str =
+    "type = \"apikey\"\nkey = \"X-Key\"\nvalue = \"k\"\nlocation = \"header\"";
+
+#[gpui_kit::test]
+fn select_shows_labels_not_ids(cx: &mut TestAppContext) {
+    let mut s = open(cx, |root| {
+        rewrite(
+            root,
+            "auth/me.toml",
+            "type = \"bearer\"\ntoken = \"{{token}}\"",
+            API_KEY_AUTH,
+        );
+    });
+    open_tab(&mut s, "auth/me.toml");
+    select(&mut s, SubTab::Auth);
+    assert_eq!(label(&mut s, "auth-kind").as_deref(), Some("API Key"));
+
+    open_tab(&mut s, "auth/login.toml");
+    select(&mut s, SubTab::Body);
+    let body = s.vcx.update(|_, cx| s.editor.read(cx).body().clone());
+    body.update_in(s.vcx, |b, window, cx| {
+        b.choose_kind("form-urlencoded", window, cx)
+    });
+    s.vcx.run_until_parked();
+    assert_eq!(
+        label(&mut s, "body-kind").as_deref(),
+        Some("Form URL-Encoded")
+    );
+}
+
+#[gpui_kit::test]
+fn select_label_round_trips_id(cx: &mut TestAppContext) {
+    let mut s = open(cx, |root| {
+        rewrite(
+            root,
+            "auth/me.toml",
+            "type = \"bearer\"\ntoken = \"{{token}}\"",
+            API_KEY_AUTH,
+        );
+    });
+    let t = open_tab(&mut s, "auth/me.toml");
+    select(&mut s, SubTab::Auth);
+    set_url(&mut s, t, "{{baseUrl}}/me2");
+    let file = save(&mut s, t, "auth/me.toml");
+    assert!(file.contains("type = \"apikey\""), "{file}");
+    assert!(file.contains("/me2"), "{file}");
+}
+
 #[gpui_kit::test]
 fn auth_inherit_shows_resolved_source(cx: &mut TestAppContext) {
     let mut s = open(cx, |root| {
@@ -402,14 +450,14 @@ fn auth_inherit_shows_resolved_source(cx: &mut TestAppContext) {
     );
     assert_eq!(
         label(&mut s, "auth-inherit").as_deref(),
-        Some("Using bearer from collection")
+        Some("Inherited from collection: Bearer Token")
     );
 
     // The `auth` folder sets none.
     open_tab(&mut s, "auth/refresh.toml");
     assert_eq!(
         label(&mut s, "auth-inherit").as_deref(),
-        Some("Using none from auth")
+        Some("Inherited from auth: No Auth")
     );
 
     // A request with its own auth shows its fields.

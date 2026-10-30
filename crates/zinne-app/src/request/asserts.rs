@@ -12,27 +12,28 @@ use gpui_kit::{
 use serde_json::Value;
 use zinne_core::model::{Assert, AssertOp, Capture, KeyValue};
 
+use super::choice::Choice;
 use super::kv_table::{
     BlankRowTable, KvTable, all_empty, delete_button, enabled_box, on_row_input,
 };
 
-/// The operators, as the select names them.
-pub const ASSERT_OPS: [(&str, AssertOp); 8] = [
-    ("eq", AssertOp::Eq),
-    ("neq", AssertOp::Neq),
-    ("gt", AssertOp::Gt),
-    ("lt", AssertOp::Lt),
-    ("contains", AssertOp::Contains),
-    ("matches", AssertOp::Matches),
-    ("exists", AssertOp::Exists),
-    ("isType", AssertOp::IsType),
+/// The operators: the id the file stores and the name the select shows.
+pub const ASSERT_OPS: [(Choice, AssertOp); 8] = [
+    (Choice::new("eq", "equals"), AssertOp::Eq),
+    (Choice::new("neq", "not equals"), AssertOp::Neq),
+    (Choice::new("gt", "greater than"), AssertOp::Gt),
+    (Choice::new("lt", "less than"), AssertOp::Lt),
+    (Choice::new("contains", "contains"), AssertOp::Contains),
+    (Choice::new("matches", "matches"), AssertOp::Matches),
+    (Choice::new("exists", "exists"), AssertOp::Exists),
+    (Choice::new("isType", "is type"), AssertOp::IsType),
 ];
 
 fn op_name(op: &AssertOp) -> &'static str {
     ASSERT_OPS
         .iter()
         .find(|(_, o)| o == op)
-        .map(|(name, _)| *name)
+        .map(|(choice, _)| choice.id)
         .unwrap_or("eq")
 }
 
@@ -76,7 +77,7 @@ struct AssertRow {
     op: AssertOp,
     expr: Entity<InputState>,
     value: Entity<InputState>,
-    op_select: Entity<SelectState<Vec<&'static str>>>,
+    op_select: Entity<SelectState<Vec<Choice>>>,
     _subscriptions: [Subscription; 3],
 }
 
@@ -185,7 +186,7 @@ impl AssertsEditor {
         let value = cx.new(|cx| InputState::new(window, cx).placeholder("Value"));
         let op = assert.map_or(AssertOp::Eq, |a| a.op.clone());
         let selected = ASSERT_OPS.iter().position(|(_, o)| *o == op).unwrap_or(0);
-        let names: Vec<&'static str> = ASSERT_OPS.iter().map(|(name, _)| *name).collect();
+        let names: Vec<Choice> = ASSERT_OPS.iter().map(|(choice, _)| *choice).collect();
         let op_select = cx.new(|cx| {
             SelectState::new(names, Some(IndexPath::default().row(selected)), window, cx)
         });
@@ -204,7 +205,7 @@ impl AssertsEditor {
                 let Some(row) = this.rows.iter().position(|r| r.op_select == *select) else {
                     return;
                 };
-                if let Some((_, op)) = ASSERT_OPS.iter().find(|(n, _)| n == name) {
+                if let Some((_, op)) = ASSERT_OPS.iter().find(|(c, _)| c.id == *name) {
                     this.choose_op(row, op.clone(), window, cx);
                 }
             }),

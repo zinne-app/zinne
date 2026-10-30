@@ -16,19 +16,20 @@ use gpui_kit::{
 };
 use zinne_core::model::{Body, KeyValue, Part, PartValue};
 
+use super::choice::{Choice, label_of};
 use super::kv_table::{
     BlankRowTable, KvTable, all_empty, delete_button, enabled_box, on_row_input,
 };
 
-/// The body types, as the select names them.
-pub const BODY_KINDS: [&str; 7] = [
-    "none",
-    "json",
-    "text",
-    "xml",
-    "form-urlencoded",
-    "multipart",
-    "file",
+/// The body types: the id the file stores and the name the select shows.
+pub const BODY_KINDS: [Choice; 7] = [
+    Choice::new("none", "None"),
+    Choice::new("json", "JSON"),
+    Choice::new("text", "Text"),
+    Choice::new("xml", "XML"),
+    Choice::new("form-urlencoded", "Form URL-Encoded"),
+    Choice::new("multipart", "Multipart Form"),
+    Choice::new("file", "Binary File"),
 ];
 
 /// The select's name for the body's type.
@@ -116,7 +117,7 @@ fn pick_file<T: 'static>(
 }
 
 pub struct BodyEditor {
-    kind: Entity<SelectState<Vec<&'static str>>>,
+    kind: Entity<SelectState<Vec<Choice>>>,
     /// json, text and xml.
     editor: Entity<EditorState>,
     form: Entity<KvTable>,
@@ -301,6 +302,7 @@ impl Render for BodyEditor {
             .child(
                 div()
                     .id("body-kind")
+                    .aria_label(label_of(&BODY_KINDS, body_kind(&self.body)))
                     .test_support()
                     .w(px(200.))
                     .child(Select::new(&self.kind).small()),

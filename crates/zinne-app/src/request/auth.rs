@@ -11,10 +11,21 @@ use gpui_kit::{
 use zinne_core::inherit::InheritLevel;
 use zinne_core::model::{ApiKeyLocation, Auth};
 
-/// The auth types, as the select names them.
-pub const AUTH_KINDS: [&str; 5] = ["inherit", "none", "bearer", "basic", "apikey"];
+use super::choice::{Choice, label_of};
 
-const LOCATIONS: [&str; 2] = ["header", "query"];
+/// The auth types: the id the file stores and the name the select shows.
+pub const AUTH_KINDS: [Choice; 5] = [
+    Choice::new("inherit", "Inherit"),
+    Choice::new("none", "No Auth"),
+    Choice::new("bearer", "Bearer Token"),
+    Choice::new("basic", "Basic Auth"),
+    Choice::new("apikey", "API Key"),
+];
+
+const LOCATIONS: [Choice; 2] = [
+    Choice::new("header", "Header"),
+    Choice::new("query", "Query Param"),
+];
 
 /// The select's name for the auth's type.
 pub fn auth_kind(auth: &Auth) -> &'static str {
@@ -27,9 +38,14 @@ pub fn auth_kind(auth: &Auth) -> &'static str {
     }
 }
 
-/// What an inheriting request shows: `Using <type> from <level>`.
+/// The name the select shows for the auth's type, e.g. `Bearer Token`.
+pub fn auth_label(auth: &Auth) -> &'static str {
+    label_of(&AUTH_KINDS, auth_kind(auth))
+}
+
+/// What an inheriting request shows: `Inherited from <level>: <type>`.
 pub fn inherit_note(auth: &Auth, level: &InheritLevel) -> String {
-    format!("Using {} from {}", auth_kind(auth), level.label())
+    format!("Inherited from {}: {}", level.label(), auth_label(auth))
 }
 
 /// An empty auth of type `kind`: switching type keeps nothing of the old one.
@@ -53,13 +69,13 @@ fn empty_auth(kind: &str) -> Auth {
 }
 
 pub struct AuthEditor {
-    kind: Entity<SelectState<Vec<&'static str>>>,
+    kind: Entity<SelectState<Vec<Choice>>>,
     token: Entity<InputState>,
     username: Entity<InputState>,
     password: Entity<InputState>,
     key: Entity<InputState>,
     value: Entity<InputState>,
-    location: Entity<SelectState<Vec<&'static str>>>,
+    location: Entity<SelectState<Vec<Choice>>>,
     /// What the editor holds: the last auth emitted or set.
     auth: Auth,
     /// The auth an inheriting request gets, and where from.
@@ -284,6 +300,7 @@ impl Render for AuthEditor {
             .child(
                 div()
                     .id("auth-kind")
+                    .aria_label(auth_label(&self.auth))
                     .test_support()
                     .w(px(200.))
                     .child(Select::new(&self.kind).small()),
