@@ -1,5 +1,6 @@
-//! The Environments dialog: the scope list on the left (see [`super::list`])
-//! and, on the right, the selected scope's variables: a row per variable, and
+//! The Environments dialog: the scope list on the left (see [`super::list`],
+//! with its inline name field for Add, Rename and Duplicate) and, on the
+//! right, the selected scope's variables: a row per variable, and
 //! an add row at the bottom (with a Secret box for an environment; a name
 //! already listed is refused). Edits apply when a field loses focus or on
 //! Enter, through the model's disk-op queue, so files are written off the UI
@@ -25,7 +26,8 @@ use zinne_workspace::sent_mask::MASK;
 use zinne_workspace::workspace::{CollectionId, OpenCollection};
 
 use crate::env::current_collection;
-use crate::model::WorkspaceModel;
+use crate::env::list::NameEdit;
+use crate::model::{ModelEvent, WorkspaceModel};
 use crate::request::kv_table::enabled_box;
 use crate::ui::buttons::delete_button;
 use crate::ui::dialog::error_note;
@@ -77,6 +79,11 @@ pub struct EnvEditor {
     /// The list row under the mouse.
     pub(super) hovered: Option<usize>,
     pub(super) list_focus: FocusHandle,
+    /// The inline name field, while adding, renaming or duplicating.
+    pub(super) name_edit: Option<NameEdit>,
+    /// Why the last Add, Rename or Duplicate failed to write, shown at the
+    /// top of the right pane.
+    pub(super) op_error: Option<String>,
     /// The scope's variables in the workspace, and an input per row.
     data: Vec<EnvRow>,
     inputs: Vec<RowInput>,
@@ -104,7 +111,12 @@ impl EnvEditor {
         let first = Cell::new(true);
         window.open_dialog(cx, move |dialog, window, cx| {
             if first.replace(false) {
-                view.read(cx).add_name.focus_handle(cx).focus(window, cx);
+                let editor = view.read(cx);
+                let first = match &editor.name_edit {
+                    Some(edit) => edit.input.focus_handle(cx),
+                    None => editor.add_name.focus_handle(cx),
+                };
+                first.focus(window, cx);
             }
             dialog
                 .title(message_element("env-title", "Environments".into()))
@@ -127,6 +139,17 @@ impl EnvEditor {
             cx.observe_in(&model, window, |this, _, window, cx| this.sync(window, cx)),
             cx.subscribe_in(&add_name, window, Self::on_add_event),
             cx.subscribe_in(&add_value, window, Self::on_add_event),
+            cx.subscribe_in(&model, window, |this, _, event, window, cx| {
+                if let ModelEvent::EnvEditFinished {
+                    collection,
+                    edit,
+                    result,
+                } = event
+                    && *collection == this.c
+                {
+                    this.env_edit_finished(edit, result, window, cx);
+                }
+            }),
         ];
         let open = model.read(cx).ws.collection(c);
         let scopes = scopes_of(open);
@@ -144,6 +167,8 @@ impl EnvEditor {
             scope,
             hovered: None,
             list_focus: cx.focus_handle(),
+            name_edit: None,
+            op_error: None,
             data: Vec::new(),
             inputs: Vec::new(),
             add_name,
@@ -190,6 +215,11 @@ impl EnvEditor {
 
     pub fn focus_add_name(&self, window: &mut Window, cx: &mut App) {
         self.add_name.focus_handle(cx).focus(window, cx);
+    }
+
+    /// The add row's name field has the focus.
+    pub fn add_name_focused(&self, window: &Window, cx: &App) -> bool {
+        self.add_name.focus_handle(cx).is_focused(window)
     }
 
     pub fn focus_add_value(&self, window: &mut Window, cx: &mut App) {
@@ -247,7 +277,7 @@ impl EnvEditor {
     /// Rebuild the rows when the collection or the scope changed. A row keeps
     /// its input while its variable exists, and a focused field is left
     /// alone, so typing is not disturbed.
-    fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let ws = &self.model.read(cx).ws;
         let revision = ws.collections_revision();
         if self.built == Some((revision, self.scope)) {
@@ -261,6 +291,7 @@ impl EnvEditor {
             let current = self.scope().clone();
             self.scope = scopes.iter().position(|s| *s == current).unwrap_or(0);
             self.scopes = scopes;
+            self.drop_orphan_name_field();
         }
         let data = ws.env_rows(self.c, self.scope());
         let mut old = std::mem::take(&mut self.inputs);
@@ -310,7 +341,7 @@ impl EnvEditor {
         }
     }
 
-    fn queue(&self, edit: EnvEdit, cx: &mut Context<Self>) {
+    pub(super) fn queue(&self, edit: EnvEdit, cx: &mut Context<Self>) {
         let c = self.c;
         self.model.update(cx, |m, cx| m.queue_env_edit(c, edit, cx));
     }
@@ -544,12 +575,20 @@ impl Render for EnvEditor {
                 .child(div().text_xs().child("Secret"))
         });
         let list = self.render_list(cx);
+        let danger = cx.theme().danger;
+        let op_error = self.op_error.clone().map(|error| {
+            div()
+                .text_sm()
+                .text_color(danger)
+                .child(message_element("env-op-error", error.into()))
+        });
         let vars = v_flex()
             .flex_1()
             .min_w_0()
             .h_full()
             .gap_3()
             .p_3()
+            .children(op_error)
             .child(
                 v_flex()
                     .id("env-rows")

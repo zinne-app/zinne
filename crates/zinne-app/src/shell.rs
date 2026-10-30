@@ -320,9 +320,13 @@ impl Shell {
         self.env_editor = editor.map(|e| e.downgrade());
     }
 
-    /// Opens the Environments dialog, as Edit Environments does.
+    /// Opens the Environments dialog with its name field open for a new
+    /// environment.
     fn new_environment(&mut self, _: &NewEnvironment, window: &mut Window, cx: &mut Context<Self>) {
         self.edit_environment(&EditEnvironment, window, cx);
+        if let Some(editor) = self.env_editor() {
+            editor.update(cx, |editor, cx| editor.start_add(window, cx));
+        }
     }
 
     /// Clears the runtime values of the current collection's active

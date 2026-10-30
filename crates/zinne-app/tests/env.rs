@@ -13,7 +13,7 @@ use tempfile::TempDir;
 use zinne_app::actions::{default_key, keymap};
 use zinne_app::cookies::CookiesView;
 use zinne_app::env::editor::{EnvEditor, EnvRowView};
-use zinne_app::env::list::EnvListRow;
+use zinne_app::env::list::{EnvListRow, NameField};
 use zinne_app::env::switcher::EnvSwitcher;
 use zinne_app::model::{ModelEvent, RunnerGlobal, WorkspaceModel};
 use zinne_app::palette::{Situation, applies};
@@ -305,6 +305,7 @@ fn switcher_new_environment_action_keeps_value(cx: &mut TestAppContext) {
     s.vcx.update(|window, cx| window.render_frame(cx));
     s.vcx.run_until_parked();
     assert!(dialog_open(&mut s));
+    assert_eq!(name_field(&mut s), Some(NameField::Add));
     assert_eq!(active_env(&mut s).as_deref(), Some("local"));
     let switcher = switcher(&mut s);
     let selected = s.vcx.update(|_, cx| switcher.read(cx).selected(cx));
@@ -983,4 +984,290 @@ fn selecting_a_row_applies_what_was_typed_to_the_scope_it_was_typed_in(cx: &mut 
     click(&mut s, ("env-row", 0usize));
     assert!(read(&s, "environments/staging.toml").contains("region"));
     assert!(!read(&s, "collection.toml").contains("region"));
+}
+
+// The inline name field (Add, Rename, Duplicate).
+
+/// Draw, so focus changes (and so blurs) are noticed, then settle.
+fn draw(s: &mut Setup) {
+    s.vcx.update(|window, cx| window.render_frame(cx));
+    s.vcx.run_until_parked();
+}
+
+fn name_field(s: &mut Setup) -> Option<NameField> {
+    let editor = editor(s);
+    s.vcx.update(|_, cx| editor.read(cx).name_field())
+}
+
+fn name_error(s: &mut Setup) -> Option<String> {
+    let editor = editor(s);
+    s.vcx.update(|_, cx| editor.read(cx).name_error())
+}
+
+fn name_text(s: &mut Setup) -> Option<String> {
+    let editor = editor(s);
+    s.vcx.update(|_, cx| {
+        let input = editor.read(cx).name_input()?;
+        Some(input.read(cx).value().to_string())
+    })
+}
+
+fn selected_scope(s: &mut Setup) -> VarScope {
+    let editor = editor(s);
+    s.vcx.update(|_, cx| editor.read(cx).scope().clone())
+}
+
+fn exists(s: &Setup, rel: &str) -> bool {
+    RelPath::from(rel).to_path(s.dir.path()).exists()
+}
+
+/// Open the dialog, click ＋ New Environment and type `name`.
+fn start_add(s: &mut Setup, name: &str) {
+    press(s, CommandId::EditEnvironment);
+    click(s, "env-add-env");
+    draw(s);
+    s.vcx.simulate_input(name);
+    s.vcx.run_until_parked();
+}
+
+/// Run `f` on the open editor.
+fn with_editor(
+    s: &mut Setup,
+    f: impl FnOnce(&mut EnvEditor, &mut gpui_kit::Window, &mut gpui_kit::Context<EnvEditor>),
+) {
+    let editor = editor(s);
+    s.vcx
+        .update(|window, cx| editor.update(cx, |e, cx| f(e, window, cx)));
+    draw(s);
+}
+
+fn enter(s: &mut Setup) {
+    s.vcx.simulate_keystrokes("enter");
+    s.vcx.run_until_parked();
+    draw(s);
+}
+
+#[gpui_kit::test]
+fn add_creates_and_selects_without_activating(cx: &mut TestAppContext) {
+    let mut s = open(cx, "", false);
+    start_add(&mut s, "qa");
+    assert_eq!(name_field(&mut s), Some(NameField::Add));
+    assert_eq!(
+        label(&mut s, "env-name-input").as_deref(),
+        Some("New environment name")
+    );
+    enter(&mut s);
+    assert!(exists(&s, "environments/qa.toml"));
+    assert_eq!(name_field(&mut s), None);
+    assert_eq!(selected_scope(&mut s), VarScope::Environment("qa".into()));
+    assert_eq!(active_env(&mut s).as_deref(), Some("local"));
+    let editor = editor(&mut s);
+    assert!(
+        s.vcx
+            .update(|window, cx| editor.read(cx).add_name_focused(window, cx))
+    );
+}
+
+#[gpui_kit::test]
+fn add_taken_shows_note_and_keeps_field(cx: &mut TestAppContext) {
+    let mut s = open(cx, "", false);
+    start_add(&mut s, "LOCAL");
+    enter(&mut s);
+    let message = "An environment named “LOCAL” already exists.";
+    assert_eq!(name_error(&mut s).as_deref(), Some(message));
+    assert_eq!(label(&mut s, "env-name-error").as_deref(), Some(message));
+    assert_eq!(name_field(&mut s), Some(NameField::Add));
+    assert_eq!(name_text(&mut s).as_deref(), Some("LOCAL"));
+    let envs = fs::read_dir(s.dir.path().join("environments")).unwrap();
+    assert_eq!(envs.count(), 2);
+    // Typing clears nothing until the next try, which shows its own error.
+    s.vcx.simulate_keystrokes("cmd-a");
+    s.vcx.simulate_input("  ");
+    enter(&mut s);
+    assert_eq!(name_error(&mut s).as_deref(), Some("Enter a name."));
+}
+
+#[gpui_kit::test]
+fn blur_commits_valid_and_keeps_invalid(cx: &mut TestAppContext) {
+    let mut s = open(cx, "", false);
+    start_add(&mut s, "qa");
+    click(&mut s, ("env-value", 0usize));
+    draw(&mut s);
+    assert!(exists(&s, "environments/qa.toml"));
+    assert_eq!(name_field(&mut s), None);
+
+    click(&mut s, "env-add-env");
+    draw(&mut s);
+    s.vcx.simulate_input(".x");
+    s.vcx.run_until_parked();
+    click(&mut s, ("env-row", 0usize));
+    draw(&mut s);
+    assert_eq!(name_field(&mut s), Some(NameField::Add));
+    assert_eq!(
+        name_error(&mut s).as_deref(),
+        Some("Names can't contain / or \\ or start with a dot.")
+    );
+    assert_eq!(name_text(&mut s).as_deref(), Some(".x"));
+}
+
+#[gpui_kit::test]
+fn blur_on_empty_add_cancels(cx: &mut TestAppContext) {
+    let mut s = open(cx, "", false);
+    start_add(&mut s, "");
+    assert_eq!(name_field(&mut s), Some(NameField::Add));
+    click(&mut s, ("env-row", 2usize));
+    draw(&mut s);
+    assert_eq!(name_field(&mut s), None);
+    assert_eq!(name_error(&mut s), None);
+    assert_eq!(
+        selected_scope(&mut s),
+        VarScope::Environment("staging".into())
+    );
+    let envs = fs::read_dir(s.dir.path().join("environments")).unwrap();
+    assert_eq!(envs.count(), 2);
+}
+
+#[gpui_kit::test]
+fn esc_cancels_rename(cx: &mut TestAppContext) {
+    let mut s = open(cx, "", false);
+    press(&mut s, CommandId::EditEnvironment);
+    with_editor(&mut s, |e, window, cx| {
+        e.start_rename("staging", window, cx)
+    });
+    assert_eq!(
+        name_field(&mut s),
+        Some(NameField::Rename("staging".into()))
+    );
+    assert_eq!(
+        label(&mut s, "env-name-input").as_deref(),
+        Some("Rename environment")
+    );
+    s.vcx.simulate_input("prod");
+    s.vcx.simulate_keystrokes("escape");
+    s.vcx.run_until_parked();
+    draw(&mut s);
+    assert_eq!(name_field(&mut s), None);
+    assert!(dialog_open(&mut s));
+    assert!(exists(&s, "environments/staging.toml"));
+    assert!(!exists(&s, "environments/prod.toml"));
+}
+
+#[gpui_kit::test]
+fn remove_leftovers_link_clears_and_allows_add(cx: &mut TestAppContext) {
+    let mut s = open(cx, "", false);
+    // Left by an earlier `qa`, and loaded with the collection.
+    fs::write(
+        s.dir.path().join(".local/secrets/qa.toml"),
+        "token = \"old\"\n",
+    )
+    .unwrap();
+    let c = s.c;
+    s.model
+        .update(s.vcx, |m, cx| m.queue_reload(c, Vec::new(), cx));
+    s.vcx.run_until_parked();
+    start_add(&mut s, "qa");
+    enter(&mut s);
+    assert_eq!(
+        name_error(&mut s).as_deref(),
+        Some("Leftover files for “qa” exist from an earlier environment.")
+    );
+    assert!(label(&mut s, "env-remove-leftovers").is_some());
+    click(&mut s, "env-remove-leftovers");
+    draw(&mut s);
+    assert!(!exists(&s, ".local/secrets/qa.toml"));
+    assert_eq!(name_error(&mut s), None);
+    assert_eq!(name_field(&mut s), Some(NameField::Add));
+    enter(&mut s);
+    assert!(exists(&s, "environments/qa.toml"));
+    assert_eq!(name_field(&mut s), None);
+    assert_eq!(selected_scope(&mut s), VarScope::Environment("qa".into()));
+}
+
+#[gpui_kit::test]
+fn rename_via_field_keeps_selection_and_active(cx: &mut TestAppContext) {
+    let mut s = open(cx, "", false);
+    press(&mut s, CommandId::EditEnvironment);
+    with_editor(&mut s, |e, window, cx| e.start_rename("local", window, cx));
+    assert_eq!(name_text(&mut s).as_deref(), Some("local"));
+    s.vcx.simulate_input("dev");
+    enter(&mut s);
+    assert!(exists(&s, "environments/dev.toml"));
+    assert!(!exists(&s, "environments/local.toml"));
+    assert_eq!(name_field(&mut s), None);
+    assert_eq!(selected_scope(&mut s), VarScope::Environment("dev".into()));
+    assert_eq!(active_env(&mut s).as_deref(), Some("dev"));
+    assert!(rows(&mut s).iter().any(|r| r.name == "email"));
+
+    // Unchanged: blur just closes the field.
+    with_editor(&mut s, |e, window, cx| e.start_rename("dev", window, cx));
+    click(&mut s, ("env-row", 0usize));
+    draw(&mut s);
+    assert_eq!(name_field(&mut s), None);
+    assert_eq!(name_error(&mut s), None);
+}
+
+#[gpui_kit::test]
+fn duplicate_prefills_copy_name(cx: &mut TestAppContext) {
+    let mut s = open(cx, "", false);
+    press(&mut s, CommandId::EditEnvironment);
+    with_editor(&mut s, |e, window, cx| {
+        e.start_duplicate("local", window, cx)
+    });
+    assert_eq!(
+        name_field(&mut s),
+        Some(NameField::Duplicate("local".into()))
+    );
+    assert_eq!(name_text(&mut s).as_deref(), Some("local copy"));
+    let editor = editor(&mut s);
+    let range = s.vcx.update(|_, cx| {
+        let input = editor.read(cx).name_input().unwrap();
+        input.read(cx).selected_range()
+    });
+    assert_eq!(range, 0.."local copy".len());
+    enter(&mut s);
+    assert!(exists(&s, "environments/local copy.toml"));
+    let scopes: Vec<_> = list_rows(&mut s).into_iter().map(|r| r.scope).collect();
+    let env = |name: &str| VarScope::Environment(name.into());
+    assert_eq!(
+        scopes,
+        [
+            VarScope::Collection,
+            env("local"),
+            env("local copy"),
+            env("staging")
+        ]
+    );
+    assert_eq!(selected_scope(&mut s), env("local copy"));
+    assert_eq!(active_env(&mut s).as_deref(), Some("local"));
+}
+
+#[gpui_kit::test]
+fn op_failure_shows_error_and_keeps_field(cx: &mut TestAppContext) {
+    let mut s = open(cx, "", false);
+    let col = s.dir.path().join("collection.toml");
+    let external = format!("{}# edited elsewhere\n", read(&s, "collection.toml"));
+    fs::write(&col, &external).unwrap();
+    start_add(&mut s, "qa");
+    enter(&mut s);
+    assert!(label(&mut s, "env-op-error").is_some());
+    assert_eq!(name_field(&mut s), Some(NameField::Add));
+    assert_eq!(name_text(&mut s).as_deref(), Some("qa"));
+    assert!(!exists(&s, "environments/qa.toml"));
+    // Esc closes the field and the error.
+    s.vcx.simulate_keystrokes("escape");
+    s.vcx.run_until_parked();
+    draw(&mut s);
+    assert_eq!(name_field(&mut s), None);
+    assert!(label(&mut s, "env-op-error").is_none());
+}
+
+#[gpui_kit::test]
+fn new_environment_command_starts_add(cx: &mut TestAppContext) {
+    let mut s = open(cx, "", false);
+    palette(&mut s, "New Environment");
+    assert!(dialog_open(&mut s));
+    assert_eq!(name_field(&mut s), Some(NameField::Add));
+    s.vcx.simulate_input("qa");
+    enter(&mut s);
+    assert!(exists(&s, "environments/qa.toml"));
 }

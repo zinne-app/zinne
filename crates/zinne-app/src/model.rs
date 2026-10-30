@@ -118,6 +118,8 @@ pub enum ModelEvent {
     /// the workspace.
     EnvEditFinished {
         collection: CollectionId,
+        /// The edit as queued, so whoever queued it can tell its result.
+        edit: EnvEdit,
         result: Result<(), WorkspaceError>,
     },
     /// A run could not start (no HTTP runtime), or its task died without a
@@ -499,12 +501,13 @@ impl WorkspaceModel {
     }
 
     fn start_env_edit(&mut self, c: CollectionId, edit: EnvEdit, cx: &mut Context<Self>) {
-        let job = match self.ws.begin_env_edit(c, edit) {
+        let job = match self.ws.begin_env_edit(c, edit.clone()) {
             Ok(job) => job,
             Err(e) => {
                 if self.ws.collection(c).is_some() {
                     cx.emit(ModelEvent::EnvEditFinished {
                         collection: c,
+                        edit,
                         result: Err(e),
                     });
                 }
@@ -527,6 +530,7 @@ impl WorkspaceModel {
                     }
                     cx.emit(ModelEvent::EnvEditFinished {
                         collection: c,
+                        edit,
                         result,
                     });
                     cx.notify();

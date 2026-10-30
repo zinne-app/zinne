@@ -31,7 +31,7 @@ use zinne_core::inherit::{InheritedHeader, inherited_auth, inherited_headers, in
 use zinne_core::model::{KeyValue, Request};
 use zinne_core::path_params::{path_param_names, path_param_rows};
 use zinne_workspace::commands::CommandId;
-use zinne_workspace::workspace::{CloseOutcome, Tab, TabId, Workspace};
+use zinne_workspace::workspace::{CloseOutcome, Tab, TabId, Workspace, WorkspaceError};
 
 use crate::actions::{CloseTab, CopyAsCurl};
 use crate::dialogs::LOST_IF_NOT_SAVED;
@@ -134,6 +134,11 @@ impl TabBar {
                 }
             }
             ModelEvent::RunFailed { message, .. } => format!("The request failed: {message}"),
+            // The Environments dialog shows a refused name under its field.
+            ModelEvent::EnvEditFinished {
+                result: Err(WorkspaceError::EnvName(_)),
+                ..
+            } => return,
             ModelEvent::EnvEditFinished { result: Err(e), .. } => {
                 format!("Couldn't change variables: {e}")
             }
