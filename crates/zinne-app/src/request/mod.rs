@@ -17,7 +17,9 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
 use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::component::tab::{Tab as SubTabItem, TabBar as SubTabBar};
-use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, IconName, Sizable as _, WindowExt as _, h_flex, v_flex,
+};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
     IntoElement, MouseButton, ParentElement as _, Render, SharedString,
@@ -32,8 +34,8 @@ use zinne_workspace::workspace::{CloseOutcome, Tab, TabId, Workspace};
 use crate::actions::{CloseTab, CopyAsCurl};
 use crate::dialogs::LOST_IF_NOT_SAVED;
 use crate::model::{ModelEvent, WorkspaceModel};
-use crate::ui::dialog::message_element;
-use crate::ui::dialog::{error_note, info_note};
+use crate::ui::badge::method_badge;
+use crate::ui::dialog::{error_note, info_note, message_element};
 use asserts::{AssertsEditor, AssertsEvent};
 use auth::AuthEditor;
 use body::BodyEditor;
@@ -76,6 +78,8 @@ pub struct TabBar {
     action_context: FocusHandle,
     /// Tabs to close once their save lands.
     closing: HashSet<TabId>,
+    /// The tab under the pointer: its close slot shows ✕.
+    hovered: Option<TabId>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -101,6 +105,7 @@ impl TabBar {
             model,
             action_context,
             closing: HashSet::new(),
+            hovered: None,
             _subscriptions: subscriptions,
         }
     }
@@ -224,28 +229,97 @@ impl Render for TabBar {
                 let id = t.id;
                 let label: SharedString = tab_label(t).into();
                 let selected = active == Some(id);
-                div()
+                let dirty = t.is_dirty();
+                let hovered = self.hovered == Some(id);
+                // The close slot: ● while dirty, ✕ under the pointer or on
+                // the active tab, empty otherwise. It always closes.
+                let close_label = if dirty {
+                    "Unsaved changes. Close Tab"
+                } else {
+                    "Close Tab"
+                };
+                let slot: AnyElement = if dirty && !hovered {
+                    div()
+                        .text_color(theme.primary)
+                        .child("●")
+                        .into_any_element()
+                } else if hovered || selected {
+                    Button::new(("tab-close-button", id.0))
+                        .icon(IconName::Close)
+                        .ghost()
+                        .xsmall()
+                        .tooltip(close_label)
+                        .accessibility_label(close_label)
+                        .into_any_element()
+                } else {
+                    div().into_any_element()
+                };
+                h_flex()
                     .id(("tab", id.0))
                     .aria_label(label.clone())
                     .test_support()
+                    .relative()
                     .flex_none()
                     .h_full()
-                    .px_3()
-                    .flex()
+                    .pl_3()
+                    .pr_1()
+                    .gap_1p5()
                     .items_center()
-                    .max_w(px(220.))
+                    .max_w(px(240.))
                     .overflow_hidden()
                     .whitespace_nowrap()
-                    .text_ellipsis()
                     .text_sm()
                     .border_r_1()
                     .border_color(theme.border)
                     .when(selected, |el| {
                         el.bg(theme.tab_active)
                             .text_color(theme.tab_active_foreground)
+                            .child(
+                                div()
+                                    .id("tab-accent")
+                                    .test_support()
+                                    .absolute()
+                                    .top_0()
+                                    .left_0()
+                                    .right_0()
+                                    .h(px(2.))
+                                    .bg(theme.primary),
+                            )
                     })
                     .when(!selected, |el| el.text_color(theme.tab_foreground))
-                    .child(label)
+                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                        let now = hovered.then_some(id);
+                        if *hovered || this.hovered == Some(id) {
+                            this.hovered = now;
+                            cx.notify();
+                        }
+                    }))
+                    .child(method_badge(t.draft.method.as_str().to_string(), cx))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .child(SharedString::from(t.title())),
+                    )
+                    .when(t.conflict.is_some(), |el| {
+                        el.child(div().text_color(theme.warning).child("⚠"))
+                    })
+                    .child(
+                        div()
+                            .id(("tab-close", id.0))
+                            .aria_label(close_label)
+                            .test_support()
+                            .flex_none()
+                            .w(px(20.))
+                            .flex()
+                            .justify_center()
+                            .child(slot)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.close_tab(id, window, cx);
+                            })),
+                    )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.model.update(cx, |m, cx| {
                             m.ws.activate_tab(id);

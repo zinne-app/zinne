@@ -780,3 +780,56 @@ fn url_colours_vars_and_path_params(cx: &mut TestAppContext) {
         assert_eq!(highlight_color(false, cx), cx.theme().primary);
     });
 }
+
+/// What `within` finds inside tab `t`, if anything.
+fn in_tab(s: &mut Setup, t: TabId, id: &'static str) -> Option<String> {
+    s.vcx.update(|window, cx| {
+        window.render_frame(cx);
+        let found = window.within(("tab", t.0)).try_find(id)?;
+        Some(found.label().unwrap_or_default().to_string())
+    })
+}
+
+#[gpui_kit::test]
+fn tab_shows_method_badge_and_accent(cx: &mut TestAppContext) {
+    let mut s = open(cx, false);
+    let list = open_tab(&mut s, "users/list.toml");
+    let login = open_tab(&mut s, "auth/login.toml");
+    assert_eq!(in_tab(&mut s, list, "method-badge").as_deref(), Some("GET"));
+    assert_eq!(
+        in_tab(&mut s, login, "method-badge").as_deref(),
+        Some("POST")
+    );
+    // Only the active tab carries the accent line.
+    assert!(in_tab(&mut s, login, "tab-accent").is_some());
+    assert!(in_tab(&mut s, list, "tab-accent").is_none());
+}
+
+#[gpui_kit::test]
+fn tab_close_button_closes_or_asks(cx: &mut TestAppContext) {
+    let mut s = open(cx, false);
+    let me = open_tab(&mut s, "auth/me.toml");
+    let list = open_tab(&mut s, "users/list.toml");
+
+    // A clean tab's ✕ closes it.
+    assert_eq!(
+        label(&mut s, ("tab-close", me.0)).as_deref(),
+        Some("Close Tab")
+    );
+    s.vcx
+        .update(|window, cx| window.click(("tab-close", me.0), cx));
+    s.vcx.run_until_parked();
+    assert!(s.model.read_with(s.vcx, |m, _| m.ws.tab(me).is_none()));
+
+    // A dirty tab's slot says so, and its ✕ asks first.
+    type_url(&mut s, "{{baseUrl}}/people");
+    assert_eq!(
+        label(&mut s, ("tab-close", list.0)).as_deref(),
+        Some("Unsaved changes. Close Tab")
+    );
+    s.vcx
+        .update(|window, cx| window.click(("tab-close", list.0), cx));
+    s.vcx.run_until_parked();
+    assert!(label(&mut s, "close-tab-title").is_some());
+    assert!(s.model.read_with(s.vcx, |m, _| m.ws.tab(list).is_some()));
+}
