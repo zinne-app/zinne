@@ -954,9 +954,14 @@ impl Render for Sidebar {
         let focus = self.focus.clone();
         let header = panel_header("sidebar-header", "Collections", cx)
             .child(
-                icon_button("sidebar-new", IconName::Plus, "New Request").on_click(
-                    cx.listener(|this, _, window, cx| this.new_request(&NewRequest, window, cx)),
-                ),
+                // Dispatched like the command, so with no folder to put it in
+                // the shell opens a draft.
+                icon_button("sidebar-new", IconName::Plus, "New Request").on_click(cx.listener(
+                    |this, _, window, cx| {
+                        this.focus.focus(window, cx);
+                        window.dispatch_action(Box::new(NewRequest), cx);
+                    },
+                )),
             )
             .child(
                 icon_button("sidebar-more", IconName::Ellipsis, "More Actions").dropdown_menu(

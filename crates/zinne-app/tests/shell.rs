@@ -14,6 +14,7 @@ use zinne_app::model::WorkspaceModel;
 use zinne_app::shell::Shell;
 use zinne_app::theme::{apply_theme_for, load_themes, parse_zinne_colors, theme_for, zinne_colors};
 use zinne_app::ui::badge::{contrast, method_color, on_fill, status_color};
+use zinne_app::ui::segmented::segment_fill;
 use zinne_workspace::commands::{COMMANDS, CommandId};
 use zinne_workspace::settings::{DockSide, Settings, ThemeChoice};
 use zinne_workspace::workspace::Workspace;
@@ -453,6 +454,25 @@ fn status_badge_text_is_readable_in_every_flavour(cx: &mut TestAppContext) {
                 let fill = status_color(code, cx);
                 let ratio = contrast(on_fill(fill, cx), fill);
                 assert!(ratio >= 2.8, "{choice:?} {code}: {ratio:.2}:1");
+            }
+        }
+    });
+}
+
+#[gpui_kit::test]
+fn selected_segment_is_raised_in_every_flavour(cx: &mut TestAppContext) {
+    init(cx);
+    cx.update(|cx| {
+        for (choice, _) in ZINNE_TABLE {
+            apply_theme_for(choice, WindowAppearance::Light, cx);
+            let (fill, track) = (segment_fill(cx), cx.theme().secondary);
+            // Lighter than its track, and never the dialog's own surface.
+            assert!(
+                fill.l > track.l,
+                "{choice:?}: {fill:?} sits below {track:?}"
+            );
+            if cx.theme().mode.is_dark() {
+                assert_ne!(fill, cx.theme().background, "{choice:?}");
             }
         }
     });

@@ -316,12 +316,10 @@ fn history_tab_lists_sends_newest_first(cx: &mut TestAppContext) {
         window.render_frame(cx);
         let row = window.find(("history-row", 0usize)).bounds();
         assert_eq!(row.size.height, gpui_kit::px(26.), "the shared list row");
-        assert!(
-            window
-                .within(("history-row", 0usize))
-                .try_find("status-badge")
-                .is_some()
-        );
+        // The badge holds the status alone; time and size follow it, muted.
+        let badge = window.within(("history-row", 0usize)).find("status-badge");
+        let text = badge.label().unwrap_or_default().to_string();
+        assert!(!text.contains(" · "), "badge holds the whole line: {text}");
     });
     let row0 = label(&mut s, ("history-row", 0usize)).expect("row 0");
     assert!(row0.starts_with(&format_time(at)), "{row0}");

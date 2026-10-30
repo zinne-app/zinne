@@ -48,8 +48,11 @@ struct Row {
     /// plus ` · body no longer kept`.
     label: SharedString,
     time: SharedString,
-    status: SharedString,
-    /// `None` for an error, which draws in the danger colour.
+    /// What the badge says: `404 Not Found`, or `Failed`.
+    badge: SharedString,
+    /// What follows it, muted: `12 ms · 1.2 KB`, or the error.
+    detail: SharedString,
+    /// `None` for an error.
     code: Option<u16>,
     env: SharedString,
     dropped: bool,
@@ -64,6 +67,16 @@ impl Row {
             ),
             Err(e) => (send.mask.text(&format!("Error: {e}")), None),
         };
+        let (badge, detail) = match &send.result.response {
+            Ok(r) => (
+                format!("{} {}", r.status, r.reason).trim_end().to_string(),
+                status
+                    .split_once(" · ")
+                    .map_or("", |(_, rest)| rest)
+                    .to_string(),
+            ),
+            Err(_) => ("Failed".to_string(), status.clone()),
+        };
         let time = format_time(send.at);
         let env = send
             .env
@@ -77,7 +90,8 @@ impl Row {
             id: send.id,
             label: label.into(),
             time: time.into(),
-            status: status.into(),
+            badge: badge.into(),
+            detail: detail.into(),
             code,
             env: env.into(),
             dropped: send.body_dropped,
@@ -182,7 +196,7 @@ impl HistoryList {
                 .text_sm()
                 .children(self.rows.iter().enumerate().map(|(ix, row)| {
                     let status = match row.code {
-                        Some(code) => status_badge(code, row.status.clone(), cx),
+                        Some(code) => status_badge(code, row.badge.clone(), cx),
                         None => status_badge_failed(cx),
                     };
                     list_row(("history-row", ix), ix == self.selected, cx)
@@ -192,6 +206,7 @@ impl HistoryList {
                         }))
                         .child(div().text_color(muted).child(row.time.clone()))
                         .child(status)
+                        .child(div().text_color(muted).child(row.detail.clone()))
                         .child(div().text_color(muted).child(row.env.clone()))
                         .when(row.dropped, |el| {
                             el.child(div().text_color(muted).child("body no longer kept"))

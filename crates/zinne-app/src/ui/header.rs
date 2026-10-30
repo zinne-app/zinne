@@ -22,7 +22,12 @@ fn heading(
         .text_xs()
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(cx.theme().muted_foreground)
-        .child(div().child(SharedString::from(title.to_uppercase())))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(SharedString::from(title.to_uppercase())),
+        )
 }
 
 /// A section's title, with `meta` (e.g. `Inherited from auth`) on the right

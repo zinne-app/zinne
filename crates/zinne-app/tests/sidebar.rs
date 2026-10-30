@@ -625,3 +625,29 @@ fn new_request_without_a_target_propagates(cx: &mut TestAppContext) {
     s.vcx.run_until_parked();
     assert_eq!(*reached.borrow(), 1);
 }
+
+#[gpui_kit::test]
+fn plus_with_nothing_selected_still_adds_a_request(cx: &mut TestAppContext) {
+    let s = open(cx);
+    let before = s.model.read_with(s.vcx, |m, _| m.ws.tabs().len());
+    s.vcx.update(|window, cx| {
+        window.render_frame(cx);
+        window.click("sidebar-new", cx)
+    });
+    s.vcx.run_until_parked();
+    let after = s.model.read_with(s.vcx, |m, _| m.ws.tabs().len());
+    assert_eq!(after, before + 1, "＋ opens a draft, like New Request");
+
+    // ＋ and ⋯ sit together on the right of the header.
+    s.vcx.update(|window, cx| {
+        window.render_frame(cx);
+        let plus = window.find("sidebar-new").bounds();
+        let more = window.find("sidebar-more").bounds();
+        let header = window.find("sidebar-header").bounds();
+        assert!(
+            more.left() - plus.right() <= gpui_kit::px(8.),
+            "{plus:?} {more:?}"
+        );
+        assert!(header.right() - more.right() < gpui_kit::px(12.));
+    });
+}

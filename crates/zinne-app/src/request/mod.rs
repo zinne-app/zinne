@@ -15,6 +15,7 @@ use std::collections::HashSet;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
+use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::component::tab::{Tab as SubTabItem, TabBar as SubTabBar};
 use gpui_kit::component::{
@@ -29,6 +30,7 @@ use gpui_kit::{
 use zinne_core::inherit::{InheritedHeader, inherited_auth, inherited_headers, inherited_scripts};
 use zinne_core::model::{KeyValue, Request};
 use zinne_core::path_params::{path_param_names, path_param_rows};
+use zinne_workspace::commands::CommandId;
 use zinne_workspace::workspace::{CloseOutcome, Tab, TabId, Workspace};
 
 use crate::actions::{CloseTab, CopyAsCurl};
@@ -37,6 +39,7 @@ use crate::model::{ModelEvent, WorkspaceModel};
 use crate::ui::TabTitle;
 use crate::ui::badge::method_badge;
 use crate::ui::dialog::{DialogSize, error_note, info_note, message_element};
+use crate::ui::empty::keystroke;
 use crate::ui::header::section_header;
 use asserts::{AssertsEditor, AssertsEvent};
 use auth::AuthEditor;
@@ -251,7 +254,12 @@ impl Render for TabBar {
                         .icon(IconName::Close)
                         .ghost()
                         .xsmall()
-                        .tooltip(close_label)
+                        // ⌘W closes from the keyboard; the ✕ is for the mouse.
+                        .tab_stop(false)
+                        .tooltip(match keystroke(CommandId::CloseTab) {
+                            Some(key) => format!("{close_label} ({})", Kbd::format(&key)),
+                            None => close_label.to_string(),
+                        })
                         .accessibility_label(close_label)
                         .into_any_element()
                 } else {

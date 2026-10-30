@@ -21,6 +21,19 @@ pub fn segmented(id: impl Into<ElementId>, cx: &App) -> ObservedElement<Stateful
         .bg(cx.theme().secondary)
 }
 
+/// The selected segment's fill: lighter than the track in every flavour. In
+/// a light theme that's the background; in a dark one the background is
+/// darker than the track (and is the dialog's own surface), so it's the
+/// raised secondary instead.
+pub fn segment_fill(cx: &App) -> gpui_kit::Hsla {
+    let theme = cx.theme();
+    if theme.mode.is_dark() {
+        theme.secondary_active
+    } else {
+        theme.background
+    }
+}
+
 /// One segment: raised on the background colour when `selected`, flat and
 /// muted otherwise.
 pub fn segment(
@@ -32,10 +45,10 @@ pub fn segment(
     let theme = cx.theme();
     let style = if selected {
         ButtonCustomVariant::new(cx)
-            .color(theme.background)
+            .color(segment_fill(cx))
             .foreground(theme.foreground)
-            .hover(theme.background)
-            .active(theme.background)
+            .hover(segment_fill(cx))
+            .active(segment_fill(cx))
             .shadow(true)
     } else {
         ButtonCustomVariant::new(cx)
