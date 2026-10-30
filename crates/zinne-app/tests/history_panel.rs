@@ -661,7 +661,7 @@ fn history_write_failure_still_lands_send_and_notifies_once(cx: &mut TestAppCont
     send_and_wait(&mut s, t);
     wait_for(&mut s, "no notification", |s| notifications(s) > before);
     let note = label(&mut s, "notification-message").unwrap();
-    assert!(note.starts_with("History couldn't be saved: "), "{note}");
+    assert!(note.starts_with("Couldn't save history: "), "{note}");
     // The send landed, and the session list kept it.
     assert!(done_ptr(&mut s, t).is_some());
     assert_eq!(session_len(&mut s, t), 1);

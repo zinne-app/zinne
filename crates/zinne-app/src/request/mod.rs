@@ -133,7 +133,7 @@ impl TabBar {
                 format!("Couldn't save settings: {error}")
             }
             ModelEvent::HistorySaveFailed { error } => {
-                format!("History couldn't be saved: {error}")
+                format!("Couldn't save history: {error}")
             }
             ModelEvent::HistoryNote {
                 message,

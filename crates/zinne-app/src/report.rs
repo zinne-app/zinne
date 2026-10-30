@@ -15,7 +15,7 @@ use zinne_workspace::workspace::CollectionId;
 use crate::model::WorkspaceModel;
 use crate::sidebar::message_element;
 
-/// The `Import report` dialog of the collection `c` just imported.
+/// The `Import Report` dialog of the collection `c` just imported.
 pub struct ReportView {
     model: Entity<WorkspaceModel>,
     collection: CollectionId,

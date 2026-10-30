@@ -515,6 +515,10 @@ fn add_envs_reprepares_and_keeps_choices(cx: &mut TestAppContext) {
     );
 
     // Add environments… picks several files, then prepares again.
+    assert_eq!(
+        label(&mut s, "postman-add-envs-button").as_deref(),
+        Some("Add Environments…")
+    );
     click(&mut s, "postman-add-envs");
     assert!(s.vcx.did_prompt_for_paths());
     let picked = env.clone();

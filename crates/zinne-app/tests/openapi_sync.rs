@@ -479,7 +479,14 @@ fn sync_screen_lists_sections(cx: &mut TestAppContext) {
         label(&mut s, format!("diff-{op}-{d}-outcome")).as_deref(),
         Some("Conflict")
     );
-    assert!(label(&mut s, format!("pick-{op}-{d}-mine")).is_some());
+    assert_eq!(
+        label(&mut s, format!("pick-{op}-{d}-mine")).as_deref(),
+        Some("Keep Mine")
+    );
+    assert_eq!(
+        label(&mut s, format!("pick-{op}-{d}-spec")).as_deref(),
+        Some("Take Spec")
+    );
     assert!(label(&mut s, format!("pick-{op}-{d}-spec")).is_some());
 
     // An added op shows its method and URL.
@@ -614,7 +621,10 @@ fn apply_conflict_keeps_screen_and_lists_files(cx: &mut TestAppContext) {
         Some("These files changed on disk since the preview. Nothing was written:")
     );
     assert_eq!(label(&mut s, "sync-conflict-path-0").as_deref(), Some(GET));
-    assert!(label(&mut s, "sync-preview-again").is_some());
+    assert_eq!(
+        label(&mut s, "sync-preview-again").as_deref(),
+        Some("Preview Again")
+    );
     // Nothing was written.
     assert_eq!(tree_hash(&root), before);
 

@@ -1193,7 +1193,7 @@ fn conflict_banner(tab: TabId, deleted: bool, cx: &mut Context<Shell>) -> impl I
     let (text, other_id, other_label) = if deleted {
         ("This file was deleted on disk.", "conflict-close", "Close")
     } else {
-        ("This file changed on disk.", "conflict-take", "Take disk")
+        ("This file changed on disk.", "conflict-take", "Take Disk")
     };
     let theme = cx.theme();
     let button = |id: &'static str, label: &'static str, how: Resolution, primary: bool| {
@@ -1225,7 +1225,7 @@ fn conflict_banner(tab: TabId, deleted: bool, cx: &mut Context<Shell>) -> impl I
         )
         .child(button(
             "conflict-keep",
-            "Keep mine",
+            "Keep Mine",
             Resolution::KeepMine,
             true,
         ))

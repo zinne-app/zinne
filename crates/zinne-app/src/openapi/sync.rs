@@ -811,8 +811,8 @@ impl SyncView {
             };
             h_flex()
                 .gap_1()
-                .child(button(Pick::Mine, "mine", "Keep mine"))
-                .child(button(Pick::Spec, "spec", "Take spec"))
+                .child(button(Pick::Mine, "mine", "Keep Mine"))
+                .child(button(Pick::Spec, "spec", "Take Spec"))
         });
         v_flex()
             .gap_1()
@@ -990,12 +990,12 @@ fn render_failure(f: &Failure, danger: gpui_kit::Hsla, cx: &mut Context<SyncView
         .child(
             div()
                 .id("sync-preview-again")
-                .aria_label("Preview again")
+                .aria_label("Preview Again")
                 .test_support()
                 .child(
                     Button::new("sync-preview-again-button")
                         .small()
-                        .label("Preview again")
+                        .label("Preview Again")
                         .on_click(cx.listener(|v, _, _, cx| v.preview(cx))),
                 ),
         )

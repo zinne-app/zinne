@@ -1,5 +1,5 @@
 //! The Secrets section of the Postman import dialogs: one row per R19
-//! candidate with a `Keep secret` toggle, on by default, shown before
+//! candidate with a `Secret` checkbox, on by default, shown before
 //! anything is written. Reused by the environment import (Task 18).
 
 use gpui_kit::component::checkbox::Checkbox;

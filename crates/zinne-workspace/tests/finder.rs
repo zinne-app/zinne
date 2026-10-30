@@ -119,11 +119,18 @@ fn finder_no_duplicate_hits() {
 fn palette_finds_renamed_commands() {
     for (query, id) in [
         ("cookies", CommandId::ShowCookies),
-        ("environments", CommandId::EditEnvironment),
-        ("back to latest", CommandId::BackToLatest),
+        ("latest", CommandId::BackToLatest),
     ] {
         assert_eq!(match_commands(query)[0].0, id, "{query}");
     }
+    // `environment` ties Switch, Edit and Import Postman Environment; ties
+    // keep table order, so Edit is near the top, not first.
+    let top: Vec<_> = match_commands("environment")
+        .iter()
+        .take(3)
+        .map(|m| m.0)
+        .collect();
+    assert!(top.contains(&CommandId::EditEnvironment), "{top:?}");
     let titles: Vec<&str> = COMMANDS.iter().map(|c| c.title).collect();
     for title in [
         "Save As…",

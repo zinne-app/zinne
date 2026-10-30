@@ -147,7 +147,7 @@ impl BodyView {
     }
 
     /// The message shown instead of lines: `Formatting…`,
-    /// `Binary body · 2.0 KB` or `Empty body`.
+    /// `Binary body · 2.0 KB` or `No body`.
     pub fn message(&self) -> Option<String> {
         match &self.state {
             BodyState::None => None,

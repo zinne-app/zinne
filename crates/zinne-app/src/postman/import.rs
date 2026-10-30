@@ -443,7 +443,7 @@ impl Render for PostmanImportDialog {
                     .child(
                         div().id("postman-add-envs").test_support().child(
                             Button::new("postman-add-envs-button")
-                                .label("Add environments…")
+                                .label("Add Environments…")
                                 .disabled(self.preparing || self.importing)
                                 .on_click(
                                     cx.listener(|d, _, window, cx| d.choose_files(window, cx)),

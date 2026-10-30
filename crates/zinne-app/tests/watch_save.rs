@@ -262,8 +262,8 @@ fn external_edit_on_dirty_tab_shows_banner(cx: &mut TestAppContext) {
         label(&mut s, "conflict-banner").as_deref(),
         Some("This file changed on disk.")
     );
-    assert_eq!(label(&mut s, "conflict-keep").as_deref(), Some("Keep mine"));
-    assert_eq!(label(&mut s, "conflict-take").as_deref(), Some("Take disk"));
+    assert_eq!(label(&mut s, "conflict-keep").as_deref(), Some("Keep Mine"));
+    assert_eq!(label(&mut s, "conflict-take").as_deref(), Some("Take Disk"));
 
     // Saving is refused until it is resolved, with a notification.
     let before = notifications(&mut s);
@@ -283,7 +283,7 @@ fn external_edit_on_dirty_tab_shows_banner(cx: &mut TestAppContext) {
         label(&mut s, "conflict-banner").as_deref(),
         Some("This file was deleted on disk.")
     );
-    assert_eq!(label(&mut s, "conflict-keep").as_deref(), Some("Keep mine"));
+    assert_eq!(label(&mut s, "conflict-keep").as_deref(), Some("Keep Mine"));
     assert_eq!(label(&mut s, "conflict-close").as_deref(), Some("Close"));
     assert!(label(&mut s, "conflict-take").is_none());
     click(&mut s, "conflict-close");

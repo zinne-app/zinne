@@ -841,7 +841,7 @@ fn inherited_toggle_by_keyboard(cx: &mut TestAppContext) {
     );
     assert_eq!(
         label(&mut s, "inherited-pre-0-toggle").as_deref(),
-        Some("Show all")
+        Some("Show All")
     );
     // Tab from the URL field reaches the toggle, and Enter presses it.
     let focus_url = COMMANDS
@@ -873,7 +873,7 @@ fn inherited_toggle_by_keyboard(cx: &mut TestAppContext) {
     );
     assert_eq!(
         label(&mut s, "inherited-pre-0-toggle").as_deref(),
-        Some("Show less")
+        Some("Show Less")
     );
 }
 

@@ -142,7 +142,7 @@ impl ScriptsEditor {
                 );
             if long {
                 let toggle_id = SharedString::from(format!("{name}-{ix}-toggle"));
-                let label = if full { "Show less" } else { "Show all" };
+                let label = if full { "Show Less" } else { "Show All" };
                 block = block.child(
                     div()
                         .id(toggle_id.clone())

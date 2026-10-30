@@ -940,12 +940,11 @@ impl WorkspaceModel {
             this.update(cx, |_, cx| {
                 match done {
                     Ok(Err(e)) => cx.emit(ModelEvent::HistoryNote {
-                        message: format!("History couldn't be cleared: {e}"),
+                        message: format!("Couldn't clear history: {e}"),
                         error: true,
                     }),
                     Err(_) => cx.emit(ModelEvent::HistoryNote {
-                        message: "History couldn't be cleared: the history worker stopped."
-                            .to_string(),
+                        message: "Couldn't clear history: the history worker stopped.".to_string(),
                         error: true,
                     }),
                     Ok(Ok(())) => {}

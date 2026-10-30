@@ -1,5 +1,5 @@
 //! The read-only history tab's editor area: the request as it was sent, a
-//! note when the stored body was cut, and "Open as draft". The response is
+//! note when the stored body was cut, and "Open as Draft". The response is
 //! in the dock, which shows the tab's stored result like a live one.
 
 use std::collections::HashMap;
