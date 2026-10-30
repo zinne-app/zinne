@@ -57,11 +57,20 @@ actions!(
     ]
 );
 
-// The Environments list's own actions, for its key context `EnvList`. The
-// row menu shows their keys next to its items.
+// The Environments list's own actions, for its key context `EnvList` (bound
+// by `env::list::key_bindings`). The row menu shows their keys next to its
+// items.
 actions!(
     rc,
-    [EnvListRename, EnvListDelete, EnvListMoveUp, EnvListMoveDown]
+    [
+        EnvListUp,
+        EnvListDown,
+        EnvListRename,
+        EnvListDelete,
+        EnvListMoveUp,
+        EnvListMoveDown,
+        EnvListMenu,
+    ]
 );
 
 pub fn action_for(id: CommandId) -> Box<dyn Action> {

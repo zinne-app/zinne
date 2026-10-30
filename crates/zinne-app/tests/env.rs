@@ -61,6 +61,7 @@ fn open<'a>(cx: &'a mut TestAppContext, state: &str, serve: bool) -> Setup<'a> {
         gpui_kit::init(cx);
         load_themes(cx);
         cx.bind_keys(keymap());
+        cx.bind_keys(zinne_app::env::list::key_bindings());
     });
     let dir = TempDir::new().unwrap();
     let fixture =
@@ -1520,4 +1521,247 @@ fn move_failure_shows_note(cx: &mut TestAppContext) {
     assert!(label(&mut s, "env-op-error").is_some());
     assert_eq!(label(&mut s, "notification-message"), None);
     assert_eq!(read(&s, "collection.toml"), external);
+}
+
+// Keyboard and drag in the list.
+
+/// `mac` on macOS, `other` elsewhere.
+fn os_key(mac: &'static str, other: &'static str) -> &'static str {
+    if cfg!(target_os = "macos") {
+        mac
+    } else {
+        other
+    }
+}
+
+/// Press `keys` and draw.
+fn keys(s: &mut Setup, keys: &str) {
+    s.vcx.simulate_keystrokes(keys);
+    s.vcx.run_until_parked();
+    draw(s);
+}
+
+/// The environments as listed, top to bottom.
+fn env_order(s: &mut Setup) -> Vec<String> {
+    list_rows(s)
+        .into_iter()
+        .filter_map(|r| match r.scope {
+            VarScope::Environment(e) => Some(e),
+            VarScope::Collection => None,
+        })
+        .collect()
+}
+
+/// Open the dialog and focus the list by clicking environment row `ix`.
+fn focus_list_on(s: &mut Setup, ix: usize) {
+    press(s, CommandId::EditEnvironment);
+    click(s, ("env-row", ix));
+    draw(s);
+}
+
+#[gpui_kit::test]
+fn keyboard_moves_selection(cx: &mut TestAppContext) {
+    let mut s = open(cx, "", false);
+    focus_list_on(&mut s, 1);
+    keys(&mut s, "down");
+    assert_eq!(
+        selected_scope(&mut s),
+        VarScope::Environment("staging".into())
+    );
+    // Past the end, nothing changes.
+    keys(&mut s, "down");
+    assert_eq!(
+        selected_scope(&mut s),
+        VarScope::Environment("staging".into())
+    );
+    keys(&mut s, "up up");
+    assert_eq!(selected_scope(&mut s), VarScope::Collection);
+    assert_eq!(active_env(&mut s).as_deref(), Some("local"));
+}
+
+#[gpui_kit::test]
+fn enter_starts_rename(cx: &mut TestAppContext) {
+    let mut s = open(cx, "", false);
+    focus_list_on(&mut s, 1);
+    keys(&mut s, "enter");
+    assert_eq!(name_field(&mut s), Some(NameField::Rename("local".into())));
+    assert!(dialog_open(&mut s));
+
+    keys(&mut s, "escape");
+    assert_eq!(name_field(&mut s), None);
+    keys(&mut s, "down f2");
+    assert_eq!(
+        name_field(&mut s),
+        Some(NameField::Rename("staging".into()))
+    );
+}
+
+#[gpui_kit::test]
+fn cmd_backspace_opens_delete_confirmation(cx: &mut TestAppContext) {
+    let mut s = open(cx, "", false);
+    focus_list_on(&mut s, 2);
+    keys(&mut s, os_key("cmd-backspace", "ctrl-delete"));
+    assert_eq!(
+        label(&mut s, "env-delete-message"),
+        Some(delete_env_prompt("staging", false))
+    );
+    assert!(exists(&s, "environments/staging.toml"));
+}
+
+#[gpui_kit::test]
+fn alt_cmd_down_moves_environment(cx: &mut TestAppContext) {
+    let mut s = open(cx, "", false);
+    focus_list_on(&mut s, 1);
+    keys(&mut s, os_key("alt-cmd-down", "ctrl-alt-down"));
+    assert_eq!(env_order(&mut s), ["staging", "local"]);
+    assert_eq!(active_env(&mut s).as_deref(), Some("local"));
+    // The moved environment stays selected, so it can keep moving.
+    assert_eq!(
+        selected_scope(&mut s),
+        VarScope::Environment("local".into())
+    );
+    keys(&mut s, os_key("alt-cmd-up", "ctrl-alt-up"));
+    assert_eq!(env_order(&mut s), ["local", "staging"]);
+}
+
+#[gpui_kit::test]
+fn move_up_disabled_on_first(cx: &mut TestAppContext) {
+    let mut s = open(cx, "", false);
+    focus_list_on(&mut s, 1);
+    let c = s.c;
+    let fingerprint = |s: &mut Setup| {
+        s.model.read_with(s.vcx, |m, _| {
+            let open = m.ws.collection(c).unwrap();
+            open.collection
+                .fingerprint(&RelPath::from("collection.toml"))
+        })
+    };
+    let before = (fingerprint(&mut s), read(&s, "collection.toml"));
+    s.vcx.update(|window, cx| {
+        window.dispatch_action(Box::new(zinne_app::actions::EnvListMoveUp), cx)
+    });
+    s.vcx.run_until_parked();
+    draw(&mut s);
+    assert_eq!((fingerprint(&mut s), read(&s, "collection.toml")), before);
+    assert_eq!(env_order(&mut s), ["local", "staging"]);
+}
+
+#[gpui_kit::test]
+fn drag_reorders(cx: &mut TestAppContext) {
+    let mut s = open(cx, "", false);
+    press(&mut s, CommandId::EditEnvironment);
+    wait_until_still(&mut s, &gpui_kit::ElementId::from(("env-row", 2usize)));
+    // `staging` onto the top half of `local`: it lands above it.
+    s.vcx.update(|window, cx| {
+        window.render_frame(cx);
+        let from = window.find(("env-row", 2usize)).bounds().center();
+        let to = window.find(("env-row", 1usize)).bounds();
+        let to = gpui_kit::point(to.center().x, to.top() + gpui_kit::px(2.));
+        window.drag(from, to, cx);
+    });
+    s.vcx.run_until_parked();
+    draw(&mut s);
+    assert_eq!(env_order(&mut s), ["staging", "local"]);
+    assert_eq!(active_env(&mut s).as_deref(), Some("local"));
+
+    // Dropped on `Collection`, a row goes first, never above it.
+    with_editor(&mut s, |e, _, cx| e.drop_env("local", 0, cx));
+    assert_eq!(env_order(&mut s), ["local", "staging"]);
+    with_editor(&mut s, |e, _, cx| e.drop_env("local", 2, cx));
+    assert_eq!(env_order(&mut s), ["staging", "local"]);
+}
+
+#[gpui_kit::test]
+fn drop_keeps_place_among_broken_environments(cx: &mut TestAppContext) {
+    let mut s = open(cx, "", false);
+    // `broken` fails to load, so the list doesn't show it; it sits between
+    // `local` and `staging` in the order.
+    fs::write(s.dir.path().join("environments/broken.toml"), "not = [toml").unwrap();
+    let meta = read(&s, "collection.toml");
+    fs::write(
+        s.dir.path().join("collection.toml"),
+        format!("environments = [\"local\", \"broken\", \"staging\"]\n{meta}"),
+    )
+    .unwrap();
+    let c = s.c;
+    s.model
+        .update(s.vcx, |m, cx| m.queue_reload(c, Vec::new(), cx));
+    s.vcx.run_until_parked();
+    press(&mut s, CommandId::EditEnvironment);
+    assert_eq!(env_order(&mut s), ["local", "staging"]);
+    with_editor(&mut s, |e, _, cx| e.drop_env("staging", 0, cx));
+    assert_eq!(env_order(&mut s), ["staging", "local"]);
+    let order = s.model.read_with(s.vcx, |m, _| {
+        m.ws.collection(c).unwrap().collection.environment_order()
+    });
+    assert_eq!(order, ["staging", "local", "broken"]);
+}
+
+#[gpui_kit::test]
+fn list_keys_do_nothing_while_typing_a_name(cx: &mut TestAppContext) {
+    let mut s = open(cx, "", false);
+    focus_list_on(&mut s, 1);
+    keys(&mut s, "enter");
+    assert_eq!(name_field(&mut s), Some(NameField::Rename("local".into())));
+    for key in [
+        os_key("alt-cmd-down", "ctrl-alt-down"),
+        os_key("cmd-backspace", "ctrl-delete"),
+        "down",
+        "up",
+        "f2",
+        "shift-f10",
+    ] {
+        keys(&mut s, key);
+        assert_eq!(env_order(&mut s), ["local", "staging"], "{key}");
+        assert_eq!(
+            name_field(&mut s),
+            Some(NameField::Rename("local".into())),
+            "{key}"
+        );
+        assert_eq!(label(&mut s, "env-delete-message"), None, "{key}");
+        assert_eq!(menu_items(&mut s), None, "{key}");
+        assert_eq!(
+            selected_scope(&mut s),
+            VarScope::Environment("local".into()),
+            "{key}"
+        );
+    }
+}
+
+#[gpui_kit::test]
+fn menu_move_down_moves_one_place(cx: &mut TestAppContext) {
+    let mut s = open(cx, "", false);
+    start_add(&mut s, "qa");
+    enter(&mut s);
+    assert_eq!(env_order(&mut s), ["local", "staging", "qa"]);
+    right_click(&mut s, 1);
+    menu_click(&mut s, "Move Down");
+    assert_eq!(env_order(&mut s), ["staging", "local", "qa"]);
+}
+
+#[gpui_kit::test]
+fn shift_f10_opens_the_row_menu(cx: &mut TestAppContext) {
+    let mut s = open(cx, "", false);
+    focus_list_on(&mut s, 2);
+    keys(&mut s, "shift-f10");
+    assert_eq!(
+        menu_items(&mut s).unwrap(),
+        [
+            "Rename…",
+            "Duplicate…",
+            "Set Active",
+            "Move Up",
+            "Move Down",
+            "Delete…"
+        ]
+    );
+    menu_click(&mut s, "Move Up");
+    assert_eq!(env_order(&mut s), ["staging", "local"]);
+    assert_eq!(menu_items(&mut s), None);
+
+    // `Collection` has no menu.
+    keys(&mut s, "up up");
+    assert_eq!(selected_scope(&mut s), VarScope::Collection);
+    keys(&mut s, "shift-f10");
+    assert_eq!(menu_items(&mut s), None);
 }

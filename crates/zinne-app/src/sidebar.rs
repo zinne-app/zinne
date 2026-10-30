@@ -131,7 +131,8 @@ struct DraggedNode {
     label: SharedString,
 }
 
-struct DragPreview(SharedString);
+/// What follows the pointer while a row is dragged: its label.
+pub(crate) struct DragPreview(pub(crate) SharedString);
 
 impl Render for DragPreview {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {

@@ -13,6 +13,7 @@ use std::cell::Cell;
 use gpui_kit::base::actions::Confirm;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
@@ -84,6 +85,11 @@ pub struct EnvEditor {
     /// Why the last Add, Rename, Duplicate or Delete failed to write, shown
     /// at the top of the right pane.
     pub(super) op_error: Option<String>,
+    /// While a row is dragged over the list: where it would land, as an
+    /// index among the environments (the line is drawn above that one).
+    pub(super) drop_slot: Option<usize>,
+    /// The selected row's menu, opened from the keyboard.
+    pub(super) key_menu: Option<(Entity<PopupMenu>, Subscription)>,
     /// The scope's variables in the workspace, and an input per row.
     data: Vec<EnvRow>,
     inputs: Vec<RowInput>,
@@ -169,6 +175,8 @@ impl EnvEditor {
             list_focus: cx.focus_handle(),
             name_edit: None,
             op_error: None,
+            drop_slot: None,
+            key_menu: None,
             data: Vec::new(),
             inputs: Vec::new(),
             add_name,

@@ -11,6 +11,11 @@
 //! Each environment row has a menu, on right-click or its ⋯: Rename…,
 //! Duplicate…, Set Active, Move Up, Move Down and Delete… (spec §4.2).
 //! Delete asks first; a failed delete is noted like a failed write.
+//!
+//! With the list focused, its keys (spec §4.3) move the selection, rename,
+//! delete, reorder and open the menu; they do nothing while the name field
+//! inside the list is being typed in. Environment rows can also be dragged
+//! up or down, with a line where they will land; `Collection` stays first.
 
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::link::Link;
@@ -20,22 +25,51 @@ use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::{
-    Action, AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, WeakEntity,
-    Window, div, prelude::FluentBuilder as _, px,
+    Action, AnyElement, App, AppContext as _, Context, DismissEvent, DragMoveEvent, Entity,
+    FocusHandle, Focusable as _, InteractiveElement as _, IntoElement, KeyBinding, MouseButton,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    TestSupportExt as _, WeakEntity, Window, anchored, deferred, div, prelude::FluentBuilder as _,
+    px,
 };
 use zinne_workspace::env_edit::{EnvEdit, EnvNameError, VarScope, duplicate_name};
 use zinne_workspace::workspace::WorkspaceError;
 
-use crate::actions::{EnvListDelete, EnvListMoveDown, EnvListMoveUp, EnvListRename};
+use crate::actions::{
+    EnvListDelete, EnvListDown, EnvListMenu, EnvListMoveDown, EnvListMoveUp, EnvListRename,
+    EnvListUp,
+};
 use crate::env::editor::EnvEditor;
+use crate::sidebar::DragPreview;
 use crate::ui::buttons::icon_button;
 use crate::ui::dialog::{DialogSize, confirm_footer, message_element};
 use crate::ui::list_row::list_row;
 
 /// The list's key context.
 pub const CONTEXT: &str = "EnvList";
+
+/// The list's keys (spec §4.3), bound in its key context only.
+pub fn key_bindings() -> Vec<KeyBinding> {
+    let (delete, move_up, move_down) = if cfg!(target_os = "macos") {
+        ("cmd-backspace", "alt-cmd-up", "alt-cmd-down")
+    } else {
+        ("ctrl-delete", "ctrl-alt-up", "ctrl-alt-down")
+    };
+    vec![
+        KeyBinding::new("up", EnvListUp, Some(CONTEXT)),
+        KeyBinding::new("down", EnvListDown, Some(CONTEXT)),
+        KeyBinding::new("f2", EnvListRename, Some(CONTEXT)),
+        KeyBinding::new("enter", EnvListRename, Some(CONTEXT)),
+        KeyBinding::new(delete, EnvListDelete, Some(CONTEXT)),
+        KeyBinding::new(move_up, EnvListMoveUp, Some(CONTEXT)),
+        KeyBinding::new(move_down, EnvListMoveDown, Some(CONTEXT)),
+        KeyBinding::new("shift-f10", EnvListMenu, Some(CONTEXT)),
+        KeyBinding::new("menu", EnvListMenu, Some(CONTEXT)),
+    ]
+}
+
+/// An environment row being dragged.
+#[derive(Clone)]
+struct DraggedEnv(SharedString);
 
 /// A row of the list as shown.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -194,14 +228,7 @@ impl EnvEditor {
     /// Move `env` past the environment above it in the list (`up`) or below
     /// it; nothing at either end.
     pub fn move_env(&mut self, env: &str, up: bool, cx: &mut Context<Self>) {
-        let envs: Vec<&str> = self
-            .scopes
-            .iter()
-            .filter_map(|s| match s {
-                VarScope::Environment(e) => Some(e.as_str()),
-                VarScope::Collection => None,
-            })
-            .collect();
+        let envs: Vec<&str> = self.env_names().collect();
         let Some(ix) = envs.iter().position(|e| *e == env) else {
             return;
         };
@@ -220,6 +247,140 @@ impl EnvEditor {
         };
         let name = env.to_string();
         self.queue(EnvEdit::MoveEnvironment { name, to_index }, cx);
+    }
+
+    /// Move `env` to `to_index` among the listed environments, counted
+    /// without it: first, or just past the one listed before that place.
+    /// Environments that failed to load aren't listed, so the place is found
+    /// by name in the order that holds them.
+    pub fn drop_env(&mut self, env: &str, to_index: usize, cx: &mut Context<Self>) {
+        if !self.has_env(env) {
+            return;
+        }
+        let others: Vec<&str> = self.env_names().filter(|e| *e != env).collect();
+        let Some(open) = self.model.read(cx).ws.collection(self.c) else {
+            return;
+        };
+        let mut order = open.collection.environment_order();
+        order.retain(|n| n != env);
+        let to_index = match to_index.min(others.len()).checked_sub(1) {
+            None => 0,
+            Some(prev) => match order.iter().position(|n| n == others[prev]) {
+                Some(ix) => ix + 1,
+                None => return,
+            },
+        };
+        let name = env.to_string();
+        self.queue(EnvEdit::MoveEnvironment { name, to_index }, cx);
+    }
+
+    /// The listed environments, in order.
+    fn env_names(&self) -> impl Iterator<Item = &str> {
+        self.scopes.iter().filter_map(|s| match s {
+            VarScope::Environment(e) => Some(e.as_str()),
+            VarScope::Collection => None,
+        })
+    }
+
+    /// The selected environment, for the list's keys: none unless the list
+    /// itself has the focus, so they do nothing while the name field (or a
+    /// menu) inside it is in use.
+    fn keyed_env(&self, window: &Window) -> Option<String> {
+        if !self.list_focus.is_focused(window) {
+            return None;
+        }
+        match self.scope() {
+            VarScope::Environment(env) => Some(env.clone()),
+            VarScope::Collection => None,
+        }
+    }
+
+    /// Select the row above (`up`) or below the selected one.
+    fn step_selection(&mut self, up: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.list_focus.is_focused(window) {
+            return;
+        }
+        let ix = if up {
+            self.scope.checked_sub(1)
+        } else {
+            Some(self.scope + 1)
+        };
+        if let Some(scope) = ix.and_then(|ix| self.scopes.get(ix)).cloned() {
+            self.select(&scope, window, cx);
+        }
+    }
+
+    /// The menu of environment row `ix`; `Collection` has none.
+    fn row_menu(&self, ix: usize, active: bool, cx: &Context<Self>) -> Option<RowMenu> {
+        let VarScope::Environment(env) = self.scopes.get(ix)? else {
+            return None;
+        };
+        Some(RowMenu {
+            editor: cx.entity().downgrade(),
+            focus: self.list_focus.clone(),
+            env: env.clone(),
+            active,
+            first: ix == 1,
+            last: ix + 1 == self.scopes.len(),
+        })
+    }
+
+    /// Open the selected environment's menu under its row (Shift+F10 or the
+    /// Menu key).
+    fn open_key_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(env) = self.keyed_env(window) else {
+            return;
+        };
+        let active = self
+            .model
+            .read(cx)
+            .ws
+            .collection(self.c)
+            .is_some_and(|o| o.active_env.as_deref() == Some(env.as_str()));
+        let Some(menu) = self.row_menu(self.scope, active, cx) else {
+            return;
+        };
+        let menu = PopupMenu::build(window, cx, move |m, _, _| menu.build(m));
+        menu.focus_handle(cx).focus(window, cx);
+        let dismissed = cx.subscribe_in(&menu, window, |this, _, _: &DismissEvent, _, cx| {
+            this.key_menu = None;
+            cx.notify();
+        });
+        self.key_menu = Some((menu, dismissed));
+        cx.notify();
+    }
+
+    /// A dragged row is over row `ix`: it would land above the environment
+    /// there (top half) or below it; over `Collection`, first.
+    fn drag_over(&mut self, ix: usize, event: &DragMoveEvent<DraggedEnv>, cx: &mut Context<Self>) {
+        if !event.bounds.contains(&event.event.position) {
+            return;
+        }
+        let below = event.event.position.y - event.bounds.top() > event.bounds.size.height / 2.;
+        let slot = match ix.checked_sub(1) {
+            None => 0,
+            Some(env_ix) => env_ix + usize::from(below),
+        };
+        if self.drop_slot != Some(slot) {
+            self.drop_slot = Some(slot);
+            cx.notify();
+        }
+    }
+
+    /// The dragged row was dropped where the line was.
+    fn drop_dragged(&mut self, dragged: &DraggedEnv, cx: &mut Context<Self>) {
+        let Some(slot) = self.drop_slot.take() else {
+            return;
+        };
+        cx.notify();
+        let Some(from) = self.env_names().position(|e| e == dragged.0.as_ref()) else {
+            return;
+        };
+        // The slot counts the dragged row itself; `drop_env` doesn't.
+        let to_index = if from < slot { slot - 1 } else { slot };
+        if to_index != from {
+            self.drop_env(&dragged.0, to_index, cx);
+        }
     }
 
     /// Ask whether to delete `env`, in a dialog over this one; on Delete, it
@@ -600,6 +761,47 @@ impl EnvEditor {
             .aria_label("Environments")
             .test_support()
             .track_focus(&self.list_focus)
+            .on_action(
+                cx.listener(|this, _: &EnvListUp, window, cx| {
+                    this.step_selection(true, window, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &EnvListDown, window, cx| {
+                this.step_selection(false, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &EnvListRename, window, cx| {
+                if let Some(env) = this.keyed_env(window) {
+                    this.start_rename(&env, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &EnvListDelete, window, cx| {
+                if let Some(env) = this.keyed_env(window) {
+                    this.confirm_delete(&env, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &EnvListMoveUp, window, cx| {
+                if let Some(env) = this.keyed_env(window) {
+                    this.move_env(&env, true, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &EnvListMoveDown, window, cx| {
+                if let Some(env) = this.keyed_env(window) {
+                    this.move_env(&env, false, cx);
+                }
+            }))
+            .on_action(
+                cx.listener(|this, _: &EnvListMenu, window, cx| this.open_key_menu(window, cx)),
+            )
+            // A drag that leaves the list must not leave a line behind.
+            .on_drag_move(
+                cx.listener(|this, event: &DragMoveEvent<DraggedEnv>, _, cx| {
+                    if !event.bounds.contains(&event.event.position)
+                        && this.drop_slot.take().is_some()
+                    {
+                        cx.notify();
+                    }
+                }),
+            )
             .w(px(200.))
             .flex_none()
             .h_full()
@@ -700,17 +902,45 @@ impl EnvEditor {
             .flex_none()
             .rounded_full()
             .when(row.active, |el| el.bg(theme.success));
-        let menu = match &row.scope {
-            VarScope::Environment(env) => Some(RowMenu {
-                editor: cx.entity().downgrade(),
-                focus: self.list_focus.clone(),
-                env: env.clone(),
-                active: row.active,
-                first: ix == 1,
-                last: ix + 1 == self.scopes.len(),
-            }),
-            VarScope::Collection => None,
-        };
+        let menu = self.row_menu(ix, row.active, cx);
+        // The line goes above the environment the dragged row would land
+        // before, or below the last one.
+        let line = self
+            .drop_slot
+            .filter(|_| cx.has_active_drag())
+            .and_then(|slot| {
+                if slot + 1 == ix {
+                    Some(true)
+                } else if is_env && slot == ix && ix + 1 == self.scopes.len() {
+                    Some(false)
+                } else {
+                    None
+                }
+            });
+        let line = line.map(|above| {
+            div()
+                .absolute()
+                .left_1p5()
+                .right_1p5()
+                .h(px(2.))
+                .rounded(px(1.))
+                .bg(theme.primary)
+                .map(|el| if above { el.top_0() } else { el.bottom_0() })
+        });
+        let key_menu = self
+            .key_menu
+            .as_ref()
+            .filter(|_| row.selected)
+            .map(|(menu, _)| {
+                div().absolute().top_full().left(px(16.)).child(
+                    deferred(
+                        anchored()
+                            .snap_to_window_with_margin(px(8.))
+                            .child(menu.clone()),
+                    )
+                    .with_priority(1),
+                )
+            });
         let more = menu
             .clone()
             .filter(|_| row.selected || self.hovered == Some(ix))
@@ -742,6 +972,16 @@ impl EnvEditor {
                 MouseButton::Left,
                 cx.listener(move |this, _, window, cx| this.click_row(ix, window, cx)),
             )
+            .on_drag_move(
+                cx.listener(move |this, event: &DragMoveEvent<DraggedEnv>, _, cx| {
+                    this.drag_over(ix, event, cx)
+                }),
+            )
+            .on_drop(
+                cx.listener(|this, dragged: &DraggedEnv, _, cx| this.drop_dragged(dragged, cx)),
+            )
+            .children(line)
+            .children(key_menu)
             .child(dot)
             .child(
                 div()
@@ -750,12 +990,16 @@ impl EnvEditor {
                     .text_sm()
                     .text_color(label_color)
                     .text_ellipsis()
-                    .child(name),
+                    .child(name.clone()),
             )
             .children(more);
         let Some(menu) = menu else {
             return el.into_any_element();
         };
+        // Mouse-down has selected the row by the time a drag starts.
+        let el = el.on_drag(DraggedEnv(name), |d, _, _, cx| {
+            cx.new(|_| DragPreview(d.0.clone()))
+        });
         // Right-click selects the row, then opens its menu.
         el.on_mouse_down(
             MouseButton::Right,
