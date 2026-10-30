@@ -379,3 +379,66 @@ fn missing_block_falls_back(cx: &mut TestAppContext) {
         assert_eq!(status_color(503, cx), cx.theme().danger);
     });
 }
+
+/// Every Zinne colour of every flavour, as the plan's table pins them:
+/// GET, POST, PUT, PATCH, DELETE, other, 2xx, 3xx, 4xx, 5xx. A custom method
+/// is subtext0, the muted text colour, so it stays readable on the sidebar.
+const ZINNE_TABLE: [(ThemeChoice, [&str; 10]); 4] = [
+    (
+        ThemeChoice::Latte,
+        [
+            "#40a02b", "#fe640b", "#209fb5", "#8839ef", "#d20f39", "#6c6f85", "#40a02b", "#179299",
+            "#df8e1d", "#d20f39",
+        ],
+    ),
+    (
+        ThemeChoice::Frappe,
+        [
+            "#a6d189", "#ef9f76", "#85c1dc", "#ca9ee6", "#e78284", "#a5adce", "#a6d189", "#81c8be",
+            "#e5c890", "#e78284",
+        ],
+    ),
+    (
+        ThemeChoice::Macchiato,
+        [
+            "#a6da95", "#f5a97f", "#7dc4e4", "#c6a0f6", "#ed8796", "#a5adcb", "#a6da95", "#8bd5ca",
+            "#eed49f", "#ed8796",
+        ],
+    ),
+    (
+        ThemeChoice::Mocha,
+        [
+            "#a6e3a1", "#fab387", "#74c7ec", "#cba6f7", "#f38ba8", "#a6adc8", "#a6e3a1", "#94e2d5",
+            "#f9e2af", "#f38ba8",
+        ],
+    ),
+];
+
+#[gpui_kit::test]
+fn zinne_colors_match_the_table(cx: &mut TestAppContext) {
+    init(cx);
+    cx.update(|cx| {
+        for (choice, want) in ZINNE_TABLE {
+            apply_theme_for(choice, WindowAppearance::Light, cx);
+            let got = [
+                method_color("GET", cx),
+                method_color("POST", cx),
+                method_color("PUT", cx),
+                method_color("PATCH", cx),
+                method_color("DELETE", cx),
+                method_color("OPTIONS", cx),
+                status_color(200, cx),
+                status_color(302, cx),
+                status_color(404, cx),
+                status_color(503, cx),
+            ]
+            .map(hex);
+            assert_eq!(got, want, "{choice:?}");
+            // Custom methods keep the muted text colour they had before.
+            assert_eq!(
+                hex(method_color("OPTIONS", cx)),
+                hex(cx.theme().muted_foreground)
+            );
+        }
+    });
+}
