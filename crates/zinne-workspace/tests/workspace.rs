@@ -940,3 +940,69 @@ fn same_url_keeps_mismatched_list() {
     );
     assert!(!ws.tab(t).unwrap().is_dirty());
 }
+
+fn open_with_state(
+    state: Option<&str>,
+    order: Option<&str>,
+) -> (TempDir, Workspace, Option<String>) {
+    let (dir, mut ws) = setup();
+    if let Some(state) = state {
+        fs::create_dir_all(dir.path().join(".local")).unwrap();
+        fs::write(dir.path().join(".local/state.toml"), state).unwrap();
+    }
+    if let Some(order) = order {
+        let meta = format!(
+            "environments = {order}\n{}",
+            read(dir.path(), "collection.toml")
+        );
+        fs::write(dir.path().join("collection.toml"), meta).unwrap();
+    }
+    let c = ws.open_collection(dir.path()).unwrap();
+    let active = ws.collection(c).unwrap().active_env.clone();
+    (dir, ws, active)
+}
+
+#[test]
+fn open_uses_remembered_env() {
+    let (_dir, _ws, active) = open_with_state(Some("active_env = \"staging\"\n"), None);
+    assert_eq!(active.as_deref(), Some("staging"));
+}
+
+#[test]
+fn open_with_explicit_none() {
+    let (_dir, _ws, active) = open_with_state(Some("active_env = \"\"\n"), None);
+    assert_eq!(active, None);
+}
+
+#[test]
+fn open_without_pref_uses_first_in_order() {
+    let (_dir, _ws, active) = open_with_state(None, Some(r#"["staging", "local"]"#));
+    assert_eq!(active.as_deref(), Some("staging"));
+}
+
+#[test]
+fn open_with_gone_pref_falls_back() {
+    let (_dir, _ws, active) = open_with_state(Some("active_env = \"prod\"\n"), None);
+    assert_eq!(active.as_deref(), Some("local"));
+}
+
+#[test]
+fn set_active_env_returns_save() {
+    let (dir, mut ws) = setup();
+    let c = ws.open_collection(dir.path()).unwrap();
+    ws.set_active_env(c, Some("staging".into()))
+        .expect("a changed environment is saved")
+        .run()
+        .unwrap();
+    assert!(read(dir.path(), ".local/state.toml").contains(r#"active_env = "staging""#));
+    assert!(ws.set_active_env(c, Some("staging".into())).is_none());
+
+    ws.set_active_env(c, None).unwrap().run().unwrap();
+    assert!(read(dir.path(), ".local/state.toml").contains(r#"active_env = """#));
+    let reopened = {
+        let mut ws = Workspace::new(Settings::default());
+        let c = ws.open_collection(dir.path()).unwrap();
+        ws.collection(c).unwrap().active_env.clone()
+    };
+    assert_eq!(reopened, None);
+}

@@ -148,7 +148,7 @@ fn clear_runtime_helpers() {
             .env_vars("local")
             .is_none()
     );
-    assert!(!read(dir.path(), ".local/state.toml").contains("local"));
+    assert!(!read(dir.path(), ".local/state.toml").contains("runtime.env.local"));
 }
 
 #[test]
@@ -284,7 +284,7 @@ fn runtime_only_edit_writes_no_collection_file() {
             .is_none()
     );
     save.unwrap().run().unwrap();
-    assert!(!read(dir.path(), ".local/state.toml").contains("local"));
+    assert!(!read(dir.path(), ".local/state.toml").contains("runtime.env.local"));
 
     // Nothing left to clear: nothing to save.
     let job = ws
@@ -707,4 +707,223 @@ fn add_over_external_change_is_refused() {
         "{err:?}"
     );
     assert!(!dir.path().join("environments/qa.toml").exists());
+}
+
+fn rename(from: &str, to: &str) -> EnvEdit {
+    EnvEdit::RenameEnvironment {
+        from: from.into(),
+        to: to.into(),
+    }
+}
+
+fn delete(name: &str) -> EnvEdit {
+    EnvEdit::DeleteEnvironment { name: name.into() }
+}
+
+fn active(ws: &Workspace, c: CollectionId) -> Option<String> {
+    ws.collection(c).unwrap().active_env.clone()
+}
+
+fn listing(root: &Path, dir: &str) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(root.join(dir))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+fn secret_value(ws: &Workspace, c: CollectionId, env: &str, name: &str) -> Option<String> {
+    ws.env_rows(c, &VarScope::Environment(env.into()))
+        .into_iter()
+        .find(|r| r.name == name && r.secret)
+        .map(|r| r.value)
+}
+
+#[test]
+fn rename_moves_files_secrets_runtime_and_active() {
+    let (dir, mut ws, c) = setup();
+    let env = read(dir.path(), "environments/local.toml");
+    let secrets = read(dir.path(), ".local/secrets/local.toml");
+    let runtime = ws
+        .collection(c)
+        .unwrap()
+        .runtime
+        .env_vars("local")
+        .cloned()
+        .unwrap();
+
+    ws.apply_env_edit(c, rename("local", "dev")).unwrap();
+
+    assert!(!dir.path().join("environments/local.toml").exists());
+    assert!(!dir.path().join(".local/secrets/local.toml").exists());
+    assert_eq!(read(dir.path(), "environments/dev.toml"), env);
+    assert_eq!(read(dir.path(), ".local/secrets/dev.toml"), secrets);
+    let open = ws.collection(c).unwrap();
+    assert_eq!(open.runtime.env_vars("dev"), Some(&runtime));
+    assert!(open.runtime.env_vars("local").is_none());
+    assert_eq!(active(&ws, c).as_deref(), Some("dev"));
+    assert_eq!(order(&ws, c), ["dev", "staging"]);
+    assert!(read(dir.path(), "collection.toml").contains(r#"environments = ["dev", "staging"]"#));
+    let state = read(dir.path(), ".local/state.toml");
+    assert!(state.contains(r#"active_env = "dev""#), "{state}");
+    assert!(state.contains("[runtime.env.dev]"), "{state}");
+    assert!(!state.contains("[runtime.env.local]"), "{state}");
+}
+
+#[test]
+fn rename_inactive_keeps_active() {
+    let (dir, mut ws, c) = setup();
+    ws.apply_env_edit(c, rename("staging", "prod")).unwrap();
+    assert!(!dir.path().join("environments/staging.toml").exists());
+    assert!(dir.path().join("environments/prod.toml").is_file());
+    assert!(!dir.path().join(".local/secrets/prod.toml").exists());
+    assert_eq!(active(&ws, c).as_deref(), Some("local"));
+    assert_eq!(order(&ws, c), ["local", "prod"]);
+}
+
+#[test]
+fn rename_to_same_name_writes_nothing() {
+    let (dir, mut ws, c) = setup();
+    let fp = fingerprint(&ws, c, "collection.toml");
+    ws.apply_env_edit(c, rename("local", " local ")).unwrap();
+    assert_eq!(fingerprint(&ws, c, "collection.toml"), fp);
+    assert!(!read(dir.path(), "collection.toml").contains("environments"));
+}
+
+#[test]
+fn rename_case_only_survives() {
+    let (dir, mut ws, c) = setup();
+    assert_eq!(
+        secret_value(&ws, c, "local", "password").as_deref(),
+        Some("hunter2")
+    );
+
+    ws.apply_env_edit(c, rename("local", "Local")).unwrap();
+    assert_eq!(
+        listing(dir.path(), "environments"),
+        ["Local.toml", "staging.toml"]
+    );
+    assert_eq!(listing(dir.path(), ".local/secrets"), ["Local.toml"]);
+    assert_eq!(
+        secret_value(&ws, c, "Local", "password").as_deref(),
+        Some("hunter2")
+    );
+    assert_eq!(active(&ws, c).as_deref(), Some("Local"));
+    assert_eq!(order(&ws, c), ["Local", "staging"]);
+    assert!(
+        ws.collection(c)
+            .unwrap()
+            .runtime
+            .env_vars("Local")
+            .is_some()
+    );
+
+    ws.apply_env_edit(c, rename("Local", "local")).unwrap();
+    assert_eq!(
+        listing(dir.path(), "environments"),
+        ["local.toml", "staging.toml"]
+    );
+    assert_eq!(listing(dir.path(), ".local/secrets"), ["local.toml"]);
+    assert_eq!(
+        secret_value(&ws, c, "local", "password").as_deref(),
+        Some("hunter2")
+    );
+    assert_eq!(active(&ws, c).as_deref(), Some("local"));
+    assert!(read(dir.path(), ".local/state.toml").contains(r#"active_env = "local""#));
+}
+
+#[test]
+fn rename_case_only_failure_rolls_back() {
+    let (dir, mut ws, c) = setup();
+    // The secrets file cannot move to its temporary name, after the
+    // environment file already has.
+    let blocker = dir.path().join(".local/secrets/local.renaming.tmp");
+    fs::create_dir(&blocker).unwrap();
+    fs::write(blocker.join("keep"), "").unwrap();
+
+    assert!(ws.apply_env_edit(c, rename("local", "Local")).is_err());
+    assert_eq!(
+        listing(dir.path(), "environments"),
+        ["local.toml", "staging.toml"]
+    );
+    assert!(dir.path().join(".local/secrets/local.toml").is_file());
+    assert_eq!(active(&ws, c).as_deref(), Some("local"));
+    assert_eq!(order(&ws, c), ["local", "staging"]);
+    assert_eq!(
+        secret_value(&ws, c, "local", "password").as_deref(),
+        Some("hunter2")
+    );
+    // Memory still matches the disk, so later edits are not refused.
+    ws.set_var(c, &local(), "email", "after@x".into()).unwrap();
+
+    fs::remove_dir_all(&blocker).unwrap();
+    ws.apply_env_edit(c, rename("local", "Local")).unwrap();
+    assert_eq!(listing(dir.path(), ".local/secrets"), ["Local.toml"]);
+    assert_eq!(active(&ws, c).as_deref(), Some("Local"));
+}
+
+#[test]
+fn rename_to_taken_is_refused() {
+    let (dir, mut ws, c) = setup();
+    let before = listing(dir.path(), "environments");
+    let err = name_err(ws.apply_env_edit(c, rename("staging", "LOCAL")));
+    assert_eq!(err, EnvNameError::Taken("LOCAL".into()));
+    assert_eq!(listing(dir.path(), "environments"), before);
+    assert_eq!(order(&ws, c), ["local", "staging"]);
+    assert!(!read(dir.path(), "collection.toml").contains("environments"));
+}
+
+#[test]
+fn rename_failure_keeps_old_env() {
+    let (dir, mut ws, c) = setup();
+    // `Secrets(dev)` cannot write its temporary file, after `Env(dev)` landed.
+    let blocker = dir.path().join(".local/secrets/dev.toml.tmp");
+    fs::create_dir(&blocker).unwrap();
+    fs::write(blocker.join("keep"), "").unwrap();
+
+    assert!(ws.apply_env_edit(c, rename("local", "dev")).is_err());
+    assert!(dir.path().join("environments/local.toml").is_file());
+    assert!(dir.path().join(".local/secrets/local.toml").is_file());
+    assert_eq!(active(&ws, c).as_deref(), Some("local"));
+
+    ws.reload_collection(c).unwrap();
+    let names: Vec<String> = ws
+        .collection(c)
+        .unwrap()
+        .collection
+        .environments
+        .iter()
+        .map(|e| e.name.clone())
+        .collect();
+    assert!(names.contains(&"local".to_string()), "{names:?}");
+    assert!(names.contains(&"dev".to_string()), "{names:?}");
+}
+
+#[test]
+fn delete_active_sets_no_environment() {
+    let (dir, mut ws, c) = setup();
+    ws.apply_env_edit(c, delete("local")).unwrap();
+    assert!(!dir.path().join("environments/local.toml").exists());
+    assert!(!dir.path().join(".local/secrets/local.toml").exists());
+    let open = ws.collection(c).unwrap();
+    assert!(open.runtime.env_vars("local").is_none());
+    assert_eq!(open.active_env, None);
+    let state = read(dir.path(), ".local/state.toml");
+    assert!(state.contains(r#"active_env = """#), "{state}");
+    assert!(!state.contains("runtime.env.local"), "{state}");
+    assert_eq!(order(&ws, c), ["staging"]);
+    assert!(read(dir.path(), "collection.toml").contains(r#"environments = ["staging"]"#));
+}
+
+#[test]
+fn delete_inactive_keeps_active() {
+    let (dir, mut ws, c) = setup();
+    ws.apply_env_edit(c, delete("staging")).unwrap();
+    assert!(!dir.path().join("environments/staging.toml").exists());
+    assert!(dir.path().join(".local/secrets/local.toml").is_file());
+    let open = ws.collection(c).unwrap();
+    assert_eq!(open.active_env.as_deref(), Some("local"));
+    assert!(open.runtime.env_vars("local").is_some());
+    assert_eq!(order(&ws, c), ["local"]);
 }

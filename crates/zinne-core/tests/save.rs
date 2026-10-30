@@ -355,6 +355,37 @@ fn rename_environment_case_keeps_contents() {
 }
 
 #[test]
+fn rename_environment_case_failure_moves_env_file_back() {
+    let dir = sample_copy();
+    let mut c = Collection::load(dir.path()).unwrap();
+    // The secrets file cannot take its temporary name.
+    let blocker = dir.path().join(".local/secrets/local.renaming.tmp");
+    fs::create_dir(&blocker).unwrap();
+    fs::write(blocker.join("keep"), "").unwrap();
+
+    assert!(c.rename_environment_case("local", "Local").is_err());
+    let envs: Vec<String> = fs::read_dir(dir.path().join("environments"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert!(envs.contains(&"local.toml".to_string()), "{envs:?}");
+    assert!(!envs.contains(&"Local.toml".to_string()), "{envs:?}");
+    assert!(!dir.path().join("environments/local.renaming.tmp").exists());
+    assert!(c.environments.iter().any(|e| e.name == "local"));
+    assert_eq!(c.secrets["local"]["password"], "hunter2");
+    // Fingerprints are back under the old names, so writes still go through.
+    let env = c
+        .environments
+        .iter()
+        .find(|e| e.name == "local")
+        .unwrap()
+        .clone();
+    c.save_environment(&env).unwrap();
+    c.save_secrets("local", &c.secrets["local"].clone())
+        .unwrap();
+}
+
+#[test]
 fn env_name_taken_is_case_insensitive() {
     let dir = sample_copy();
     let c = Collection::load(dir.path()).unwrap();

@@ -456,6 +456,11 @@ impl Collection {
     /// existing name: each file goes through `<old>.renaming.tmp`. Refused
     /// like [`Collection::save_collection_meta`], for both files before
     /// either is touched.
+    ///
+    /// When the secrets file fails to move, the environment file is moved
+    /// back, so the environment keeps its old name on disk and in memory. If
+    /// even that fails, memory follows the disk: the environment has the new
+    /// name and its secrets stay under the old one.
     pub fn rename_environment_case(&mut self, from: &str, to: &str) -> io::Result<()> {
         let env_files = (
             Collection::environment_file(from)?,
@@ -468,14 +473,23 @@ impl Collection {
         self.ensure_unchanged(&env_files.0)?;
         self.ensure_unchanged(&secret_files.0)?;
         self.rename_tracked(&env_files.0, &env_files.1)?;
-        self.rename_tracked(&secret_files.0, &secret_files.1)?;
-        if let Some(env) = self.environments.iter_mut().find(|e| e.name == from) {
-            env.name = to.to_string();
+        if let Err(e) = self.rename_tracked(&secret_files.0, &secret_files.1) {
+            if self.rename_tracked(&env_files.1, &env_files.0).is_err() {
+                self.rename_environment_entry(from, to);
+            }
+            return Err(e);
         }
+        self.rename_environment_entry(from, to);
         if let Some(vars) = self.secrets.remove(from) {
             self.secrets.insert(to.to_string(), vars);
         }
         Ok(())
+    }
+
+    fn rename_environment_entry(&mut self, from: &str, to: &str) {
+        if let Some(env) = self.environments.iter_mut().find(|e| e.name == from) {
+            env.name = to.to_string();
+        }
     }
 
     /// Whether `name` collides, ignoring case, with an environment or with
@@ -545,7 +559,8 @@ impl Collection {
     }
 
     /// Move the file at `from` to `to` through a temporary name and move its
-    /// fingerprint. A file that does not exist is skipped.
+    /// fingerprint. A file that does not exist is skipped. On failure the
+    /// file is left at `from`, unless moving it back fails too.
     fn rename_tracked(&mut self, from: &RelPath, to: &RelPath) -> io::Result<()> {
         let (src, dest) = (from.to_path(&self.root), to.to_path(&self.root));
         if !src.is_file() {
@@ -553,7 +568,10 @@ impl Collection {
         }
         let tmp = src.with_extension("renaming.tmp");
         fs::rename(&src, &tmp)?;
-        fs::rename(&tmp, &dest)?;
+        if let Err(e) = fs::rename(&tmp, &dest) {
+            let _ = fs::rename(&tmp, &src);
+            return Err(e);
+        }
         if let Some(fp) = self.fingerprints.remove(from) {
             self.fingerprints.insert(to.clone(), fp);
         }

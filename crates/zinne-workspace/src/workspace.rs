@@ -15,7 +15,7 @@ use zinne_core::format::parse_request;
 use zinne_core::fsops::slugify;
 use zinne_core::model::Request;
 use zinne_core::path_params::sync_path_params;
-use zinne_core::runtime::RuntimeVars;
+use zinne_core::runtime::{ActiveEnvPref, RuntimeVars};
 use zinne_http::{HttpEngine, HttpError, HttpSettings};
 use zinne_runner::RunResult;
 
@@ -23,6 +23,7 @@ use uuid::Uuid;
 use zinne_history::{HistoryHandle, Owner, StoredSend};
 
 use crate::history::{HistoryKey, SessionHistory};
+use crate::runs::RuntimeSave;
 use crate::sent_mask::SentMask;
 use crate::settings::Settings;
 
@@ -341,6 +342,18 @@ fn already_exists(path: &RelPath) -> io::Error {
     )
 }
 
+/// The active environment of a collection just opened: the remembered one
+/// while it still loads, none when no environment was remembered as the
+/// choice, and otherwise the first in the order.
+fn initial_active_env(col: &Collection, runtime: &RuntimeVars) -> Option<String> {
+    let loaded = |name: &str| col.environments.iter().any(|e| e.name == name);
+    match &runtime.active_env {
+        Some(ActiveEnvPref::Named(name)) if loaded(name) => Some(name.clone()),
+        Some(ActiveEnvPref::NoEnvironment) => None,
+        _ => col.environments.first().map(|e| e.name.clone()),
+    }
+}
+
 /// `root` with symlinks resolved, or as given when that fails. Touches the disk.
 fn canonical(root: &Path) -> PathBuf {
     fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf())
@@ -499,11 +512,7 @@ impl Workspace {
                 let id = CollectionId(self.next_collection);
                 self.next_collection += 1;
                 self.collections_revision += 1;
-                let active_env = loaded
-                    .collection
-                    .environments
-                    .first()
-                    .map(|e| e.name.clone());
+                let active_env = initial_active_env(&loaded.collection, &loaded.runtime);
                 self.collections.push(OpenCollection {
                     id,
                     collection: Arc::new(loaded.collection),
@@ -968,10 +977,24 @@ impl Workspace {
             .collect()
     }
 
-    pub fn set_active_env(&mut self, c: CollectionId, env: Option<String>) {
-        if let Some(open) = self.collection_mut(c) {
-            open.active_env = env;
+    /// Make `env` the active environment of `c` (`None`: no environment)
+    /// and remember it for the next open. Returns the snapshot to write to
+    /// `.local/state.toml` when the remembered environment changed.
+    pub fn set_active_env(&mut self, c: CollectionId, env: Option<String>) -> Option<RuntimeSave> {
+        let open = self.collection_mut(c)?;
+        let pref = match &env {
+            Some(name) => ActiveEnvPref::Named(name.clone()),
+            None => ActiveEnvPref::NoEnvironment,
+        };
+        open.active_env = env;
+        if open.runtime.active_env.as_ref() == Some(&pref) {
+            return None;
         }
+        open.runtime.active_env = Some(pref);
+        Some(RuntimeSave {
+            root: open.collection.root.clone(),
+            runtime: open.runtime.clone(),
+        })
     }
 
     /// Run a file operation on collection `c`. Returns the resulting path for

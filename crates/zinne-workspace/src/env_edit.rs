@@ -7,7 +7,7 @@ use std::sync::Arc;
 use indexmap::IndexMap;
 use zinne_core::collection::{Collection, EnvNameTaken, RelPath};
 use zinne_core::format::meta::{CollectionMeta, Environment};
-use zinne_core::runtime::RuntimeVars;
+use zinne_core::runtime::{ActiveEnvPref, RuntimeVars};
 use zinne_core::vars::{VarContext, VarSource, var_refs};
 
 use crate::runs::RuntimeSave;
@@ -246,11 +246,13 @@ impl Workspace {
         )
     }
 
-    /// Run `edit` start to finish on the calling thread.
+    /// Run `edit` start to finish on the calling thread, saving the runtime
+    /// values it changes, as the app does across threads.
     pub fn apply_env_edit(&mut self, c: CollectionId, edit: EnvEdit) -> Result<(), WorkspaceError> {
         self.env_edit(c, edit)
     }
 
+    /// Run `edit` start to finish on the calling thread.
     fn env_edit(&mut self, c: CollectionId, edit: EnvEdit) -> Result<(), WorkspaceError> {
         let done = self.begin_env_edit(c, edit)?.run();
         let (result, save) = self.finish_env_edit(done);
@@ -299,10 +301,10 @@ impl Workspace {
     }
 
     /// Install the collection an [`EnvEditJob`] wrote through, then drop the
-    /// runtime overrides the edit replaces. Returns the edit's result and,
-    /// when runtime values changed, the snapshot to write to
-    /// `.local/state.toml` (off the UI thread, in order with other runtime
-    /// saves). Touches no files.
+    /// runtime overrides the edit replaces and follow a renamed or deleted
+    /// active environment. Returns the edit's result and, when runtime
+    /// values changed, the snapshot to write to `.local/state.toml` (off the
+    /// UI thread, in order with other runtime saves). Touches no files.
     ///
     /// Refused with [`WorkspaceError::StaleEnvEdit`] when the workspace wrote
     /// files of the collection since the job began: the job's collection
@@ -333,7 +335,7 @@ impl Workspace {
         }
         let save = done.clear.and_then(|clear| {
             let before = open.runtime.clone();
-            clear.apply(&mut open.runtime);
+            clear.apply(&mut open.runtime, &mut open.active_env);
             (open.runtime != before).then(|| RuntimeSave {
                 root: open.collection.root.clone(),
                 runtime: open.runtime.clone(),
@@ -437,6 +439,17 @@ pub enum EnvEdit {
     RemoveLeftovers {
         name: String,
     },
+    /// Give `from` the name `to`, with its secrets, runtime values, place in
+    /// the order and, if it is active, the active environment.
+    RenameEnvironment {
+        from: String,
+        to: String,
+    },
+    /// Delete an environment's files and runtime values. Deleting the active
+    /// environment leaves no environment active.
+    DeleteEnvironment {
+        name: String,
+    },
 }
 
 /// One file an edit writes, in order.
@@ -445,10 +458,14 @@ enum EnvWrite {
     Meta(CollectionMeta),
     Env(Environment),
     Secrets(String, IndexMap<String, String>),
-    /// Planned by the delete edit.
-    #[allow(dead_code)]
     RemoveEnv(String),
     RemoveSecrets(String),
+    /// Rename an environment and its secrets to a name that differs only in
+    /// letter case. Core checks the secrets file for changes on disk too.
+    RenameCase {
+        from: String,
+        to: String,
+    },
 }
 
 impl EnvWrite {
@@ -457,7 +474,9 @@ impl EnvWrite {
         match self {
             EnvWrite::Meta(_) => Ok(RelPath::from("collection.toml")),
             EnvWrite::Env(env) => Collection::environment_file(&env.name),
-            EnvWrite::RemoveEnv(env) => Collection::environment_file(env),
+            EnvWrite::RemoveEnv(env) | EnvWrite::RenameCase { from: env, .. } => {
+                Collection::environment_file(env)
+            }
             EnvWrite::Secrets(env, _) | EnvWrite::RemoveSecrets(env) => {
                 Collection::secrets_file(env)
             }
@@ -471,19 +490,37 @@ impl EnvWrite {
             EnvWrite::Secrets(env, vars) => col.save_secrets(env, vars),
             EnvWrite::RemoveEnv(env) => col.remove_environment(env),
             EnvWrite::RemoveSecrets(env) => col.remove_secrets(env),
+            EnvWrite::RenameCase { from, to } => col.rename_environment_case(from, to),
         }
     }
 }
 
-/// The runtime values an edit drops once its files are written.
+/// The runtime values an edit drops or moves once its files are written,
+/// and the active environment it changes.
 #[derive(Debug)]
 enum RuntimeClear {
-    Var { env: Option<String>, name: String },
-    All { env: Option<String> },
+    Var {
+        env: Option<String>,
+        name: String,
+    },
+    All {
+        env: Option<String>,
+    },
+    /// Move `from`'s runtime values to `to`; the active `from` becomes `to`.
+    Rename {
+        from: String,
+        to: String,
+    },
+    /// Drop `env`'s runtime values; an active `env` leaves none active.
+    Drop {
+        env: String,
+    },
 }
 
 impl RuntimeClear {
-    fn apply(&self, rt: &mut RuntimeVars) {
+    /// `active` is the collection's active environment, remembered in `rt`
+    /// whenever it changes.
+    fn apply(&self, rt: &mut RuntimeVars, active: &mut Option<String>) {
         match self {
             RuntimeClear::Var {
                 env: Some(env),
@@ -494,6 +531,23 @@ impl RuntimeClear {
             }
             RuntimeClear::All { env: Some(env) } => rt.clear_env(env),
             RuntimeClear::All { env: None } => rt.collection.clear(),
+            RuntimeClear::Rename { from, to } => {
+                rt.clear_env(to);
+                if let Some(vars) = rt.env.shift_remove(from) {
+                    rt.env.insert(to.clone(), vars);
+                }
+                if active.as_deref() == Some(from.as_str()) {
+                    *active = Some(to.clone());
+                    rt.active_env = Some(ActiveEnvPref::Named(to.clone()));
+                }
+            }
+            RuntimeClear::Drop { env } => {
+                rt.clear_env(env);
+                if active.as_deref() == Some(env.as_str()) {
+                    *active = None;
+                    rt.active_env = Some(ActiveEnvPref::NoEnvironment);
+                }
+            }
         }
     }
 }
@@ -678,6 +732,54 @@ fn plan(
                 env: Some(name.clone()),
             };
             return Ok((vec![EnvWrite::RemoveSecrets(name)], Some(clear)));
+        }
+        EnvEdit::RenameEnvironment { from, to } => {
+            let source = environment(&from)?;
+            if to.trim() == from {
+                return Ok((Vec::new(), None));
+            }
+            let to = checked_env_name(col, &to, Some(&from))?;
+            let order = col
+                .environment_order()
+                .into_iter()
+                .map(|n| if n == from { to.clone() } else { n })
+                .collect();
+            let meta = EnvWrite::Meta(meta_with_order(col, order));
+            let clear = RuntimeClear::Rename {
+                from: from.clone(),
+                to: to.clone(),
+            };
+            if to.to_lowercase() == from.to_lowercase() {
+                return Ok((vec![EnvWrite::RenameCase { from, to }, meta], Some(clear)));
+            }
+            // New files first, old ones last: until the old files go, a
+            // failure leaves the old environment complete.
+            let secrets = col.secrets.get(&from);
+            let mut writes = vec![EnvWrite::Env(Environment {
+                name: to.clone(),
+                ..source
+            })];
+            if let Some(secrets) = secrets {
+                writes.push(EnvWrite::Secrets(to, secrets.clone()));
+            }
+            writes.push(meta);
+            writes.push(EnvWrite::RemoveEnv(from.clone()));
+            if secrets.is_some() {
+                writes.push(EnvWrite::RemoveSecrets(from));
+            }
+            return Ok((writes, Some(clear)));
+        }
+        EnvEdit::DeleteEnvironment { name } => {
+            environment(&name)?;
+            let mut writes = Vec::new();
+            if col.secrets.contains_key(&name) {
+                writes.push(EnvWrite::RemoveSecrets(name.clone()));
+            }
+            writes.push(EnvWrite::RemoveEnv(name.clone()));
+            let mut order = col.environment_order();
+            order.retain(|n| *n != name);
+            writes.push(EnvWrite::Meta(meta_with_order(col, order)));
+            return Ok((writes, Some(RuntimeClear::Drop { env: name })));
         }
     };
     let (writes, env) = match scope {
