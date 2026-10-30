@@ -9,8 +9,8 @@ use gpui_kit::{
     TestSupportExt as _, div, px,
 };
 
-/// A 26px row. Hover tints it; selected, it gets the surface colour and a
-/// 2px accent bar (id `row-accent`) on its left edge.
+/// A 26px row. Hover tints an unselected row; a selected one keeps the
+/// surface colour and a 2px accent bar (id `row-accent`) on its left edge.
 pub fn list_row(
     id: impl Into<ElementId>,
     selected: bool,
@@ -28,7 +28,9 @@ pub fn list_row(
         .gap_1p5()
         .whitespace_nowrap()
         .overflow_hidden()
-        .hover(move |s| s.bg(surface.opacity(0.55)))
+        .when(!selected, |el| {
+            el.hover(move |s| s.bg(surface.opacity(0.55)))
+        })
         .when(selected, |el| {
             el.bg(surface).child(
                 div()

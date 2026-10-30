@@ -871,3 +871,58 @@ fn list_row_marks_the_selected_one(cx: &mut TestAppContext) {
         assert!(window.within("row-b").try_find("row-accent").is_none());
     });
 }
+
+/// Two method badges side by side.
+struct Badges;
+
+impl gpui_kit::Render for Badges {
+    fn render(
+        &mut self,
+        _: &mut gpui_kit::Window,
+        cx: &mut gpui_kit::Context<Self>,
+    ) -> impl gpui_kit::IntoElement {
+        use gpui_kit::component::h_flex;
+        use gpui_kit::{InteractiveElement as _, ParentElement as _, TestSupportExt as _};
+        use zinne_app::ui::badge::method_badge;
+        // In flex rows, as the sidebar tree draws them.
+        gpui_kit::div()
+            .child(
+                h_flex()
+                    .id("get")
+                    .test_support()
+                    .child(method_badge("GET", cx)),
+            )
+            .child(
+                h_flex()
+                    .id("options")
+                    .test_support()
+                    .child(method_badge("OPTIONS", cx)),
+            )
+    }
+}
+
+#[gpui_kit::test]
+fn method_badge_grows_for_long_methods(cx: &mut TestAppContext) {
+    init(cx);
+    let (_, vcx) = cx.add_window_view(|_, _| Badges);
+    vcx.update(|window, cx| {
+        window.render_frame(cx);
+        let get = window
+            .within("get")
+            .find("method-badge")
+            .bounds()
+            .size
+            .width;
+        let options = window
+            .within("options")
+            .find("method-badge")
+            .bounds()
+            .size
+            .width;
+        assert_eq!(get, px(42.), "short methods share one column");
+        assert!(
+            options > get,
+            "OPTIONS needs more than 42px, got {options:?}"
+        );
+    });
+}

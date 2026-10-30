@@ -33,7 +33,8 @@ pub fn status_color(status: u16, cx: &App) -> Hsla {
     }
 }
 
-/// `method` in bold mono, in a fixed 42px column so names line up. Its id is
+/// `method` in bold mono, in a column at least 42px wide so the usual names
+/// line up; a longer one (`OPTIONS`) widens it rather than overlap. Its id is
 /// `method-badge` and its label the method.
 pub fn method_badge(method: impl Into<SharedString>, cx: &App) -> ObservedElement<Stateful<Div>> {
     let method = method.into();
@@ -42,7 +43,7 @@ pub fn method_badge(method: impl Into<SharedString>, cx: &App) -> ObservedElemen
         .aria_label(method.clone())
         .test_support()
         .flex_none()
-        .w(px(42.))
+        .min_w(px(42.))
         .text_xs()
         .font_family(cx.theme().mono_font_family.clone())
         .font_weight(FontWeight::BOLD)
