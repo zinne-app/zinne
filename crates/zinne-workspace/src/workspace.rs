@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use tokio_util::sync::CancellationToken;
 use zinne_core::collection::{
-    Collection, LoadError, LoadProblem, RelPath, SaveError, changed_on_disk,
+    Collection, EnvNameTaken, LoadError, LoadProblem, RelPath, SaveError, changed_on_disk,
 };
 use zinne_core::format::parse_request;
 use zinne_core::fsops::slugify;
@@ -280,13 +280,22 @@ impl LoadedCollection {
     pub fn load(root: &Path, http: HttpSettings) -> Result<LoadedCollection, WorkspaceError> {
         let mut collection = Collection::load(root)?;
         // A malformed state file is a load problem, not a reason to refuse opening.
-        let runtime = RuntimeVars::load(root).unwrap_or_else(|error| {
+        let mut runtime = RuntimeVars::load(root).unwrap_or_else(|error| {
             collection.problems.push(LoadProblem {
                 path: RelPath::from(".local/state.toml"),
                 error,
             });
             RuntimeVars::default()
         });
+        // A remembered environment with no file left is forgotten, so one
+        // made later under its name is never activated by it. Should the
+        // write fail, the next runtime save drops it.
+        if let Some(ActiveEnvPref::Named(name)) = &runtime.active_env
+            && collection.env_name_taken(name, None) != Some(EnvNameTaken::Environment)
+        {
+            runtime.active_env = None;
+            runtime.save(root).ok();
+        }
         let engine = HttpEngine::new(http)?;
         Ok(LoadedCollection {
             collection,

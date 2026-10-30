@@ -987,6 +987,42 @@ fn open_with_gone_pref_falls_back() {
 }
 
 #[test]
+fn gone_pref_is_forgotten_so_a_later_namesake_is_not_activated() {
+    let (dir, _ws, _) = open_with_state(Some("active_env = \"prod\"\n"), None);
+    assert!(!read(dir.path(), ".local/state.toml").contains("prod"));
+    // An environment that comes later with the remembered name is new.
+    fs::copy(
+        dir.path().join("environments/staging.toml"),
+        dir.path().join("environments/prod.toml"),
+    )
+    .unwrap();
+    let mut ws = Workspace::new(Settings::default());
+    let c = ws.open_collection(dir.path()).unwrap();
+    assert_eq!(
+        ws.collection(c).unwrap().active_env.as_deref(),
+        Some("local")
+    );
+}
+
+#[test]
+fn pref_for_an_env_that_fails_to_load_is_kept() {
+    let (dir, mut ws) = setup();
+    fs::create_dir_all(dir.path().join(".local")).unwrap();
+    fs::write(
+        dir.path().join(".local/state.toml"),
+        "active_env = \"staging\"\n",
+    )
+    .unwrap();
+    fs::write(dir.path().join("environments/staging.toml"), "not = [toml").unwrap();
+    let c = ws.open_collection(dir.path()).unwrap();
+    assert_eq!(
+        ws.collection(c).unwrap().active_env.as_deref(),
+        Some("local")
+    );
+    assert!(read(dir.path(), ".local/state.toml").contains(r#"active_env = "staging""#));
+}
+
+#[test]
 fn set_active_env_returns_save() {
     let (dir, mut ws) = setup();
     let c = ws.open_collection(dir.path()).unwrap();
