@@ -1,6 +1,7 @@
 //! The Asserts & Captures sub-tab: an asserts table (enabled, expression,
 //! operator, value) and a captures table (enabled, variable, source).
 
+use crate::ui::header::section_header;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::{IndexPath, Sizable as _, h_flex, v_flex};
@@ -310,7 +311,7 @@ impl Render for AssertsEditor {
         v_flex()
             .id("asserts")
             .gap_3()
-            .child(div().text_sm().child("Asserts"))
+            .child(section_header("asserts-header", "Asserts", None, cx))
             .child(
                 v_flex()
                     .id("asserts-table")
@@ -318,7 +319,7 @@ impl Render for AssertsEditor {
                     .gap_1()
                     .children(rows),
             )
-            .child(div().text_sm().child("Captures"))
+            .child(section_header("captures-header", "Captures", None, cx))
             .child(self.captures.clone())
     }
 }

@@ -30,3 +30,45 @@ pub fn count_pill(n: impl Into<SharedString>, active: bool, cx: &App) -> Div {
         .text_color(fg)
         .child(n.into())
 }
+
+/// A content tab's name and its count. The count shows as a pill and is read
+/// as `{name}, {count}` (e.g. `Headers, 2`); a tab without one reads as its
+/// name. `failing` turns the pill red.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TabTitle {
+    pub name: &'static str,
+    pub count: Option<String>,
+    pub failing: bool,
+}
+
+impl TabTitle {
+    /// A tab counting `n` things, with no pill at zero.
+    pub fn counted(name: &'static str, n: usize) -> Self {
+        TabTitle {
+            name,
+            count: (n > 0).then(|| n.to_string()),
+            failing: false,
+        }
+    }
+
+    /// What it reads as.
+    pub fn aria(&self) -> String {
+        match &self.count {
+            Some(n) => format!("{}, {n}", self.name),
+            None => self.name.to_string(),
+        }
+    }
+
+    /// The pill, if it has a count.
+    pub fn pill(&self, active: bool, cx: &App) -> Option<Div> {
+        let danger = cx.theme().danger;
+        self.count.clone().map(|n| {
+            let pill = count_pill(n, active, cx);
+            if self.failing {
+                pill.bg(danger.opacity(0.2)).text_color(danger)
+            } else {
+                pill
+            }
+        })
+    }
+}

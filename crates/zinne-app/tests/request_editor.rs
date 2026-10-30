@@ -169,7 +169,7 @@ fn kv_table_blank_row_appends(cx: &mut TestAppContext) {
     let params = s.vcx.update(|_, cx| s.editor.read(cx).params().clone());
     // `page`, then the blank row.
     assert_eq!(params.read_with(s.vcx, |p, _| p.row_count()), 2);
-    assert_eq!(subtabs(&mut s)[0], "Params (1)");
+    assert_eq!(subtabs(&mut s)[0], "Params, 1");
 
     s.vcx
         .update(|window, cx| params.update(cx, |e, cx| e.focus_name(1, window, cx)));
@@ -189,7 +189,7 @@ fn kv_table_blank_row_appends(cx: &mut TestAppContext) {
         draft(&mut s, t).params,
         [kv("page", "1", true), kv("limit", "10", true)]
     );
-    assert_eq!(subtabs(&mut s)[0], "Params (2)");
+    assert_eq!(subtabs(&mut s)[0], "Params, 2");
 
     // The delete button removes its row.
     click(&mut s, "params-table", ("kv-delete", 0));
@@ -201,6 +201,21 @@ fn kv_table_blank_row_appends(cx: &mut TestAppContext) {
     assert_eq!(params.read_with(s.vcx, |p, _| p.row_count()), 1);
     assert_eq!(subtabs(&mut s)[0], "Params");
     assert_eq!(subtabs(&mut s)[4], "Scripts");
+    select(&mut s, SubTab::Script);
+    assert_eq!(
+        label(&mut s, "scripts-pre-header").as_deref(),
+        Some("Pre-request Script")
+    );
+    assert_eq!(
+        label(&mut s, "scripts-post-header").as_deref(),
+        Some("Post-response Script")
+    );
+    select(&mut s, SubTab::Asserts);
+    assert_eq!(label(&mut s, "asserts-header").as_deref(), Some("Asserts"));
+    assert_eq!(
+        label(&mut s, "captures-header").as_deref(),
+        Some("Captures")
+    );
     s.model.update(s.vcx, |m, cx| {
         m.ws.activate_tab(t);
         cx.notify();
@@ -226,7 +241,7 @@ fn toggling_enabled_moves_to_disabled_table_on_save(cx: &mut TestAppContext) {
         .update(|window, cx| headers.update(cx, |e, cx| e.focus_value(0, window, cx)));
     input(&mut s, "1");
     assert_eq!(draft(&mut s, t).headers, [kv("X-Debug", "1", true)]);
-    assert_eq!(subtabs(&mut s)[1], "Headers (1)");
+    assert_eq!(subtabs(&mut s)[1], "Headers, 1");
 
     click(&mut s, "headers-table", ("kv-enabled", 0));
     assert_eq!(draft(&mut s, t).headers, [kv("X-Debug", "1", false)]);
@@ -342,7 +357,7 @@ fn assert_value_json_or_string(cx: &mut TestAppContext) {
         ]
     );
     assert_eq!(asserts.read_with(s.vcx, |a, _| a.row_count()), 3);
-    assert_eq!(subtabs(&mut s)[5], "Asserts & Captures (2)");
+    assert_eq!(subtabs(&mut s)[5], "Asserts & Captures, 2");
 
     // `exists` takes no value, and hides the field.
     assert!(label(&mut s, ("assert-value", 1usize)).is_some());
@@ -717,9 +732,15 @@ fn path_section_follows_url(cx: &mut TestAppContext) {
 
     assert_eq!(path_rows(&mut s), [kv("id", "", true)]);
     assert_eq!(empty_path_names(&mut s), ["id"]);
-    assert!(subtabs(&mut s).contains(&"Params (1)".to_string()));
-    assert_eq!(label(&mut s, "path-heading").as_deref(), Some("Path"));
-    assert_eq!(label(&mut s, "query-heading").as_deref(), Some("Query"));
+    assert!(subtabs(&mut s).contains(&"Params, 1".to_string()));
+    assert_eq!(
+        label(&mut s, "path-heading").as_deref(),
+        Some("Path Parameters")
+    );
+    assert_eq!(
+        label(&mut s, "query-heading").as_deref(),
+        Some("Query Parameters")
+    );
 
     focus_path_value(&mut s, 0);
     input(&mut s, "42");

@@ -307,7 +307,7 @@ fn history_tab_lists_sends_newest_first(cx: &mut TestAppContext) {
             "Tests",
             "Timeline",
             "Console",
-            "History (2)"
+            "History, 2"
         ]
     );
     select(&mut s, DockTab::History);
@@ -468,7 +468,7 @@ fn clear_wipes_this_request_only(cx: &mut TestAppContext) {
         cx.notify();
     });
     s.vcx.run_until_parked();
-    assert_eq!(tab_labels(&mut s)[5], "History (1)");
+    assert_eq!(tab_labels(&mut s)[5], "History, 1");
     assert!(label(&mut s, ("history-row", 0usize)).is_some());
 
     let handle = s

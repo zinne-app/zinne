@@ -225,8 +225,8 @@ fn console_shows_script_output(cx: &mut TestAppContext) {
             "Headers",
             "Tests",
             "Timeline",
-            "Console (2)",
-            "History (1)"
+            "Console, 2",
+            "History, 1"
         ]
     );
     assert_eq!(

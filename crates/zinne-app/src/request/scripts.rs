@@ -1,6 +1,7 @@
 //! The Script sub-tab: the scripts the request inherits (read-only), then its
 //! own pre-request and post-response editors.
 
+use crate::ui::header::section_header;
 use std::collections::HashSet;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -192,10 +193,20 @@ impl Render for ScriptsEditor {
         v_flex()
             .id("scripts")
             .gap_2()
-            .child(div().text_sm().child("Pre-request"))
+            .child(section_header(
+                "scripts-pre-header",
+                "Pre-request Script",
+                None,
+                cx,
+            ))
             .children(pre)
             .child(div().h(px(200.)).child(Editor::new(&self.pre).h_full()))
-            .child(div().text_sm().child("Post-response"))
+            .child(section_header(
+                "scripts-post-header",
+                "Post-response Script",
+                None,
+                cx,
+            ))
             .children(post)
             .child(div().h(px(200.)).child(Editor::new(&self.post).h_full()))
     }

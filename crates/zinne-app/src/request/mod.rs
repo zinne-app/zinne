@@ -34,8 +34,10 @@ use zinne_workspace::workspace::{CloseOutcome, Tab, TabId, Workspace};
 use crate::actions::{CloseTab, CopyAsCurl};
 use crate::dialogs::LOST_IF_NOT_SAVED;
 use crate::model::{ModelEvent, WorkspaceModel};
+use crate::ui::TabTitle;
 use crate::ui::badge::method_badge;
 use crate::ui::dialog::{error_note, info_note, message_element};
+use crate::ui::header::section_header;
 use asserts::{AssertsEditor, AssertsEvent};
 use auth::AuthEditor;
 use body::BodyEditor;
@@ -380,9 +382,9 @@ impl SubTab {
         SubTab::Asserts,
     ];
 
-    /// The sub-tab's label, with the count of enabled entries when there are
-    /// any, e.g. `Headers (3)`. Params counts the URL's path params too (R8).
-    pub fn label(self, request: &Request) -> String {
+    /// The sub-tab's name and the count of enabled entries. Params counts
+    /// the URL's path params too (R8).
+    pub fn title(self, request: &Request) -> TabTitle {
         let enabled = |kvs: &[KeyValue]| kvs.iter().filter(|kv| kv.enabled).count();
         let (name, count) = match self {
             SubTab::Params => (
@@ -399,10 +401,12 @@ impl SubTab {
                     + request.captures.iter().filter(|c| c.enabled).count(),
             ),
         };
-        match count {
-            0 => name.to_string(),
-            n => format!("{name} ({n})"),
-        }
+        TabTitle::counted(name, count)
+    }
+
+    /// What the sub-tab reads as, e.g. `Headers, 3`.
+    pub fn label(self, request: &Request) -> String {
+        self.title(request).aria()
     }
 }
 
@@ -543,6 +547,15 @@ impl RequestEditor {
         SubTab::ALL.iter().map(|s| s.label(&tab.draft)).collect()
     }
 
+    /// The sub-tabs' names and counts, in order.
+    fn subtab_titles(&self, cx: &App) -> Vec<TabTitle> {
+        let ws = &self.model.read(cx).ws;
+        let Some(tab) = self.shown.and_then(|t| ws.tab(t)) else {
+            return Vec::new();
+        };
+        SubTab::ALL.iter().map(|s| s.title(&tab.draft)).collect()
+    }
+
     /// The headers the request inherits: name, value and where from.
     pub fn inherited_rows(&self) -> Vec<(String, String, String)> {
         self.inherited
@@ -675,20 +688,16 @@ impl RequestEditor {
         if self.path_params.read(cx).rows().is_empty() {
             return self.params.clone().into_any_element();
         }
-        let heading = |id: &'static str, text: &'static str| {
-            div()
-                .id(id)
-                .aria_label(text)
-                .test_support()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(text)
-        };
         v_flex()
-            .gap_2()
-            .child(heading("path-heading", "Path"))
+            .gap_1()
+            .child(section_header("path-heading", "Path Parameters", None, cx))
             .child(self.path_params.clone())
-            .child(heading("query-heading", "Query"))
+            .child(section_header(
+                "query-heading",
+                "Query Parameters",
+                None,
+                cx,
+            ))
             .child(self.params.clone())
             .into_any_element()
     }
@@ -715,10 +724,17 @@ impl Render for RequestEditor {
             .iter()
             .position(|t| *t == self.active)
             .unwrap_or(0);
-        let tabs = self
-            .subtab_labels(cx)
+        let tabs: Vec<_> = self
+            .subtab_titles(cx)
             .into_iter()
-            .map(|label| SubTabItem::new().label(label));
+            .enumerate()
+            .map(|(ix, title)| {
+                SubTabItem::new()
+                    .label(title.name)
+                    .aria_label(title.aria())
+                    .when_some(title.pill(ix == selected, cx), |t, pill| t.suffix(pill))
+            })
+            .collect();
         v_flex()
             .id("request-subtabs")
             .size_full()

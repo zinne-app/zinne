@@ -23,7 +23,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, Window,
     div, prelude::FluentBuilder as _,
 };
-use zinne_runner::RunResult;
+use zinne_runner::{RunResult, TestOutcome};
 use zinne_workspace::body::status_line;
 use zinne_workspace::commands::CommandId;
 use zinne_workspace::history::SessionSend;
@@ -31,7 +31,8 @@ use zinne_workspace::sent_mask::SentMask;
 use zinne_workspace::workspace::{RunState, TabId};
 
 use crate::model::WorkspaceModel;
-use crate::ui::badge::status_color;
+use crate::ui::TabTitle;
+use crate::ui::badge::{status_badge, status_color};
 use crate::ui::empty::{EmptyHint, empty_state};
 use body_view::BodyView;
 use console::ConsoleView;
@@ -60,21 +61,52 @@ impl DockTab {
         DockTab::History,
     ];
 
-    /// The tab's label; Tests, Console and History add their row count when
-    /// there are rows (`history` is the request's session send count).
-    pub fn label(self, result: Option<&RunResult>, history: usize) -> String {
-        let counted = |name: &str, n: usize| match n {
-            0 => name.to_string(),
-            n => format!("{name} ({n})"),
-        };
+    /// The tab's name and count. Tests counts passed of its checks (asserts
+    /// and script tests), red when any failed; Console its lines; History
+    /// the request's session sends (`history`).
+    pub fn title(self, result: Option<&RunResult>, history: usize) -> TabTitle {
         match self {
-            DockTab::Body => "Body".to_string(),
-            DockTab::Headers => "Headers".to_string(),
-            DockTab::Tests => counted("Tests", result.map_or(0, tests_tab::row_count)),
-            DockTab::Timeline => "Timeline".to_string(),
-            DockTab::Console => counted("Console", result.map_or(0, |r| r.scripts.console.len())),
-            DockTab::History => counted("History", history),
+            DockTab::Body => TabTitle::counted("Body", 0),
+            DockTab::Headers => TabTitle::counted("Headers", 0),
+            DockTab::Tests => result.map_or(TabTitle::counted("Tests", 0), tests_title),
+            DockTab::Timeline => TabTitle::counted("Timeline", 0),
+            DockTab::Console => {
+                TabTitle::counted("Console", result.map_or(0, |r| r.scripts.console.len()))
+            }
+            DockTab::History => TabTitle::counted("History", history),
         }
+    }
+
+    /// What the tab reads as, e.g. `Tests, 2/3`.
+    pub fn label(self, result: Option<&RunResult>, history: usize) -> String {
+        self.title(result, history).aria()
+    }
+}
+
+/// The Tests tab's pill: `{passed}/{checks}` over asserts and script tests,
+/// failing when one failed or a script did; with no checks, the row count.
+fn tests_title(result: &RunResult) -> TabTitle {
+    let tests = &result.scripts.tests;
+    let checks = result.asserts.len() + tests.len();
+    let passed = result.asserts.iter().filter(|a| a.passed).count()
+        + tests
+            .iter()
+            .filter(|t| t.outcome == TestOutcome::Passed)
+            .count();
+    let failed = result.asserts.iter().any(|a| !a.passed)
+        || tests
+            .iter()
+            .any(|t| matches!(t.outcome, TestOutcome::Failed(_)))
+        || !result.scripts.failures.is_empty();
+    if checks == 0 {
+        let mut title = TabTitle::counted("Tests", tests_tab::row_count(result));
+        title.failing = failed;
+        return title;
+    }
+    TabTitle {
+        name: "Tests",
+        count: Some(format!("{passed}/{checks}")),
+        failing: failed,
     }
 }
 
@@ -451,12 +483,25 @@ impl ResponseDock {
             .when_some(viewing, |el, line| el.child(line))
             .child(
                 row.child(
-                    div()
+                    h_flex()
                         .id("response-status")
                         .aria_label(SharedString::from(text.clone()))
                         .test_support()
-                        .text_color(color)
-                        .child(text),
+                        .gap_2()
+                        .map(|el| match &result.response {
+                            // The status as a badge; time and size muted.
+                            Ok(resp) => {
+                                let (status, rest) =
+                                    text.split_once(" · ").unwrap_or((text.as_str(), ""));
+                                el.child(status_badge(resp.status, status.to_string(), cx))
+                                    .child(
+                                        div()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(rest.to_string()),
+                                    )
+                            }
+                            Err(_) => el.text_color(color).child(text.clone()),
+                        }),
                 ),
             )
             .when_some(unresolved, |el, text| {
@@ -557,10 +602,21 @@ impl Render for ResponseDock {
             .iter()
             .position(|t| *t == self.active)
             .unwrap_or(0);
-        let tabs = self
-            .tab_labels(cx)
-            .into_iter()
-            .map(|label| DockTabItem::new().label(label));
+        let result = self.shown.as_ref().map(|s| s.result.as_ref());
+        let history_len = self.history.len();
+        let tabs: Vec<_> = DockTab::ALL
+            .iter()
+            .enumerate()
+            .map(|(ix, t)| {
+                let title = t.title(result, history_len);
+                DockTabItem::new()
+                    .label(title.name)
+                    .aria_label(title.aria())
+                    .when_some(title.pill(ix == selected, cx), |item, pill| {
+                        item.suffix(pill)
+                    })
+            })
+            .collect();
         v_flex()
             .id("response")
             .track_focus(&self.focus)

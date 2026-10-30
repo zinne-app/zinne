@@ -390,7 +390,7 @@ fn palette_update_from_openapi_enabled_only_with_source(cx: &mut TestAppContext)
     settle(&mut s);
     assert_eq!(
         label(&mut s, "sync-section-added").as_deref(),
-        Some("Added (1)")
+        Some("Added, 1")
     );
 
     // A collection without a source: listed disabled.
@@ -418,19 +418,19 @@ fn sync_screen_lists_sections(cx: &mut TestAppContext) {
     assert!(dialog_open(&mut s));
     assert_eq!(
         label(&mut s, "sync-section-added").as_deref(),
-        Some("Added (1)")
+        Some("Added, 1")
     );
     assert_eq!(
         label(&mut s, "sync-section-changed").as_deref(),
-        Some("Changed (1)")
+        Some("Changed, 1")
     );
     assert_eq!(
         label(&mut s, "sync-section-removed").as_deref(),
-        Some("Removed (1)")
+        Some("Removed, 1")
     );
     assert_eq!(
         label(&mut s, "sync-section-conflicts").as_deref(),
-        Some("Conflicts (1)")
+        Some("Conflicts, 1")
     );
 
     // Rows: the path and the request name; a conflicting op is listed once,
@@ -635,7 +635,7 @@ fn apply_conflict_keeps_screen_and_lists_files(cx: &mut TestAppContext) {
     assert!(label(&mut s, "sync-apply-conflict").is_none());
     assert_eq!(
         label(&mut s, "sync-section-conflicts").as_deref(),
-        Some("Conflicts (1)")
+        Some("Conflicts, 1")
     );
     click(&mut s, "sync-apply");
     s.vcx.run_until_parked();

@@ -256,6 +256,16 @@ fn status_line_shown_after_run(cx: &mut TestAppContext) {
     wait_done(&mut s, t);
     let status = label(s.vcx, "response-status").unwrap();
     assert!(status.starts_with("404 Not Found · "), "{status}");
+    // The status is a badge; time and size follow it, muted.
+    let badge = s.vcx.update(|window, cx| {
+        window.render_frame(cx);
+        window
+            .within("response-status")
+            .find("status-badge")
+            .label()
+            .map(str::to_string)
+    });
+    assert_eq!(badge.as_deref(), Some("404 Not Found"));
     assert!(exists(s.vcx, "body-message"));
     assert_eq!(label(s.vcx, "body-message").as_deref(), Some("No body"));
 
@@ -445,10 +455,10 @@ fn tests_tab_summary(cx: &mut TestAppContext) {
         [
             "Body",
             "Headers",
-            "Tests (4)",
+            "Tests, 2/3",
             "Timeline",
             "Console",
-            "History (1)"
+            "History, 1"
         ]
     );
     select(&mut s, DockTab::Tests);
@@ -684,7 +694,7 @@ fn tests_tab_lists_script_results(cx: &mut TestAppContext) {
     send(&mut s, t);
     wait_done(&mut s, t);
     let tabs = s.dock.read_with(s.vcx, |d, cx| d.tab_labels(cx));
-    assert_eq!(tabs[2], "Tests (2)");
+    assert_eq!(tabs[2], "Tests, 0/1");
     select(&mut s, DockTab::Tests);
     assert_eq!(
         label(s.vcx, "tests-summary").as_deref(),

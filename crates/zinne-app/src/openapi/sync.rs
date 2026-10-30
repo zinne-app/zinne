@@ -30,6 +30,7 @@ use crate::dialogs::dialog_select;
 use crate::model::WorkspaceModel;
 use crate::ui::dialog::error_note;
 use crate::ui::dialog::message_element;
+use crate::ui::header::section_header;
 
 const OPS_CONTEXT: &str = "SyncOps";
 const DETAIL_CONTEXT: &str = "SyncDetail";
@@ -645,11 +646,10 @@ impl SyncView {
                 .child(text)
                 .into_any_element()
         };
-        let heading = |id: &'static str, title: &str, n: usize| {
-            div()
-                .pt_2()
-                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                .child(message_element(id, format!("{title} ({n})").into()))
+        // The count sits in the header's meta slot and is read as `Added, 2`.
+        let heading = |id: &'static str, title: &'static str, n: usize, cx: &App| {
+            section_header(id, title, Some(n.to_string().into()), cx)
+                .aria_label(SharedString::from(format!("{title}, {n}")))
                 .into_any_element()
         };
         let titles = [
@@ -660,7 +660,7 @@ impl SyncView {
         ];
         let mut out = Vec::new();
         for ((id, title, kind), ops) in titles.into_iter().zip(sections(plan)) {
-            out.push(heading(id, title, ops.len()));
+            out.push(heading(id, title, ops.len(), cx));
             for op in ops {
                 let (ix, path, name) = match op {
                     OpRef::Added(ix) => (ix, &plan.added[ix].path, &plan.added[ix].request.name),
