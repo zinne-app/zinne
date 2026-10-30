@@ -18,7 +18,7 @@ use zinne_app::model::{RunnerGlobal, WorkspaceModel};
 use zinne_app::response::body_view::{BodyView, row_highlights};
 use zinne_app::response::{DockTab, ResponseDock};
 use zinne_app::shell::Shell;
-use zinne_app::theme::load_themes;
+use zinne_app::theme::{load_themes, zinne_colors};
 use zinne_app::ui::badge::{method_color, status_color};
 use zinne_core::collection::RelPath;
 use zinne_core::model::{ApiKeyLocation, Assert, AssertOp, Auth, KeyValue, Request};
@@ -259,14 +259,16 @@ fn status_line_shown_after_run(cx: &mut TestAppContext) {
     assert!(exists(s.vcx, "body-message"));
     assert_eq!(label(s.vcx, "body-message").as_deref(), Some("No body"));
 
-    // Colour by class.
+    // Colour by class, from the theme's zinne block.
     s.vcx.update(|_, cx| {
-        let theme = cx.theme();
-        assert_eq!(status_color(200, cx), theme.success);
-        assert_eq!(status_color(204, cx), theme.success);
-        assert_eq!(status_color(302, cx), theme.accent);
-        assert_eq!(status_color(404, cx), theme.warning);
-        assert_eq!(status_color(503, cx), theme.danger);
+        let c = *zinne_colors(cx).expect("the shell applied a Catppuccin theme");
+        assert_eq!(status_color(200, cx), c.status_2xx);
+        assert_eq!(status_color(204, cx), c.status_2xx);
+        assert_eq!(status_color(302, cx), c.status_3xx);
+        assert_eq!(status_color(404, cx), c.status_4xx);
+        assert_eq!(status_color(503, cx), c.status_5xx);
+        // 3xx is not the accent PATCH used to share.
+        assert_ne!(status_color(302, cx), cx.theme().accent);
     });
 }
 
@@ -829,7 +831,7 @@ fn no_headers_says_so(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn method_colors_are_unchanged(cx: &mut TestAppContext) {
+fn method_colors_fall_back_without_a_theme_block(cx: &mut TestAppContext) {
     init(cx);
     cx.update(|cx| {
         let theme = cx.theme().clone();

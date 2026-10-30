@@ -9,8 +9,22 @@ use gpui_kit::{
     Stateful, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, px,
 };
 
-/// The colour of `method`; custom ones are muted.
+use crate::theme::zinne_colors;
+
+/// The colour of `method`, from the theme's `zinne` block: each method has
+/// a hue no status uses. Custom ones are muted. Without the block, the
+/// semantic colours.
 pub fn method_color(method: &str, cx: &App) -> Hsla {
+    if let Some(c) = zinne_colors(cx) {
+        return match method {
+            "GET" => c.method_get,
+            "POST" => c.method_post,
+            "PUT" => c.method_put,
+            "PATCH" => c.method_patch,
+            "DELETE" => c.method_delete,
+            _ => c.method_other,
+        };
+    }
     let theme = cx.theme();
     match method {
         "GET" => theme.success,
@@ -22,8 +36,17 @@ pub fn method_color(method: &str, cx: &App) -> Hsla {
     }
 }
 
-/// The colour of a status class.
+/// The colour of a status class: 2xx green, 3xx teal, 4xx yellow, 5xx red
+/// from the theme's `zinne` block, or the semantic colours without it.
 pub fn status_color(status: u16, cx: &App) -> Hsla {
+    if let Some(c) = zinne_colors(cx) {
+        return match status {
+            200..=299 => c.status_2xx,
+            300..=399 => c.status_3xx,
+            400..=499 => c.status_4xx,
+            _ => c.status_5xx,
+        };
+    }
     let theme = cx.theme();
     match status {
         200..=299 => theme.success,

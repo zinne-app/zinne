@@ -12,7 +12,8 @@ use tempfile::TempDir;
 use zinne_app::actions::{self, action_for, keymap};
 use zinne_app::model::WorkspaceModel;
 use zinne_app::shell::Shell;
-use zinne_app::theme::{apply_theme_for, load_themes, theme_for};
+use zinne_app::theme::{apply_theme_for, load_themes, parse_zinne_colors, theme_for, zinne_colors};
+use zinne_app::ui::badge::{method_color, status_color};
 use zinne_workspace::commands::{COMMANDS, CommandId};
 use zinne_workspace::settings::{DockSide, Settings, ThemeChoice};
 use zinne_workspace::workspace::Workspace;
@@ -332,4 +333,49 @@ fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
             fs::copy(entry.path(), dest).unwrap();
         }
     }
+}
+
+const CHOICES: [(ThemeChoice, &str, &str); 4] = [
+    // (flavour, POST = peach, 3xx = teal)
+    (ThemeChoice::Latte, "#fe640b", "#179299"),
+    (ThemeChoice::Frappe, "#ef9f76", "#81c8be"),
+    (ThemeChoice::Macchiato, "#f5a97f", "#8bd5ca"),
+    (ThemeChoice::Mocha, "#fab387", "#94e2d5"),
+];
+
+#[gpui_kit::test]
+fn post_and_4xx_differ(cx: &mut TestAppContext) {
+    init(cx);
+    cx.update(|cx| {
+        for (choice, post, redirect) in CHOICES {
+            apply_theme_for(choice, WindowAppearance::Light, cx);
+            assert!(zinne_colors(cx).is_some(), "{choice:?} has a zinne block");
+            assert_ne!(
+                method_color("POST", cx),
+                status_color(404, cx),
+                "{choice:?}"
+            );
+            assert_ne!(
+                method_color("PATCH", cx),
+                status_color(302, cx),
+                "{choice:?}"
+            );
+            assert_eq!(hex(method_color("POST", cx)), post, "{choice:?}");
+            assert_eq!(hex(status_color(302, cx)), redirect, "{choice:?}");
+        }
+    });
+}
+
+#[gpui_kit::test]
+fn missing_block_falls_back(cx: &mut TestAppContext) {
+    // A theme set without a `zinne` block has no Zinne colours...
+    let plain = r#"{"name": "X", "themes": [{"name": "Plain", "mode": "dark", "colors": {}}]}"#;
+    assert!(parse_zinne_colors(plain).is_empty());
+    // ...and with none applied, the badges use the semantic colours.
+    init(cx);
+    cx.update(|cx| {
+        assert!(zinne_colors(cx).is_none());
+        assert_eq!(method_color("GET", cx), cx.theme().success);
+        assert_eq!(status_color(503, cx), cx.theme().danger);
+    });
 }
