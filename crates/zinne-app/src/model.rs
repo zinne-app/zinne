@@ -385,6 +385,16 @@ impl WorkspaceModel {
         self.next_disk_op(cx);
     }
 
+    /// Make `env` the active environment of collection `c` (`None`: no
+    /// environment), and remember the choice in `.local/state.toml` for
+    /// the next open.
+    pub fn set_active_env(&mut self, c: CollectionId, env: Option<String>, cx: &mut Context<Self>) {
+        if let Some(save) = self.ws.set_active_env(c, env) {
+            self.save_runtime(c, save, cx);
+        }
+        cx.notify();
+    }
+
     /// Queue applying an OpenAPI sync `plan` to collection `c` with the
     /// user's `choices`. Its files are written off the UI thread, in turn
     /// with the other disk operations, after checking every target against

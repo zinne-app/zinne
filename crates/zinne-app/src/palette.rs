@@ -105,6 +105,7 @@ pub fn applies(id: CommandId, s: Situation) -> bool {
         Cancel => s.running,
         SwitchEnvironment
         | EditEnvironment
+        | NewEnvironment
         | ClearRuntimeValues
         | ShowCookies
         | ClearCookies

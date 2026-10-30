@@ -20,6 +20,7 @@ pub enum CommandId {
     ToggleDockSide,
     SwitchEnvironment,
     EditEnvironment,
+    NewEnvironment,
     ClearRuntimeValues,
     ShowCookies,
     ClearCookies,
@@ -55,7 +56,7 @@ pub enum CommandId {
 }
 
 impl CommandId {
-    pub const ALL: [CommandId; 47] = [
+    pub const ALL: [CommandId; 48] = [
         CommandId::Send,
         CommandId::Cancel,
         CommandId::Save,
@@ -71,6 +72,7 @@ impl CommandId {
         CommandId::ToggleDockSide,
         CommandId::SwitchEnvironment,
         CommandId::EditEnvironment,
+        CommandId::NewEnvironment,
         CommandId::ClearRuntimeValues,
         CommandId::ShowCookies,
         CommandId::ClearCookies,
@@ -230,6 +232,7 @@ pub const COMMANDS: &[CommandInfo] = &[
         Some("ctrl-shift-e"),
         None,
     ),
+    plain(CommandId::NewEnvironment, "New Environment"),
     plain(CommandId::ClearRuntimeValues, "Clear Runtime Values"),
     plain(CommandId::ShowCookies, "Cookies…"),
     plain(CommandId::ClearCookies, "Clear Cookies"),

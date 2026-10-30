@@ -13,6 +13,7 @@ use tempfile::TempDir;
 use zinne_app::actions::{default_key, keymap};
 use zinne_app::cookies::CookiesView;
 use zinne_app::env::editor::{EnvEditor, EnvRowView};
+use zinne_app::env::switcher::EnvSwitcher;
 use zinne_app::model::{ModelEvent, RunnerGlobal, WorkspaceModel};
 use zinne_app::palette::{Situation, applies};
 use zinne_app::shell::Shell;
@@ -275,6 +276,93 @@ fn switcher_changes_active_env(cx: &mut TestAppContext) {
     s.vcx.run_until_parked();
     let selected = s.vcx.update(|_, cx| switcher.read(cx).selected(cx));
     assert_eq!(selected.as_deref(), Some("local"));
+}
+
+fn switcher(s: &mut Setup) -> Entity<EnvSwitcher> {
+    s.vcx
+        .update(|_, cx| s.shell.read(cx).env_switcher().clone())
+}
+
+#[gpui_kit::test]
+fn switcher_persists_choice(cx: &mut TestAppContext) {
+    let mut s = open(cx, "", false);
+    press(&mut s, CommandId::SwitchEnvironment);
+    s.vcx.simulate_keystrokes("down enter");
+    s.vcx.run_until_parked();
+    assert_eq!(active_env(&mut s).as_deref(), Some("staging"));
+    let state = read(&s, ".local/state.toml");
+    assert!(state.contains(r#"active_env = "staging""#), "{state}");
+}
+
+#[gpui_kit::test]
+fn switcher_new_environment_action_keeps_value(cx: &mut TestAppContext) {
+    let mut s = open(cx, "", false);
+    // Below `local` and `staging`: New Environment…, then Manage.
+    press(&mut s, CommandId::SwitchEnvironment);
+    s.vcx.simulate_keystrokes("down down enter");
+    s.vcx.run_until_parked();
+    s.vcx.update(|window, cx| window.render_frame(cx));
+    s.vcx.run_until_parked();
+    assert!(dialog_open(&mut s));
+    assert_eq!(active_env(&mut s).as_deref(), Some("local"));
+    let switcher = switcher(&mut s);
+    let selected = s.vcx.update(|_, cx| switcher.read(cx).selected(cx));
+    assert_eq!(selected.as_deref(), Some("local"));
+    assert_eq!(read(&s, ".local/state.toml"), "");
+}
+
+#[gpui_kit::test]
+fn switcher_manage_environments_opens_dialog_on_active(cx: &mut TestAppContext) {
+    let mut s = open(cx, "", false);
+    press(&mut s, CommandId::SwitchEnvironment);
+    s.vcx.simulate_keystrokes("down down down enter");
+    s.vcx.run_until_parked();
+    s.vcx.update(|window, cx| window.render_frame(cx));
+    s.vcx.run_until_parked();
+    assert!(dialog_open(&mut s));
+    let editor = editor(&mut s);
+    let scope = s.vcx.update(|_, cx| editor.read(cx).scope().clone());
+    assert_eq!(scope, VarScope::Environment("local".into()));
+    assert_eq!(active_env(&mut s).as_deref(), Some("local"));
+    let switcher = switcher(&mut s);
+    let selected = s.vcx.update(|_, cx| switcher.read(cx).selected(cx));
+    assert_eq!(selected.as_deref(), Some("local"));
+}
+
+#[gpui_kit::test]
+fn env_named_no_environment_is_selectable(cx: &mut TestAppContext) {
+    let mut s = open(cx, "", false);
+    fs::write(
+        s.dir.path().join("environments/No environment.toml"),
+        "[vars]\n",
+    )
+    .unwrap();
+    let c = s.c;
+    s.model
+        .update(s.vcx, |m, cx| m.queue_reload(c, Vec::new(), cx));
+    s.vcx.run_until_parked();
+    let switcher = switcher(&mut s);
+    let items = s.vcx.update(|_, cx| switcher.read(cx).items(cx));
+    let target = 1 + items[1..]
+        .iter()
+        .position(|i| i == "No environment")
+        .expect("listed");
+    let from = items.iter().position(|i| i == "local").unwrap();
+    press(&mut s, CommandId::SwitchEnvironment);
+    let key = if target > from { "down" } else { "up" };
+    for _ in 0..target.abs_diff(from) {
+        s.vcx.simulate_keystrokes(key);
+    }
+    s.vcx.simulate_keystrokes("enter");
+    s.vcx.run_until_parked();
+    assert_eq!(active_env(&mut s).as_deref(), Some("No environment"));
+    let selected = s.vcx.update(|_, cx| switcher.read(cx).selected(cx));
+    assert_eq!(selected.as_deref(), Some("No environment"));
+    let state = read(&s, ".local/state.toml");
+    assert!(
+        state.contains(r#"active_env = "No environment""#),
+        "{state}"
+    );
 }
 
 #[gpui_kit::test]
@@ -582,6 +670,7 @@ fn env_and_cookie_commands_need_a_collection() {
     for id in [
         CommandId::SwitchEnvironment,
         CommandId::EditEnvironment,
+        CommandId::NewEnvironment,
         CommandId::ClearRuntimeValues,
         CommandId::ShowCookies,
         CommandId::ClearCookies,

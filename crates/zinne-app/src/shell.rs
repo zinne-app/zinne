@@ -29,10 +29,11 @@ use zinne_workspace::workspace::{CollectionId, Conflict, RunState, TabId, Worksp
 use crate::actions::{
     BackToLatest, Cancel, ClearAllHistory, ClearCookies, ClearRequestHistory, ClearRuntimeValues,
     CloseTab, CommandPalette, CopyAsCurl, EditEnvironment, FindRequest, FocusUrl, ImportOpenApi,
-    ImportPostmanCollection, ImportPostmanEnvironment, NewRequest, NewRequestFromCurl, NextTab,
-    OpenAsDraft, OpenCollection, PrevTab, Quit, ReloadFromDisk, Save, SaveAs, Send, ShowConsole,
-    ShowCookies, ShowRequestHistory, SwitchEnvironment, ThemeFrappe, ThemeLatte, ThemeMacchiato,
-    ThemeMocha, ThemeSystem, ToggleDockSide, ToggleHistory, ToggleSidebar, UpdateFromOpenApi,
+    ImportPostmanCollection, ImportPostmanEnvironment, NewEnvironment, NewRequest,
+    NewRequestFromCurl, NextTab, OpenAsDraft, OpenCollection, PrevTab, Quit, ReloadFromDisk, Save,
+    SaveAs, Send, ShowConsole, ShowCookies, ShowRequestHistory, SwitchEnvironment, ThemeFrappe,
+    ThemeLatte, ThemeMacchiato, ThemeMocha, ThemeSystem, ToggleDockSide, ToggleHistory,
+    ToggleSidebar, UpdateFromOpenApi,
 };
 use crate::cookies::{CookiesView, clear_cookies};
 use crate::curl::{CurlDialog, copy_as_curl};
@@ -317,6 +318,11 @@ impl Shell {
     ) {
         let editor = EnvEditor::open(self.model.clone(), window, cx);
         self.env_editor = editor.map(|e| e.downgrade());
+    }
+
+    /// Opens the Environments dialog, as Edit Environments does.
+    fn new_environment(&mut self, _: &NewEnvironment, window: &mut Window, cx: &mut Context<Self>) {
+        self.edit_environment(&EditEnvironment, window, cx);
     }
 
     /// Clears the runtime values of the current collection's active
@@ -1288,6 +1294,7 @@ impl Render for Shell {
             .on_action(cx.listener(Self::command_palette))
             .on_action(cx.listener(Self::switch_environment))
             .on_action(cx.listener(Self::edit_environment))
+            .on_action(cx.listener(Self::new_environment))
             .on_action(cx.listener(Self::clear_runtime_values))
             .on_action(cx.listener(Self::show_console))
             .on_action(cx.listener(Self::show_request_history))
