@@ -30,9 +30,10 @@ use zinne_core::path_params::{path_param_names, path_param_rows};
 use zinne_workspace::workspace::{CloseOutcome, Tab, TabId, Workspace};
 
 use crate::actions::{CloseTab, CopyAsCurl};
-use crate::dialogs::{LOST_IF_NOT_SAVED, error_note, info_note};
+use crate::dialogs::LOST_IF_NOT_SAVED;
 use crate::model::{ModelEvent, WorkspaceModel};
-use crate::sidebar::message_element;
+use crate::ui::dialog::message_element;
+use crate::ui::dialog::{error_note, info_note};
 use asserts::{AssertsEditor, AssertsEvent};
 use auth::AuthEditor;
 use body::BodyEditor;

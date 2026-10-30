@@ -334,7 +334,7 @@ fn history_tab_empty_state_is_reachable(cx: &mut TestAppContext) {
     assert_eq!(tab_labels(&mut s)[5], "History");
     assert_eq!(
         label(&mut s, "history-empty").as_deref(),
-        Some("No history yet")
+        Some("No history yet. Each send of this request is kept here for the session")
     );
 }
 
@@ -449,7 +449,7 @@ fn clear_wipes_this_request_only(cx: &mut TestAppContext) {
     assert!(label(&mut s, ("history-row", 0usize)).is_none());
     assert_eq!(
         label(&mut s, "history-empty").as_deref(),
-        Some("No history yet")
+        Some("No history yet. Each send of this request is kept here for the session")
     );
 
     s.model.update(s.vcx, |m, cx| {

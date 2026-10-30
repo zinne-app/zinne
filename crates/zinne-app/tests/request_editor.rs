@@ -241,6 +241,23 @@ fn toggling_enabled_moves_to_disabled_table_on_save(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn delete_button_has_tooltip(cx: &mut TestAppContext) {
+    let mut s = open(cx, |_| {});
+    open_tab(&mut s, "users/list.toml");
+    select(&mut s, SubTab::Params);
+    let name = s.vcx.update(|window, cx| {
+        window.render_frame(cx);
+        window
+            .within("params-table")
+            .within(("kv-delete", 0usize))
+            .find("button")
+            .label()
+            .map(str::to_string)
+    });
+    assert_eq!(name.as_deref(), Some("Remove Row"));
+}
+
+#[gpui_kit::test]
 fn no_body_says_no_body(cx: &mut TestAppContext) {
     let mut s = open(cx, |_| {});
     open_tab(&mut s, "auth/me.toml");

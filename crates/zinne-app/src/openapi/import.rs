@@ -18,12 +18,12 @@ use gpui_kit::{
 use zinne_openapi::{Generated, ImportPlan, ImportResult, OpenApiError};
 use zinne_workspace::workspace::{CollectionId, Workspace};
 
-use crate::dialogs::{error_note, info_note};
 use crate::env::current_collection;
 use crate::model::WorkspaceModel;
 use crate::report::ReportView;
 use crate::shell::Shell;
-use crate::sidebar::message_element;
+use crate::ui::dialog::message_element;
+use crate::ui::dialog::{error_note, info_note};
 
 /// The id of the `Reading <file>…` notification.
 pub(crate) struct ReadingSpec;

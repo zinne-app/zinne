@@ -26,9 +26,10 @@ use zinne_openapi::{
 };
 use zinne_workspace::workspace::{CollectionId, WorkspaceError};
 
-use crate::dialogs::{dialog_select, error_note};
+use crate::dialogs::dialog_select;
 use crate::model::WorkspaceModel;
-use crate::sidebar::message_element;
+use crate::ui::dialog::error_note;
+use crate::ui::dialog::message_element;
 
 const OPS_CONTEXT: &str = "SyncOps";
 const DETAIL_CONTEXT: &str = "SyncDetail";

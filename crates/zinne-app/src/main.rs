@@ -6,11 +6,11 @@ use gpui_kit::{
     App, AppContext as _, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size,
 };
 use zinne_app::actions::{Quit, keymap};
-use zinne_app::dialogs::error_note;
 use zinne_app::model::{RunnerGlobal, WorkspaceModel};
 use zinne_app::shell::Shell;
 use zinne_app::startup::{StartupEnv, StartupProbe, startup_settings};
 use zinne_app::theme::load_themes;
+use zinne_app::ui::dialog::error_note;
 use zinne_history::HistoryHandle;
 use zinne_workspace::runs::Runner;
 use zinne_workspace::settings::{Settings, default_history_path};

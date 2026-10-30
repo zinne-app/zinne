@@ -5,7 +5,7 @@ use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::dialogs::error_note;
+use crate::ui::dialog::error_note;
 use bytes::Bytes;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::highlighter::HighlightTheme;

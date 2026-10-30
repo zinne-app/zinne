@@ -263,13 +263,13 @@ fn empty_states_render(cx: &mut TestAppContext) {
         assert!(collection.visible());
         assert_eq!(
             collection.label(),
-            Some(format!("Open a collection ({open})").as_str())
+            Some(format!("No collection open. Press {open} to open one").as_str())
         );
         let request = window.find("empty-request");
         assert!(request.visible());
         assert_eq!(
             request.label(),
-            Some(format!("No request open ({new})").as_str())
+            Some(format!("No request open. Press {new} to create one").as_str())
         );
         // Layout C: the top bar holds the tab strip and the environment slot.
         assert!(window.find("tab-bar").visible());

@@ -1,6 +1,8 @@
 //! The Tests tab (R28): a summary, script failures, `pm.test` results,
 //! assert results, then capture results.
 
+use crate::ui::empty::empty_state;
+use gpui_kit::component::IconName;
 use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::{
     AnyElement, App, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
@@ -104,11 +106,13 @@ pub fn render(result: &RunResult, captures: &[String], cx: &App) -> AnyElement {
     let ok = |passed: bool| if passed { success } else { danger };
     debug_assert_eq!(captures.len(), result.captures.len());
     if row_count(result) == 0 {
-        return div()
-            .id("tests-empty")
-            .text_color(muted)
-            .child("No tests, asserts or captures")
-            .into_any_element();
+        return empty_state(
+            "tests-empty",
+            IconName::CircleCheck,
+            "No tests, asserts or captures",
+            None,
+            cx,
+        );
     }
     let scripts = &result.scripts;
     let summary = SharedString::from(summary(&result.asserts, &scripts.tests));

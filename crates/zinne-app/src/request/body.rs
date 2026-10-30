@@ -17,9 +17,8 @@ use gpui_kit::{
 use zinne_core::model::{Body, KeyValue, Part, PartValue};
 
 use super::choice::{Choice, label_of};
-use super::kv_table::{
-    BlankRowTable, KvTable, all_empty, delete_button, enabled_box, on_row_input,
-};
+use super::kv_table::{BlankRowTable, KvTable, all_empty, enabled_box, on_row_input};
+use crate::ui::buttons::delete_button;
 
 /// The body types: the id the file stores and the name the select shows.
 pub const BODY_KINDS: [Choice; 7] = [

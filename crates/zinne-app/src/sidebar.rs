@@ -3,13 +3,12 @@
 //! drag and drop. File operations go through [`WorkspaceModel::queue_file_op`],
 //! which does the disk work off the UI thread.
 
+use crate::ui::dialog::{confirm_footer, message_element};
 use std::collections::HashMap;
 use std::ops::Range;
 
-use crate::dialogs::error_note;
+use crate::ui::dialog::error_note;
 use gpui_kit::base::actions::{Confirm, SelectDown, SelectLeft, SelectRight, SelectUp};
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _, h_flex};
@@ -29,7 +28,7 @@ use crate::actions::{
     RenameItem,
 };
 use crate::model::{ModelEvent, WorkspaceModel, order_key, parent_of, sibling_keys};
-use crate::shell::{empty_state, hint};
+use crate::ui::empty::{EmptyHint, empty_state};
 
 const CONTEXT: &str = "Sidebar";
 const ROW_HEIGHT: f32 = 26.;
@@ -935,7 +934,13 @@ impl Render for Sidebar {
         let body = if self.rows.is_empty() {
             empty_state(
                 "empty-collection",
-                format!("Open a collection ({})", hint(CommandId::OpenCollection)),
+                IconName::BookOpen,
+                "No collection open",
+                Some(EmptyHint::Key {
+                    before: "Press",
+                    command: CommandId::OpenCollection,
+                    after: " to open one",
+                }),
                 cx,
             )
         } else {
@@ -1020,20 +1025,6 @@ fn tab_count(n: usize) -> String {
     } else {
         format!("{n} open tabs")
     }
-}
-
-pub(crate) fn message_element(id: &'static str, text: SharedString) -> impl IntoElement {
-    div()
-        .id(id)
-        .aria_label(text.clone())
-        .test_support()
-        .child(text)
-}
-
-pub(crate) fn confirm_footer(ok: &'static str) -> impl IntoElement {
-    DialogFooter::new()
-        .child(DialogClose::new().trigger(|b| b.label("Cancel")))
-        .child(DialogAction::new().child(Button::new("confirm").danger().label(ok)))
 }
 
 /// The badge colour per method; custom ones are muted.

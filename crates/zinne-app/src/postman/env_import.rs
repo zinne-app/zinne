@@ -22,10 +22,11 @@ use zinne_postman::{EnvImport, EnvImportSummary, PostmanError, SecretCandidate};
 use zinne_workspace::workspace::CollectionId;
 
 use super::secrets::{SecretToggled, SecretsSection};
-use crate::dialogs::{dialog_select, info_note};
+use crate::dialogs::dialog_select;
 use crate::env::current_collection;
 use crate::model::WorkspaceModel;
-use crate::sidebar::message_element;
+use crate::ui::dialog::info_note;
+use crate::ui::dialog::message_element;
 
 /// The id of the `Reading <file>…` notification.
 pub(crate) struct ReadingPostmanEnv;

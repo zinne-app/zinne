@@ -18,4 +18,5 @@ pub mod shell;
 pub mod sidebar;
 pub mod startup;
 pub mod theme;
+pub mod ui;
 pub mod watch;

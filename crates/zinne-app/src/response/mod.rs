@@ -8,6 +8,7 @@ pub mod history_tab;
 pub mod tests_tab;
 pub mod timeline;
 
+use gpui_kit::component::IconName;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -30,7 +31,7 @@ use zinne_workspace::sent_mask::SentMask;
 use zinne_workspace::workspace::{RunState, TabId};
 
 use crate::model::WorkspaceModel;
-use crate::shell::{empty_state, hint};
+use crate::ui::empty::{EmptyHint, empty_state};
 use body_view::BodyView;
 use console::ConsoleView;
 use history_tab::{HistoryList, format_time};
@@ -552,10 +553,13 @@ impl Render for ResponseDock {
                 .track_focus(&self.focus)
                 .child(empty_state(
                     "response-empty",
-                    format!(
-                        "Send the request to see its response ({})",
-                        hint(CommandId::Send)
-                    ),
+                    IconName::Inbox,
+                    "No response yet",
+                    Some(EmptyHint::Key {
+                        before: "Press",
+                        command: CommandId::Send,
+                        after: " to send",
+                    }),
                     cx,
                 ))
                 .into_any_element();

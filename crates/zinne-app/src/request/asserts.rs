@@ -13,9 +13,8 @@ use serde_json::Value;
 use zinne_core::model::{Assert, AssertOp, Capture, KeyValue};
 
 use super::choice::Choice;
-use super::kv_table::{
-    BlankRowTable, KvTable, all_empty, delete_button, enabled_box, on_row_input,
-};
+use super::kv_table::{BlankRowTable, KvTable, all_empty, enabled_box, on_row_input};
+use crate::ui::buttons::delete_button;
 
 /// The operators: the id the file stores and the name the select shows.
 pub const ASSERT_OPS: [(Choice, AssertOp); 8] = [

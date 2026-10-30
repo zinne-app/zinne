@@ -1,5 +1,7 @@
 //! The Headers tab: one row per response header, repeated names included.
 
+use crate::ui::empty::empty_state;
+use gpui_kit::component::IconName;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
@@ -7,6 +9,9 @@ use gpui_kit::{
 };
 
 pub fn render(headers: &[(String, String)], cx: &App) -> AnyElement {
+    if headers.is_empty() {
+        return empty_state("headers-empty", IconName::Inbox, "No headers", None, cx);
+    }
     let muted = cx.theme().muted_foreground;
     v_flex()
         .id("headers")

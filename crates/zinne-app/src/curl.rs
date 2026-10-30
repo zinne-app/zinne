@@ -17,10 +17,10 @@ use zinne_curl::{CurlError, looks_like_curl, notice_summary};
 use zinne_workspace::curl::CurlCopy;
 use zinne_workspace::workspace::TabId;
 
-use crate::dialogs::{error_note, info_note};
 use crate::env::current_collection;
 use crate::model::WorkspaceModel;
-use crate::sidebar::message_element;
+use crate::ui::dialog::message_element;
+use crate::ui::dialog::{error_note, info_note};
 
 /// How a command that doesn't parse is reported.
 fn invalid(e: &CurlError) -> String {

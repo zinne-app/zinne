@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::base::Root;
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AppContext as _, Entity, Focusable as _, TestAppContext, VisualTestContext};
+use gpui_kit::{AppContext as _, Entity, Focusable as _, TestAppContext, VisualTestContext, px};
 use tempfile::TempDir;
 use zinne_app::actions::{default_key, keymap};
 use zinne_app::model::{RunnerGlobal, WorkspaceModel};
@@ -310,7 +310,7 @@ fn console_empty_and_kept_per_tab(cx: &mut TestAppContext) {
     assert!(console_rows(&mut s).is_empty());
     assert_eq!(
         label(&mut s, "console-empty").as_deref(),
-        Some("No console output")
+        Some("No console output. Lines from console.log in your scripts show here")
     );
     assert_eq!(tab_labels(&mut s)[4], "Console");
 
@@ -430,8 +430,14 @@ fn show_console_before_any_send_shows_empty_console(cx: &mut TestAppContext) {
     run_from_palette(&mut s, "Show Console", CommandId::ShowConsole);
     assert_eq!(
         label(&mut s, "console-empty").as_deref(),
-        Some("No console output")
+        Some("No console output. Lines from console.log in your scripts show here")
     );
+    s.vcx.update(|window, cx| {
+        window.render_frame(cx);
+        let outer = window.find("console-empty").bounds();
+        let title = window.within("console-empty").find("empty-title").bounds();
+        assert!((outer.center().x - title.center().x).abs() < px(2.));
+    });
     s.vcx.simulate_input("x");
     s.vcx.run_until_parked();
     assert_eq!(filter_state(&mut s), (true, true, "x".to_string()));

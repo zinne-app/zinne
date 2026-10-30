@@ -3,6 +3,8 @@
 //! UI thread; the first listing happens when the panel is first shown (never
 //! before the first frame), and again whenever the history changes.
 
+use crate::ui::empty::empty_state;
+use gpui_kit::component::IconName;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
@@ -20,7 +22,7 @@ use zinne_history::{Owner, SendSummary};
 use zinne_workspace::history::ago;
 
 use crate::model::{ModelEvent, WorkspaceModel};
-use crate::sidebar::{confirm_footer, message_element};
+use crate::ui::dialog::{confirm_footer, message_element};
 
 /// Key context of the focused list.
 pub const CONTEXT: &str = "HistoryPanel";
@@ -357,15 +359,13 @@ impl Render for HistoryPanel {
                 .into_any_element()
         } else {
             let content = if self.rows.is_empty() {
-                div()
-                    .id("history-panel-empty")
-                    .aria_label("No history yet")
-                    .test_support()
-                    .p_2()
-                    .text_sm()
-                    .text_color(muted)
-                    .child("No history yet")
-                    .into_any_element()
+                empty_state(
+                    "history-panel-empty",
+                    IconName::RefreshCw,
+                    "No history yet",
+                    None,
+                    cx,
+                )
             } else {
                 uniform_list(
                     "global-history-rows",

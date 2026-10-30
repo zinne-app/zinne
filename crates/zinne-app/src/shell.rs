@@ -4,6 +4,7 @@
 //! quitting (see `dialogs.rs`), and shows the conflict banner of a tab whose
 //! file changed on disk.
 
+use gpui_kit::component::IconName;
 use std::path::PathBuf;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -32,13 +33,10 @@ use crate::actions::{
     OpenAsDraft, OpenCollection, PrevTab, Quit, ReloadFromDisk, Save, SaveAs, Send, ShowConsole,
     ShowCookies, ShowRequestHistory, SwitchEnvironment, ThemeFrappe, ThemeLatte, ThemeMacchiato,
     ThemeMocha, ThemeSystem, ToggleDockSide, ToggleHistory, ToggleSidebar, UpdateFromOpenApi,
-    key_label,
 };
 use crate::cookies::{CookiesView, clear_cookies};
 use crate::curl::{CurlDialog, copy_as_curl};
-use crate::dialogs::{
-    PendingQuit, SaveAsDialog, error_note, finish_quit, info_note, open_quit_dialog,
-};
+use crate::dialogs::{PendingQuit, SaveAsDialog, finish_quit, open_quit_dialog};
 use crate::env::current_collection;
 use crate::env::editor::EnvEditor;
 use crate::env::switcher::EnvSwitcher;
@@ -57,6 +55,8 @@ use crate::request::{RequestEditor, TabBar, cycle_tab};
 use crate::response::ResponseDock;
 use crate::sidebar::Sidebar;
 use crate::theme::apply_theme;
+use crate::ui::dialog::{error_note, info_note};
+use crate::ui::empty::{EmptyHint, empty_state};
 
 const SIDEBAR_WIDTH: f32 = 240.;
 /// The History panel's height under the sidebar's tree.
@@ -1135,7 +1135,6 @@ impl Shell {
     /// No request open; with no collection open either, the recent
     /// collections to reopen.
     fn render_empty(&self, cx: &mut Context<Self>) -> AnyElement {
-        let text = format!("No request open ({})", hint(CommandId::NewRequest));
         let ws = &self.model.read(cx).ws;
         let recent: Vec<PathBuf> = if ws.collections().is_empty() {
             let recent = &ws.settings().recent_collections;
@@ -1144,7 +1143,7 @@ impl Shell {
             Vec::new()
         };
         if recent.is_empty() {
-            return empty_state("empty-request", text, cx);
+            return no_request(cx);
         }
         let theme = cx.theme();
         let (muted, hover) = (theme.muted_foreground, theme.list_hover);
@@ -1170,14 +1169,7 @@ impl Shell {
             .items_center()
             .justify_center()
             .gap_4()
-            .child(
-                div()
-                    .id("empty-request")
-                    .aria_label(text.clone())
-                    .test_support()
-                    .text_color(muted)
-                    .child(text),
-            )
+            .child(div().w_full().h(px(120.)).child(no_request(cx)))
             .child(
                 v_flex()
                     .gap_1()
@@ -1232,23 +1224,19 @@ fn conflict_banner(tab: TabId, deleted: bool, cx: &mut Context<Shell>) -> impl I
         .child(button(other_id, other_label, Resolution::TakeDisk, false))
 }
 
-pub(crate) fn hint(id: CommandId) -> String {
-    key_label(id).unwrap_or_default()
-}
-
-pub(crate) fn empty_state(id: &'static str, text: String, cx: &App) -> AnyElement {
-    let muted = cx.theme().muted_foreground;
-    div()
-        .id(id)
-        .aria_label(text.clone())
-        .test_support()
-        .size_full()
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_color(muted)
-        .child(text)
-        .into_any_element()
+/// The editor's empty state: no request open.
+fn no_request(cx: &App) -> AnyElement {
+    empty_state(
+        "empty-request",
+        IconName::Plus,
+        "No request open",
+        Some(EmptyHint::Key {
+            before: "Press",
+            command: CommandId::NewRequest,
+            after: " to create one",
+        }),
+        cx,
+    )
 }
 
 impl Render for Shell {

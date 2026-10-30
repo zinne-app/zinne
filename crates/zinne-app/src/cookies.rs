@@ -1,6 +1,8 @@
 //! The cookies dialog: what the current collection's engine holds in its
 //! jar, with a button to clear it.
 
+use crate::ui::empty::empty_state;
+use gpui_kit::component::IconName;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
@@ -119,7 +121,13 @@ impl Render for CookiesView {
                     .max_h(px(360.))
                     .overflow_y_scroll()
                     .when(self.cookies.is_empty(), |el| {
-                        el.child(div().text_color(muted).child("No cookies"))
+                        el.child(empty_state(
+                            "cookies-empty",
+                            IconName::Inbox,
+                            "No cookies",
+                            None,
+                            cx,
+                        ))
                     })
                     .children(rows),
             )

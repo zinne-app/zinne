@@ -3,6 +3,8 @@
 //! every dock tab. The row texts are worked out when the list changes, not
 //! per frame (Ruling T15a); each uses its own send's mask.
 
+use crate::ui::empty::{EmptyHint, empty_state};
+use gpui_kit::component::IconName;
 use std::sync::Arc;
 use std::time::SystemTime;
 
@@ -161,15 +163,15 @@ impl HistoryList {
         let theme = cx.theme();
         let (muted, accent) = (theme.muted_foreground, theme.accent);
         let content = if self.rows.is_empty() {
-            div()
-                .id("history-empty")
-                .aria_label("No history yet")
-                .test_support()
-                .p_2()
-                .text_sm()
-                .text_color(muted)
-                .child("No history yet")
-                .into_any_element()
+            empty_state(
+                "history-empty",
+                IconName::RefreshCw,
+                "No history yet",
+                Some(EmptyHint::Text(
+                    "Each send of this request is kept here for the session".into(),
+                )),
+                cx,
+            )
         } else {
             v_flex()
                 .id("history-rows")

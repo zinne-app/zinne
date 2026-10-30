@@ -13,7 +13,7 @@ use zinne_core::report::ReportEntry;
 use zinne_workspace::workspace::CollectionId;
 
 use crate::model::WorkspaceModel;
-use crate::sidebar::message_element;
+use crate::ui::dialog::message_element;
 
 /// The `Import Report` dialog of the collection `c` just imported.
 pub struct ReportView {

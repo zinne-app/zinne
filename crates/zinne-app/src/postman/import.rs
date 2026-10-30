@@ -20,12 +20,12 @@ use zinne_postman::{ImportResult, ImportSummary, PostmanError, PostmanImport, Se
 use zinne_workspace::workspace::CollectionId;
 
 use super::secrets::{SecretToggled, SecretsSection};
-use crate::dialogs::{error_note, info_note};
 use crate::model::WorkspaceModel;
 use crate::openapi::{default_destination, valid_folder_name};
 use crate::report::ReportView;
 use crate::shell::Shell;
-use crate::sidebar::message_element;
+use crate::ui::dialog::message_element;
+use crate::ui::dialog::{error_note, info_note};
 
 const BUTTONS_CONTEXT: &str = "PostmanButtons";
 

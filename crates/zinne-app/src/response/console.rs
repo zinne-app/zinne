@@ -2,6 +2,8 @@
 //! list filtered on each keystroke (R25). The texts arrive already masked
 //! (R7); nothing here masks again.
 
+use crate::ui::empty::{EmptyHint, empty_state};
+use gpui_kit::component::IconName;
 use std::ops::Range;
 
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
@@ -189,7 +191,15 @@ impl Render for ConsoleView {
         };
         let content = if self.rows.is_empty() {
             self.rows_built = 0;
-            message("console-empty", "No console output")
+            empty_state(
+                "console-empty",
+                IconName::Info,
+                "No console output",
+                Some(EmptyHint::Text(
+                    "Lines from console.log in your scripts show here".into(),
+                )),
+                cx,
+            )
         } else if self.matches.is_empty() {
             self.rows_built = 0;
             message("console-no-match", "No matching messages")

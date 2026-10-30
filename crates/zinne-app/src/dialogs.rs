@@ -9,20 +9,19 @@ use gpui_kit::base::actions::Confirm;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::notification::{Notification, NotificationType};
 use gpui_kit::component::select::{Select, SelectState};
 use gpui_kit::component::{IndexPath, WindowExt as _, v_flex};
 use gpui_kit::{
     App, AppContext as _, Context, Div, Entity, Focusable as _, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, TestSupportExt as _, Window, div, px,
+    IntoElement, ParentElement as _, Render, SharedString, Styled as _, TestSupportExt as _,
+    Window, div, px,
 };
 use zinne_core::collection::{Folder, Node, RelPath};
 use zinne_core::fsops::slugify;
 use zinne_workspace::workspace::{TabId, WorkspaceError};
 
 use crate::model::{WorkspaceModel, parent_of};
-use crate::sidebar::message_element;
+use crate::ui::dialog::message_element;
 
 /// A select inside a dialog. Enter on the closed select opens it, then
 /// gpui-kit lets the Confirm through to the dialog: stop it here, so Enter
@@ -31,29 +30,6 @@ pub(crate) fn dialog_select(select: impl IntoElement) -> Div {
     div()
         .on_action(|_: &Confirm, _, cx| cx.stop_propagation())
         .child(select)
-}
-
-/// An error notification. Its message is an element with the id
-/// `notification-message` and the message as its label.
-pub fn error_note(message: impl Into<SharedString>) -> Notification {
-    note(NotificationType::Error, message.into())
-}
-
-fn note(kind: NotificationType, message: SharedString) -> Notification {
-    Notification::new().with_type(kind).content(move |_, _, _| {
-        div()
-            .id("notification-message")
-            .aria_label(message.clone())
-            .test_support()
-            .text_sm()
-            .child(message.clone())
-            .into_any_element()
-    })
-}
-
-/// An info notification, its message shown like [`error_note`]'s.
-pub fn info_note(message: impl Into<SharedString>) -> Notification {
-    note(NotificationType::Info, message.into())
 }
 
 /// Every folder of the tree, depth first in tree order, the root first.

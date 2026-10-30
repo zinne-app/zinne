@@ -4,6 +4,7 @@
 //! apply when a field loses focus or on Enter, through the model's disk-op
 //! queue, so files are written off the UI thread.
 
+use crate::ui::empty::empty_state;
 use std::cell::Cell;
 
 use gpui_kit::base::actions::Confirm;
@@ -21,11 +22,12 @@ use zinne_workspace::env_edit::{EnvEdit, EnvRow, VarScope};
 use zinne_workspace::sent_mask::MASK;
 use zinne_workspace::workspace::{CollectionId, OpenCollection};
 
-use crate::dialogs::error_note;
 use crate::env::current_collection;
 use crate::model::WorkspaceModel;
-use crate::request::kv_table::{delete_button, enabled_box};
-use crate::sidebar::message_element;
+use crate::request::kv_table::enabled_box;
+use crate::ui::buttons::delete_button;
+use crate::ui::dialog::error_note;
+use crate::ui::dialog::message_element;
 
 /// A variable row as shown.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -509,7 +511,6 @@ impl Render for EnvEditor {
             .map(|ix| self.render_row(ix, cx))
             .collect();
         let env = self.env();
-        let muted = cx.theme().muted_foreground;
         let add_secret = env.is_some().then(|| {
             let secret = self.add_secret;
             h_flex()
@@ -539,7 +540,13 @@ impl Render for EnvEditor {
                     .max_h(px(420.))
                     .overflow_y_scroll()
                     .when(rows.is_empty(), |el| {
-                        el.child(div().text_color(muted).child("No variables"))
+                        el.child(empty_state(
+                            "env-empty",
+                            IconName::Inbox,
+                            "No variables",
+                            None,
+                            cx,
+                        ))
                     })
                     .children(rows),
             )

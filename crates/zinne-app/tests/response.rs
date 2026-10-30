@@ -9,7 +9,7 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
     AppContext as _, Entity, Focusable as _, HighlightStyle, TestAppContext, VisualTestContext,
-    hsla,
+    hsla, px,
 };
 use serde_json::json;
 use tempfile::TempDir;
@@ -191,6 +191,18 @@ fn wait_done(s: &mut Setup, t: TabId) -> Arc<RunResult> {
     }
 }
 
+/// The empty state `id`'s title sits in the middle of it, across.
+fn assert_centred(vcx: &mut VisualTestContext, id: &'static str) {
+    vcx.update(|window, cx| {
+        window.render_frame(cx);
+        let outer = window.find(id).bounds();
+        let title = window.within(id).find("empty-title").bounds();
+        let dx = (outer.center().x - title.center().x).abs();
+        assert!(dx < px(2.), "{id}: title off centre by {dx:?}");
+        assert!(title.top() > outer.top() + px(8.), "{id}: title at the top");
+    });
+}
+
 fn select(s: &mut Setup, tab: DockTab) {
     s.dock.update(s.vcx, |d, cx| d.select(tab, cx));
 }
@@ -199,7 +211,16 @@ fn select(s: &mut Setup, tab: DockTab) {
 fn status_line_shown_after_run(cx: &mut TestAppContext) {
     let mut s = open(cx);
     let t = open_tab(&mut s, "users/list.toml");
-    assert!(exists(s.vcx, "response-empty"));
+    let send_key = if cfg!(target_os = "macos") {
+        "⌘⏎"
+    } else {
+        "Ctrl+Enter"
+    };
+    assert_eq!(
+        label(s.vcx, "response-empty"),
+        Some(format!("No response yet. Press {send_key} to send"))
+    );
+    assert_centred(s.vcx, "response-empty");
 
     // While running: a spinner and the elapsed time.
     edit(&mut s, t, |r| r.url = "{{baseUrl}}/slow/300".to_string());
@@ -781,4 +802,27 @@ fn tests_tab_passed_skipped_and_timeout_rows(cx: &mut TestAppContext) {
         ["Post-response script (request) timed out after 100 ms"]
     );
     assert_eq!(labels(s.vcx, "test-row"), ["✓ ok", "○ later (skipped)"]);
+}
+
+/// Just the Headers tab, over `headers`.
+struct HeadersOnly(Vec<(String, String)>);
+
+impl gpui_kit::Render for HeadersOnly {
+    fn render(
+        &mut self,
+        _: &mut gpui_kit::Window,
+        cx: &mut gpui_kit::Context<Self>,
+    ) -> impl gpui_kit::IntoElement {
+        use gpui_kit::{ParentElement as _, Styled as _};
+        gpui_kit::div()
+            .size_full()
+            .child(zinne_app::response::headers::render(&self.0, cx))
+    }
+}
+
+#[gpui_kit::test]
+fn no_headers_says_so(cx: &mut TestAppContext) {
+    init(cx);
+    let (_, vcx) = cx.add_window_view(|_, _| HeadersOnly(Vec::new()));
+    assert_eq!(label(vcx, "headers-empty").as_deref(), Some("No headers"));
 }

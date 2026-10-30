@@ -1,16 +1,17 @@
 //! An editable table of name/value rows, each with an enabled checkbox and a
 //! delete button. It is used for params, headers, form fields and captures.
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{IconName, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, Focusable as _, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, Styled as _, Subscription, TestSupportExt as _,
-    Window, div, px,
+    Window, div,
 };
 use zinne_core::model::KeyValue;
+
+use crate::ui::buttons::delete_button;
 
 /// The table always ends with one blank row; typing into it appends another.
 /// Rows keep their input entities while they exist, so typing never rebuilds
@@ -181,30 +182,6 @@ impl BlankRowTable for KvTable {
         }
         cx.notify();
     }
-}
-
-/// The delete button of row `ix`, or a spacer of its width on the blank row.
-pub(crate) fn delete_button(
-    id: &'static str,
-    ix: usize,
-    blank: bool,
-    on_click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static,
-) -> gpui_kit::AnyElement {
-    if blank {
-        return div().w(px(24.)).flex_none().into_any_element();
-    }
-    div()
-        .id((id, ix))
-        .test_support()
-        .flex_none()
-        .child(
-            Button::new("button")
-                .icon(IconName::Close)
-                .ghost()
-                .xsmall()
-                .on_click(on_click),
-        )
-        .into_any_element()
 }
 
 /// The enabled checkbox of row `ix`.
