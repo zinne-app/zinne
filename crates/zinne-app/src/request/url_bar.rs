@@ -8,6 +8,7 @@ use std::ops::Range;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState, TextDecoration};
+use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::searchable_list::{
     SearchableListChange, SearchableListDelegate, SearchableListItem,
 };
@@ -17,35 +18,73 @@ use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, IndexPath, Sizable as _, h_flex, v_flex,
 };
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, Focusable as _, HighlightStyle, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    AnyElement, App, AppContext as _, Context, Entity, Focusable as _, HighlightStyle, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, RenderOnce, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, Window,
     div, prelude::FluentBuilder as _, px,
 };
 use zinne_core::model::{KeyValue, Method};
 use zinne_core::path_params::{path_param_refs, path_param_rows};
 use zinne_core::vars::VarSource;
+use zinne_workspace::commands::CommandId;
 use zinne_workspace::env_edit::VarChip;
 use zinne_workspace::sent_mask::MASK;
 use zinne_workspace::workspace::{RunState, TabId};
 
 use crate::curl::paste_into_tab;
 use crate::model::WorkspaceModel;
+use crate::ui::badge::method_badge;
+use crate::ui::empty::keystroke;
+
+/// A method in the select, drawn as its coloured badge.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MethodName(SharedString);
+
+impl SearchableListItem for MethodName {
+    type Value = SharedString;
+
+    fn title(&self) -> SharedString {
+        self.0.clone()
+    }
+
+    fn display_title(&self) -> Option<AnyElement> {
+        Some(MethodTitle(self.0.clone()).into_any_element())
+    }
+
+    fn render(&self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        method_badge(self.0.clone(), cx)
+    }
+
+    fn value(&self) -> &SharedString {
+        &self.0
+    }
+}
+
+/// The select's trigger: the badge, coloured when it renders, so it follows
+/// the theme.
+#[derive(IntoElement)]
+struct MethodTitle(SharedString);
+
+impl RenderOnce for MethodTitle {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        method_badge(self.0, cx)
+    }
+}
 
 /// The method choices: the known methods, any custom one in use, and while
 /// searching, the typed text as a custom method.
 pub struct MethodList {
-    names: Vec<SharedString>,
-    matched: Vec<SharedString>,
+    names: Vec<MethodName>,
+    matched: Vec<MethodName>,
 }
 
 impl MethodList {
     fn new(custom: Option<&str>) -> MethodList {
-        let mut names: Vec<SharedString> = Method::KNOWN
+        let mut names: Vec<MethodName> = Method::KNOWN
             .iter()
-            .map(|m| SharedString::from(m.as_str().to_string()))
+            .map(|m| MethodName(m.as_str().to_string().into()))
             .collect();
-        names.extend(custom.map(|c| SharedString::from(c.to_string())));
+        names.extend(custom.map(|c| MethodName(c.to_string().into())));
         MethodList {
             matched: names.clone(),
             names,
@@ -61,13 +100,13 @@ fn is_token(s: &str) -> bool {
 }
 
 impl SearchableListDelegate for MethodList {
-    type Item = SharedString;
+    type Item = MethodName;
 
     fn items_count(&self, _: usize) -> usize {
         self.matched.len()
     }
 
-    fn item(&self, ix: IndexPath) -> Option<&SharedString> {
+    fn item(&self, ix: IndexPath) -> Option<&MethodName> {
         self.matched.get(ix.row)
     }
 
@@ -88,21 +127,21 @@ impl SearchableListDelegate for MethodList {
         self.matched = self
             .names
             .iter()
-            .filter(|n| n.to_ascii_uppercase().contains(&upper))
+            .filter(|n| n.0.to_ascii_uppercase().contains(&upper))
             .cloned()
             .collect();
         // A known method is matched whatever its case; anything else is
         // offered as typed.
         let known = Method::KNOWN.iter().any(|m| m.as_str() == upper);
-        if is_token(typed) && !known && !self.names.iter().any(|n| n == typed) {
-            self.matched.push(typed.to_string().into());
+        if is_token(typed) && !known && !self.names.iter().any(|n| n.0 == typed) {
+            self.matched.push(MethodName(typed.to_string().into()));
         }
         Task::ready(())
     }
 
     fn on_will_change(
         &mut self,
-        selection: &mut Vec<(IndexPath, SharedString)>,
+        selection: &mut Vec<(IndexPath, MethodName)>,
         changes: &[SearchableListChange],
     ) {
         // Single choice: the picked item replaces the selection. A typed
@@ -513,6 +552,17 @@ impl Render for UrlBar {
                 Button::new("send-button")
                     .primary()
                     .label("Send")
+                    .accessibility_label("Send")
+                    .children(keystroke(CommandId::Send).map(|key| {
+                        div()
+                            .id("send-key")
+                            .aria_label(SharedString::from(Kbd::format(&key)))
+                            .test_support()
+                            .ml_1()
+                            .opacity(0.7)
+                            .text_xs()
+                            .child(Kbd::format(&key))
+                    }))
                     .on_click(move |_, _, cx| {
                         if let Some(tab) = tab {
                             model.update(cx, |m, cx| m.send(tab, cx));
@@ -532,7 +582,7 @@ impl Render for UrlBar {
                         div()
                             .id("method-select")
                             .test_support()
-                            .w(px(120.))
+                            .w(px(96.))
                             .flex_none()
                             .child(Select::new(&self.method).menu_width(px(160.))),
                     )

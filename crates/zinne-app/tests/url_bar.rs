@@ -9,7 +9,7 @@ use gpui_kit::base::Root;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    AppContext as _, Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext,
+    AppContext as _, Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, px,
 };
 use tempfile::TempDir;
 use zinne_app::actions::keymap;
@@ -832,4 +832,25 @@ fn tab_close_button_closes_or_asks(cx: &mut TestAppContext) {
     s.vcx.run_until_parked();
     assert!(label(&mut s, "close-tab-title").is_some());
     assert!(s.model.read_with(s.vcx, |m, _| m.ws.tab(list).is_some()));
+}
+
+#[gpui_kit::test]
+fn url_bar_method_is_a_badge_and_send_shows_its_key(cx: &mut TestAppContext) {
+    let mut s = open(cx, false);
+    open_tab(&mut s, "auth/login.toml");
+    s.vcx.update(|window, cx| {
+        window.render_frame(cx);
+        let select = window.find("method-select");
+        assert_eq!(select.bounds().size.width, px(96.));
+        let badge = window.within("method-select").find("method-badge");
+        assert_eq!(badge.label(), Some("POST"));
+        let key = if cfg!(target_os = "macos") {
+            "⌘⏎"
+        } else {
+            "Ctrl+Enter"
+        };
+        assert_eq!(window.within("send").find("send-key").label(), Some(key));
+    });
+    // The key hint doesn't change the button's name.
+    assert_eq!(label(&mut s, "send-button").as_deref(), Some("Send"));
 }
