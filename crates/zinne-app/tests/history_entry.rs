@@ -423,7 +423,7 @@ fn read_only_applicability() {
     };
     let read_only = Situation {
         read_only: true,
-        ..tab
+        ..tab.clone()
     };
     for id in [
         CommandId::Send,
@@ -434,18 +434,18 @@ fn read_only_applicability() {
         CommandId::ClearRequestHistory,
         CommandId::FocusUrl,
     ] {
-        assert!(applies(id, tab), "{id:?}");
-        assert!(!applies(id, read_only), "{id:?}");
+        assert!(applies(id, &tab), "{id:?}");
+        assert!(!applies(id, &read_only), "{id:?}");
     }
-    assert!(applies(CommandId::OpenAsDraft, read_only));
-    assert!(!applies(CommandId::OpenAsDraft, tab));
-    assert!(!applies(CommandId::OpenAsDraft, Situation::default()));
+    assert!(applies(CommandId::OpenAsDraft, &read_only));
+    assert!(!applies(CommandId::OpenAsDraft, &tab));
+    assert!(!applies(CommandId::OpenAsDraft, &Situation::default()));
     let gone = Situation {
         folder_gone: true,
-        ..read_only
+        ..read_only.clone()
     };
-    assert!(!applies(CommandId::OpenAsDraft, gone));
-    assert!(applies(CommandId::CloseTab, read_only));
+    assert!(!applies(CommandId::OpenAsDraft, &gone));
+    assert!(applies(CommandId::CloseTab, &read_only));
 }
 
 #[gpui_kit::test]

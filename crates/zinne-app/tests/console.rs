@@ -354,10 +354,10 @@ fn palette_dispatches_show_console(cx: &mut TestAppContext) {
     let tab = Situation {
         has_collection: true,
         has_tab: true,
-        ..none
+        ..none.clone()
     };
-    assert!(!applies(CommandId::ShowConsole, none));
-    assert!(applies(CommandId::ShowConsole, tab));
+    assert!(!applies(CommandId::ShowConsole, &none));
+    assert!(applies(CommandId::ShowConsole, &tab));
 
     // Dispatch selects the Console tab.
     run_post_script(&mut s, HELLO_CAREFUL);

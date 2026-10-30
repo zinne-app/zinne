@@ -246,7 +246,8 @@ impl EnvEditor {
         cx.notify();
     }
 
-    fn env(&self) -> Option<String> {
+    /// The environment shown, or `None` when it is the collection's scope.
+    pub fn selected_env(&self) -> Option<String> {
         match self.scope() {
             VarScope::Collection => None,
             VarScope::Environment(env) => Some(env.clone()),
@@ -421,7 +422,7 @@ impl EnvEditor {
         if refocus {
             self.add_name.focus_handle(cx).focus(window, cx);
         }
-        let edit = match self.env() {
+        let edit = match self.selected_env() {
             Some(env) if self.add_secret => EnvEdit::AddSecret { env, name, value },
             _ => EnvEdit::SetVar {
                 scope: self.scope().clone(),
@@ -451,7 +452,7 @@ impl EnvEditor {
         let input = &self.inputs[ix];
         let muted = cx.theme().muted_foreground;
         let name = row.name.clone();
-        let env = self.env();
+        let env = self.selected_env();
         let secret_box = env.clone().map(|env| {
             let (name, secret) = (name.clone(), row.secret);
             enabled_box(
@@ -574,7 +575,7 @@ impl Render for EnvEditor {
         let rows: Vec<_> = (0..self.data.len())
             .map(|ix| self.render_row(ix, cx))
             .collect();
-        let env = self.env();
+        let env = self.selected_env();
         let add_secret = env.is_some().then(|| {
             let secret = self.add_secret;
             h_flex()

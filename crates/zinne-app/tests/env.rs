@@ -13,10 +13,11 @@ use tempfile::TempDir;
 use zinne_app::actions::{default_key, keymap};
 use zinne_app::cookies::CookiesView;
 use zinne_app::env::editor::{EnvEditor, EnvRowView};
+use zinne_app::env::env_target;
 use zinne_app::env::list::{EnvListRow, NameField, delete_env_prompt};
 use zinne_app::env::switcher::EnvSwitcher;
 use zinne_app::model::{ModelEvent, RunnerGlobal, WorkspaceModel};
-use zinne_app::palette::{Situation, applies};
+use zinne_app::palette::{PaletteRow, Situation, applies};
 use zinne_app::shell::Shell;
 use zinne_app::theme::load_themes;
 use zinne_core::collection::RelPath;
@@ -670,7 +671,7 @@ fn env_and_cookie_commands_need_a_collection() {
     let none = Situation::default();
     let collection = Situation {
         has_collection: true,
-        ..none
+        ..none.clone()
     };
     for id in [
         CommandId::SwitchEnvironment,
@@ -680,8 +681,8 @@ fn env_and_cookie_commands_need_a_collection() {
         CommandId::ShowCookies,
         CommandId::ClearCookies,
     ] {
-        assert!(!applies(id, none), "{id:?}");
-        assert!(applies(id, collection), "{id:?}");
+        assert!(!applies(id, &none), "{id:?}");
+        assert!(applies(id, &collection), "{id:?}");
     }
 }
 
@@ -1784,4 +1785,168 @@ fn shift_f10_opens_the_row_menu(cx: &mut TestAppContext) {
     assert_eq!(selected_scope(&mut s), VarScope::Collection);
     keys(&mut s, "shift-f10");
     assert_eq!(menu_items(&mut s), None);
+}
+
+// Palette commands that show their target.
+
+/// The open palette's rows.
+fn palette_rows(s: &mut Setup) -> Vec<PaletteRow> {
+    let shell = s.shell.clone();
+    s.vcx.update(|_, cx| {
+        let palette = shell.read(cx).palette().expect("palette open");
+        palette.read(cx).rows(cx)
+    })
+}
+
+/// The detail shown on the palette's rows for Rename, Duplicate and Delete
+/// Environment, and whether they are enabled.
+fn env_command_rows(s: &mut Setup) -> Vec<(Option<String>, bool)> {
+    let rows = palette_rows(s);
+    [
+        CommandId::RenameEnvironment,
+        CommandId::DuplicateEnvironment,
+        CommandId::DeleteEnvironment,
+    ]
+    .into_iter()
+    .map(|id| {
+        let row = rows.iter().find(|r| r.id == id).unwrap();
+        (row.detail.as_ref().map(|d| d.to_string()), row.enabled)
+    })
+    .collect()
+}
+
+#[gpui_kit::test]
+fn palette_env_commands_show_target(cx: &mut TestAppContext) {
+    let mut s = open(cx, "", false);
+    press(&mut s, CommandId::CommandPalette);
+    let local = (Some("local".to_string()), true);
+    assert_eq!(
+        env_command_rows(&mut s),
+        [local.clone(), local.clone(), local]
+    );
+    let rows = palette_rows(&mut s);
+    let new = rows
+        .iter()
+        .find(|r| r.id == CommandId::NewEnvironment)
+        .unwrap();
+    assert_eq!(new.detail, None);
+    assert!(new.enabled);
+    // The name is drawn on the row.
+    s.vcx.simulate_input("Delete Environment");
+    s.vcx.run_until_parked();
+    assert_eq!(palette_rows(&mut s)[0].id, CommandId::DeleteEnvironment);
+    assert_eq!(
+        label(&mut s, ("palette-detail", 0usize)).as_deref(),
+        Some("local")
+    );
+    s.vcx.simulate_keystrokes("escape");
+    s.vcx.run_until_parked();
+
+    // With the dialog open, its selection is the target, even when it isn't
+    // the active environment. (Global keys don't reach the shell from inside
+    // a dialog, so this is checked on the rule itself.)
+    press(&mut s, CommandId::EditEnvironment);
+    let target = |s: &mut Setup| {
+        let (editor, model) = (editor(s), s.model.clone());
+        s.vcx
+            .update(|_, cx| env_target(&model.read(cx).ws, Some(editor.read(cx))))
+    };
+    assert_eq!(target(&mut s).as_deref(), Some("local"));
+    with_editor(&mut s, |e, window, cx| {
+        e.select(&VarScope::Environment("staging".into()), window, cx);
+    });
+    assert_eq!(target(&mut s).as_deref(), Some("staging"));
+    // The collection's own scope is no environment.
+    with_editor(&mut s, |e, window, cx| {
+        e.select(&VarScope::Collection, window, cx);
+    });
+    assert_eq!(target(&mut s), None);
+
+    // Once the dialog is closed, the active environment is the target again.
+    click(&mut s, "dialog-done");
+    assert!(!dialog_open(&mut s));
+    press(&mut s, CommandId::CommandPalette);
+    let local = (Some("local".to_string()), true);
+    assert_eq!(
+        env_command_rows(&mut s),
+        [local.clone(), local.clone(), local]
+    );
+}
+
+#[test]
+fn env_commands_disabled_without_target() {
+    let collection = Situation {
+        has_collection: true,
+        ..Situation::default()
+    };
+    let target = Situation {
+        env_target: Some("local".into()),
+        ..collection.clone()
+    };
+    for id in [
+        CommandId::RenameEnvironment,
+        CommandId::DuplicateEnvironment,
+        CommandId::DeleteEnvironment,
+    ] {
+        assert!(!applies(id, &collection), "{id:?}");
+        assert!(applies(id, &target), "{id:?}");
+    }
+}
+
+#[gpui_kit::test]
+fn palette_env_commands_disabled_with_no_environment(cx: &mut TestAppContext) {
+    let mut s = open(cx, "", false);
+    let c = s.c;
+    s.model.update(s.vcx, |m, cx| m.set_active_env(c, None, cx));
+    s.vcx.run_until_parked();
+    press(&mut s, CommandId::CommandPalette);
+    assert_eq!(env_command_rows(&mut s), vec![(None, false); 3]);
+}
+
+#[gpui_kit::test]
+fn palette_rename_environment_opens_rename_field(cx: &mut TestAppContext) {
+    let mut s = open(cx, "", false);
+    palette(&mut s, "Rename Environment");
+    assert!(dialog_open(&mut s));
+    assert_eq!(
+        selected_scope(&mut s),
+        VarScope::Environment("local".into())
+    );
+    assert_eq!(name_field(&mut s), Some(NameField::Rename("local".into())));
+    s.vcx.simulate_input("dev");
+    enter(&mut s);
+    assert!(exists(&s, "environments/dev.toml"));
+}
+
+#[gpui_kit::test]
+fn palette_duplicate_environment_opens_copy_field(cx: &mut TestAppContext) {
+    let mut s = open(cx, "", false);
+    palette(&mut s, "Duplicate Environment");
+    assert!(dialog_open(&mut s));
+    assert_eq!(
+        name_field(&mut s),
+        Some(NameField::Duplicate("local".into()))
+    );
+    assert_eq!(name_text(&mut s).as_deref(), Some("local copy"));
+    enter(&mut s);
+    assert!(exists(&s, "environments/local copy.toml"));
+}
+
+#[gpui_kit::test]
+fn palette_delete_environment_asks_first(cx: &mut TestAppContext) {
+    let mut s = open(cx, "", false);
+    palette(&mut s, "Delete Environment");
+    assert_eq!(
+        label(&mut s, "env-delete-message"),
+        Some(delete_env_prompt("local", true))
+    );
+    click(&mut s, "confirm");
+    draw(&mut s);
+    assert!(!exists(&s, "environments/local.toml"));
+    // The Environments dialog stays open under the confirmation.
+    assert!(dialog_open(&mut s));
+    assert_eq!(
+        selected_scope(&mut s),
+        VarScope::Environment("staging".into())
+    );
 }

@@ -6,17 +6,19 @@ use std::cell::Cell;
 use gpui_kit::base::actions::Cancel;
 use gpui_kit::component::command::{Command, CommandItem, CommandState};
 use gpui_kit::component::kbd::Kbd;
-use gpui_kit::component::{Disableable as _, IndexPath, WindowExt as _, h_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, IndexPath, WindowExt as _, h_flex};
 use gpui_kit::{
     AnyView, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _,
-    InteractiveElement as _, IntoElement, Keystroke, ParentElement as _, Render,
-    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window, div,
+    InteractiveElement as _, IntoElement, Keystroke, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, WeakEntity,
+    Window, div,
 };
 use zinne_workspace::commands::{COMMANDS, CommandId, CommandInfo, match_commands};
 use zinne_workspace::workspace::{RunState, Workspace};
 
 use crate::actions::{action_for, default_key};
-use crate::env::current_collection;
+use crate::env::editor::EnvEditor;
+use crate::env::{current_collection, env_target};
 use crate::finder::bold_text;
 use crate::history::entry::HistoryEntryView;
 use crate::model::WorkspaceModel;
@@ -37,7 +39,7 @@ pub enum Selected {
 }
 
 /// What a command can act on right now.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Situation {
     pub has_collection: bool,
     pub has_tab: bool,
@@ -56,10 +58,19 @@ pub struct Situation {
     /// The active read-only history tab's collection folder was found gone
     /// (the once-made check its Open as draft button uses).
     pub folder_gone: bool,
+    /// The environment Rename, Duplicate and Delete Environment act on; see
+    /// `env::env_target`.
+    pub env_target: Option<String>,
 }
 
 impl Situation {
-    pub fn of(ws: &Workspace, sidebar: &Sidebar, viewing_send: bool) -> Self {
+    /// `editor` is the open Environments dialog, if any.
+    pub fn of(
+        ws: &Workspace,
+        sidebar: &Sidebar,
+        editor: Option<&EnvEditor>,
+        viewing_send: bool,
+    ) -> Self {
         let active = ws.active_tab().and_then(|t| ws.tab(t));
         let row = sidebar
             .selected()
@@ -85,13 +96,14 @@ impl Situation {
             read_only: active.is_some_and(|t| t.history_entry.is_some()),
             history_row: false,
             folder_gone: false,
+            env_target: env_target(ws, editor),
         }
     }
 }
 
 /// Whether `id` can run in situation `s`. The palette lists the others
 /// disabled.
-pub fn applies(id: CommandId, s: Situation) -> bool {
+pub fn applies(id: CommandId, s: &Situation) -> bool {
     use CommandId::*;
     match id {
         Send | Save | SaveAs | CopyAsCurl | FocusUrl | ShowRequestHistory => {
@@ -120,6 +132,7 @@ pub fn applies(id: CommandId, s: Situation) -> bool {
             matches!(s.selected, Selected::Folder | Selected::Request)
         }
         DuplicateItem => s.selected == Selected::Request,
+        RenameEnvironment | DuplicateEnvironment | DeleteEnvironment => s.env_target.is_some(),
         UpdateFromOpenApi => s.has_openapi,
         FindRequest
         | CommandPalette
@@ -164,6 +177,9 @@ pub struct PaletteRow {
     pub enabled: bool,
     /// Char indices into `title` that matched the query.
     pub indices: Vec<usize>,
+    /// What the command will act on, shown after the title (the target
+    /// environment's name).
+    pub detail: Option<SharedString>,
 }
 
 fn keystroke(info: &CommandInfo) -> Option<Keystroke> {
@@ -184,6 +200,8 @@ pub struct PaletteSources {
     pub dock: Entity<ResponseDock>,
     /// Holds whether a history tab's collection folder exists.
     pub entry: Entity<HistoryEntryView>,
+    /// The open Environments dialog, if any.
+    pub env_editor: Option<Entity<EnvEditor>>,
 }
 
 pub struct Palette {
@@ -191,6 +209,7 @@ pub struct Palette {
     sidebar: Entity<Sidebar>,
     dock: Entity<ResponseDock>,
     entry: Entity<HistoryEntryView>,
+    env_editor: Option<WeakEntity<EnvEditor>>,
     state: Entity<CommandState>,
     matches: Vec<(CommandId, Vec<usize>)>,
     /// Highlight the top row on the next render (the query changed).
@@ -216,6 +235,7 @@ impl Palette {
             sidebar,
             dock,
             entry,
+            env_editor,
         } = sources;
         let state = cx.new(|cx| {
             let mut state = CommandState::new(window, cx);
@@ -236,6 +256,7 @@ impl Palette {
             sidebar,
             dock,
             entry,
+            env_editor: env_editor.map(|e| e.downgrade()),
             state: state.clone(),
             matches: Vec::new(),
             select_top: true,
@@ -257,12 +278,14 @@ impl Palette {
             .map(|(id, _)| *id);
         let folder_gone =
             entry.is_some_and(|id| self.entry.read(cx).root_exists(id) == Some(false));
+        let editor = self.env_editor.as_ref().and_then(|e| e.upgrade());
         let situation = Situation {
             history_row: self.history_row,
             folder_gone,
             ..Situation::of(
                 ws,
                 self.sidebar.read(cx),
+                editor.as_ref().map(|e| e.read(cx)),
                 self.dock.read(cx).viewing().is_some(),
             )
         };
@@ -270,12 +293,21 @@ impl Palette {
             .iter()
             .map(|(id, indices)| {
                 let info = info(*id);
+                let detail = matches!(
+                    id,
+                    CommandId::RenameEnvironment
+                        | CommandId::DuplicateEnvironment
+                        | CommandId::DeleteEnvironment
+                )
+                .then(|| situation.env_target.clone().map(SharedString::from))
+                .flatten();
                 PaletteRow {
                     id: *id,
                     title: info.title,
                     key: keystroke(info).map(|k| Kbd::format(&k)),
-                    enabled: applies(*id, situation),
+                    enabled: applies(*id, &situation),
                     indices: indices.clone(),
+                    detail,
                 }
             })
             .collect()
@@ -317,6 +349,7 @@ impl Render for Palette {
             let top_enabled = rows.first().is_some_and(|r| r.enabled);
             select_top(&self.state, top_enabled, window, cx);
         }
+        let muted = cx.theme().muted_foreground;
         let items = rows.into_iter().enumerate().map(|(ix, row)| {
             let stroke = keystroke(info(row.id));
             CommandItem::new()
@@ -330,6 +363,16 @@ impl Render for Palette {
                         .flex_1()
                         .gap_2()
                         .child(bold_text(row.title.to_string(), &row.indices))
+                        .children(row.detail.clone().map(|detail| {
+                            div()
+                                .id(("palette-detail", ix))
+                                .aria_label(detail.clone())
+                                .test_support()
+                                .ml_auto()
+                                .text_sm()
+                                .text_color(muted)
+                                .child(detail)
+                        }))
                         .children(stroke.clone().map(|k| Kbd::new(k).ml_auto()))
                 })
         });

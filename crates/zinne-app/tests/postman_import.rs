@@ -266,7 +266,7 @@ fn palette_lists_import_postman(cx: &mut TestAppContext) {
     assert!(row.enabled);
     assert!(applies(
         CommandId::ImportPostmanCollection,
-        Situation::default()
+        &Situation::default()
     ));
     let info = COMMANDS
         .iter()
@@ -795,11 +795,11 @@ fn palette_lists_import_postman_env_disabled_without_collection(cx: &mut TestApp
     assert!(!row.enabled);
     assert!(!applies(
         CommandId::ImportPostmanEnvironment,
-        Situation::default()
+        &Situation::default()
     ));
     assert!(applies(
         CommandId::ImportPostmanEnvironment,
-        Situation {
+        &Situation {
             has_collection: true,
             ..Situation::default()
         }
@@ -809,7 +809,7 @@ fn palette_lists_import_postman_env_disabled_without_collection(cx: &mut TestApp
         .find(|c| c.id == CommandId::ImportPostmanEnvironment)
         .unwrap();
     assert_eq!(default_key(info), None);
-    assert_eq!(CommandId::ALL.len(), 48);
+    assert_eq!(CommandId::ALL.len(), 51);
 }
 
 #[gpui_kit::test]

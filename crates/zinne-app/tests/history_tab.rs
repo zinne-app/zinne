@@ -515,11 +515,11 @@ fn palette_dispatches_history_commands(cx: &mut TestAppContext) {
     let tab = Situation {
         has_collection: true,
         has_tab: true,
-        ..none
+        ..none.clone()
     };
     let viewing_send = Situation {
         viewing_send: true,
-        ..tab
+        ..tab.clone()
     };
     for (id, title) in [
         (CommandId::ShowRequestHistory, "Show Request History"),
@@ -529,12 +529,12 @@ fn palette_dispatches_history_commands(cx: &mut TestAppContext) {
         let info = COMMANDS.iter().find(|c| c.id == id).unwrap();
         assert_eq!(info.title, title);
         assert_eq!(default_key(info), None);
-        assert!(!applies(id, none));
+        assert!(!applies(id, &none));
     }
-    assert!(applies(CommandId::ShowRequestHistory, tab));
-    assert!(applies(CommandId::ClearRequestHistory, tab));
-    assert!(!applies(CommandId::BackToLatest, tab));
-    assert!(applies(CommandId::BackToLatest, viewing_send));
+    assert!(applies(CommandId::ShowRequestHistory, &tab));
+    assert!(applies(CommandId::ClearRequestHistory, &tab));
+    assert!(!applies(CommandId::BackToLatest, &tab));
+    assert!(applies(CommandId::BackToLatest, &viewing_send));
 
     let t = two_sends(&mut s);
     // Show.

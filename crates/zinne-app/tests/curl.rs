@@ -573,14 +573,14 @@ fn palette_dispatches_new_curl_commands(cx: &mut TestAppContext) {
     let none = Situation::default();
     let collection = Situation {
         has_collection: true,
-        ..none
+        ..none.clone()
     };
     let tab = Situation {
         has_tab: true,
-        ..collection
+        ..collection.clone()
     };
-    assert!(!applies(CommandId::NewRequestFromCurl, none));
-    assert!(applies(CommandId::NewRequestFromCurl, collection));
-    assert!(!applies(CommandId::CopyAsCurl, collection));
-    assert!(applies(CommandId::CopyAsCurl, tab));
+    assert!(!applies(CommandId::NewRequestFromCurl, &none));
+    assert!(applies(CommandId::NewRequestFromCurl, &collection));
+    assert!(!applies(CommandId::CopyAsCurl, &collection));
+    assert!(applies(CommandId::CopyAsCurl, &tab));
 }

@@ -30,6 +30,9 @@ pub enum CommandId {
     RenameItem,
     DuplicateItem,
     DeleteItem,
+    RenameEnvironment,
+    DuplicateEnvironment,
+    DeleteEnvironment,
     ReloadFromDisk,
     ThemeSystem,
     ThemeLatte,
@@ -56,7 +59,7 @@ pub enum CommandId {
 }
 
 impl CommandId {
-    pub const ALL: [CommandId; 48] = [
+    pub const ALL: [CommandId; 51] = [
         CommandId::Send,
         CommandId::Cancel,
         CommandId::Save,
@@ -82,6 +85,9 @@ impl CommandId {
         CommandId::RenameItem,
         CommandId::DuplicateItem,
         CommandId::DeleteItem,
+        CommandId::RenameEnvironment,
+        CommandId::DuplicateEnvironment,
+        CommandId::DeleteEnvironment,
         CommandId::ReloadFromDisk,
         CommandId::ThemeSystem,
         CommandId::ThemeLatte,
@@ -254,6 +260,11 @@ pub const COMMANDS: &[CommandInfo] = &[
     plain(CommandId::RenameItem, "Rename"),
     plain(CommandId::DuplicateItem, "Duplicate"),
     plain(CommandId::DeleteItem, "Delete"),
+    // After the sidebar's Rename, Duplicate and Delete, so those win a tie
+    // on their own titles.
+    plain(CommandId::RenameEnvironment, "Rename Environment"),
+    plain(CommandId::DuplicateEnvironment, "Duplicate Environment"),
+    plain(CommandId::DeleteEnvironment, "Delete Environment"),
     plain(CommandId::ReloadFromDisk, "Reload From Disk"),
     plain(CommandId::ThemeSystem, "Theme: System"),
     plain(CommandId::ThemeLatte, "Theme: Catppuccin Latte"),

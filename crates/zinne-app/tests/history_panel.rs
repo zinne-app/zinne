@@ -738,7 +738,7 @@ fn history_write_failure_still_lands_send_and_notifies_once(cx: &mut TestAppCont
 #[test]
 fn history_commands_always_apply() {
     for id in [CommandId::ToggleHistory, CommandId::ClearAllHistory] {
-        assert!(applies(id, Situation::default()), "{id:?}");
+        assert!(applies(id, &Situation::default()), "{id:?}");
     }
     // On a panel row, Clear Request History needs no tab.
     let row = Situation {
@@ -747,9 +747,9 @@ fn history_commands_always_apply() {
     };
     assert!(!applies(
         CommandId::ClearRequestHistory,
-        Situation::default()
+        &Situation::default()
     ));
-    assert!(applies(CommandId::ClearRequestHistory, row));
+    assert!(applies(CommandId::ClearRequestHistory, &row));
     let info = COMMANDS
         .iter()
         .find(|c| c.id == CommandId::ToggleHistory)

@@ -28,19 +28,19 @@ use zinne_workspace::workspace::{CollectionId, Conflict, RunState, TabId, Worksp
 
 use crate::actions::{
     BackToLatest, Cancel, ClearAllHistory, ClearCookies, ClearRequestHistory, ClearRuntimeValues,
-    CloseTab, CommandPalette, CopyAsCurl, EditEnvironment, FindRequest, FocusUrl, ImportOpenApi,
-    ImportPostmanCollection, ImportPostmanEnvironment, NewEnvironment, NewRequest,
-    NewRequestFromCurl, NextTab, OpenAsDraft, OpenCollection, PrevTab, Quit, ReloadFromDisk, Save,
-    SaveAs, Send, ShowConsole, ShowCookies, ShowRequestHistory, SwitchEnvironment, ThemeFrappe,
-    ThemeLatte, ThemeMacchiato, ThemeMocha, ThemeSystem, ToggleDockSide, ToggleHistory,
-    ToggleSidebar, UpdateFromOpenApi,
+    CloseTab, CommandPalette, CopyAsCurl, DeleteEnvironment, DuplicateEnvironment, EditEnvironment,
+    FindRequest, FocusUrl, ImportOpenApi, ImportPostmanCollection, ImportPostmanEnvironment,
+    NewEnvironment, NewRequest, NewRequestFromCurl, NextTab, OpenAsDraft, OpenCollection, PrevTab,
+    Quit, ReloadFromDisk, RenameEnvironment, Save, SaveAs, Send, ShowConsole, ShowCookies,
+    ShowRequestHistory, SwitchEnvironment, ThemeFrappe, ThemeLatte, ThemeMacchiato, ThemeMocha,
+    ThemeSystem, ToggleDockSide, ToggleHistory, ToggleSidebar, UpdateFromOpenApi,
 };
 use crate::cookies::{CookiesView, clear_cookies};
 use crate::curl::{CurlDialog, copy_as_curl};
 use crate::dialogs::{PendingQuit, SaveAsDialog, finish_quit, open_quit_dialog};
-use crate::env::current_collection;
 use crate::env::editor::EnvEditor;
 use crate::env::switcher::EnvSwitcher;
+use crate::env::{current_collection, env_target};
 use crate::finder::Finder;
 use crate::history::entry::HistoryEntryView;
 use crate::history::panel::{HistoryPanel, confirm_clear_all};
@@ -289,6 +289,7 @@ impl Shell {
                 sidebar: self.sidebar.clone(),
                 dock: self.response_dock.clone(),
                 entry: self.history_entry.clone(),
+                env_editor: self.env_editor(),
             },
             self.focus.clone(),
             self.history_panel.read(cx).is_focused(window, cx),
@@ -327,6 +328,33 @@ impl Shell {
         if let Some(editor) = self.env_editor() {
             editor.update(cx, |editor, cx| editor.start_add(window, cx));
         }
+    }
+
+    /// Runs `op` on the environment Rename, Duplicate and Delete Environment
+    /// act on, in the Environments dialog, opening it first if it isn't
+    /// open (on the active environment). The dialog shows any failure.
+    fn on_env_target(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        op: impl FnOnce(&mut EnvEditor, &str, &mut Window, &mut Context<EnvEditor>),
+    ) {
+        let editor = self.env_editor();
+        let Some(env) = env_target(&self.model.read(cx).ws, editor.as_ref().map(|e| e.read(cx)))
+        else {
+            return;
+        };
+        let editor = match editor {
+            Some(editor) => editor,
+            None => {
+                self.edit_environment(&EditEnvironment, window, cx);
+                let Some(editor) = self.env_editor() else {
+                    return;
+                };
+                editor
+            }
+        };
+        editor.update(cx, |editor, cx| op(editor, &env, window, cx));
     }
 
     /// Clears the runtime values of the current collection's active
@@ -1299,6 +1327,15 @@ impl Render for Shell {
             .on_action(cx.listener(Self::switch_environment))
             .on_action(cx.listener(Self::edit_environment))
             .on_action(cx.listener(Self::new_environment))
+            .on_action(cx.listener(|this, _: &RenameEnvironment, window, cx| {
+                this.on_env_target(window, cx, EnvEditor::start_rename)
+            }))
+            .on_action(cx.listener(|this, _: &DuplicateEnvironment, window, cx| {
+                this.on_env_target(window, cx, EnvEditor::start_duplicate)
+            }))
+            .on_action(cx.listener(|this, _: &DeleteEnvironment, window, cx| {
+                this.on_env_target(window, cx, EnvEditor::confirm_delete)
+            }))
             .on_action(cx.listener(Self::clear_runtime_values))
             .on_action(cx.listener(Self::show_console))
             .on_action(cx.listener(Self::show_request_history))

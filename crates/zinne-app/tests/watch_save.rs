@@ -701,10 +701,10 @@ fn new_request_applies_with_a_collection() {
     let none = Situation::default();
     let collection = Situation {
         has_collection: true,
-        ..none
+        ..none.clone()
     };
-    assert!(!applies(CommandId::NewRequest, none));
-    assert!(applies(CommandId::NewRequest, collection));
+    assert!(!applies(CommandId::NewRequest, &none));
+    assert!(applies(CommandId::NewRequest, &collection));
     assert!(!routes_to_sidebar(CommandId::NewRequest));
 }
 

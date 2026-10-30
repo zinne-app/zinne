@@ -174,6 +174,16 @@ fn palette_lists_all_commands(cx: &mut TestAppContext) {
     for (row, info) in rows.iter().zip(COMMANDS) {
         let key = default_key(info).map(|k| Kbd::format(&Keystroke::parse(k).unwrap()));
         assert_eq!(row.key, key, "{}", info.title);
+        // Only the environment commands name a target.
+        let env_command = matches!(
+            info.id,
+            CommandId::RenameEnvironment
+                | CommandId::DuplicateEnvironment
+                | CommandId::DeleteEnvironment
+        );
+        if !env_command {
+            assert_eq!(row.detail, None, "{}", info.title);
+        }
     }
 
     // No tab is open: Send is listed but disabled.
@@ -256,18 +266,19 @@ fn applicability_rule() {
         read_only: false,
         history_row: false,
         folder_gone: false,
+        env_target: None,
     };
     let running = Situation {
         running: true,
-        ..tab
+        ..tab.clone()
     };
     let collection = Situation {
         has_collection: true,
-        ..none
+        ..none.clone()
     };
     let at = |selected| Situation {
         selected,
-        ..collection
+        ..collection.clone()
     };
     for id in [
         CommandId::Send,
@@ -275,27 +286,27 @@ fn applicability_rule() {
         CommandId::SaveAs,
         CommandId::CloseTab,
     ] {
-        assert!(!applies(id, none), "{id:?}");
-        assert!(!applies(id, collection), "{id:?}");
-        assert!(applies(id, tab), "{id:?}");
+        assert!(!applies(id, &none), "{id:?}");
+        assert!(!applies(id, &collection), "{id:?}");
+        assert!(applies(id, &tab), "{id:?}");
     }
-    assert!(!applies(CommandId::Cancel, tab));
-    assert!(applies(CommandId::Cancel, running));
-    assert!(!applies(CommandId::ReloadFromDisk, none));
-    assert!(applies(CommandId::ReloadFromDisk, collection));
+    assert!(!applies(CommandId::Cancel, &tab));
+    assert!(applies(CommandId::Cancel, &running));
+    assert!(!applies(CommandId::ReloadFromDisk, &none));
+    assert!(applies(CommandId::ReloadFromDisk, &collection));
 
     // R16b: New Request outside the sidebar opens a draft, so it only
     // needs a collection.
     assert!(!routes_to_sidebar(CommandId::NewRequest));
-    assert!(!applies(CommandId::NewRequest, none));
-    assert!(applies(CommandId::NewRequest, collection));
+    assert!(!applies(CommandId::NewRequest, &none));
+    assert!(applies(CommandId::NewRequest, &collection));
 
     // Sidebar commands act on its selection.
     for id in [CommandId::NewFolder, CommandId::CloseCollection] {
         assert!(routes_to_sidebar(id), "{id:?}");
-        assert!(!applies(id, collection), "{id:?}");
+        assert!(!applies(id, &collection), "{id:?}");
         for selected in [Selected::Collection, Selected::Folder, Selected::Request] {
-            assert!(applies(id, at(selected)), "{id:?} {selected:?}");
+            assert!(applies(id, &at(selected)), "{id:?} {selected:?}");
         }
     }
     for id in [
@@ -305,14 +316,14 @@ fn applicability_rule() {
         CommandId::MoveItemDown,
     ] {
         assert!(routes_to_sidebar(id), "{id:?}");
-        assert!(!applies(id, at(Selected::Nothing)), "{id:?}");
-        assert!(!applies(id, at(Selected::Collection)), "{id:?}");
-        assert!(applies(id, at(Selected::Folder)), "{id:?}");
-        assert!(applies(id, at(Selected::Request)), "{id:?}");
+        assert!(!applies(id, &at(Selected::Nothing)), "{id:?}");
+        assert!(!applies(id, &at(Selected::Collection)), "{id:?}");
+        assert!(applies(id, &at(Selected::Folder)), "{id:?}");
+        assert!(applies(id, &at(Selected::Request)), "{id:?}");
     }
     assert!(routes_to_sidebar(CommandId::DuplicateItem));
-    assert!(!applies(CommandId::DuplicateItem, at(Selected::Folder)));
-    assert!(applies(CommandId::DuplicateItem, at(Selected::Request)));
+    assert!(!applies(CommandId::DuplicateItem, &at(Selected::Folder)));
+    assert!(applies(CommandId::DuplicateItem, &at(Selected::Request)));
     assert!(!routes_to_sidebar(CommandId::ToggleSidebar));
     assert!(!routes_to_sidebar(CommandId::Send));
 
@@ -323,7 +334,7 @@ fn applicability_rule() {
         CommandId::ThemeMocha,
         CommandId::Quit,
     ] {
-        assert!(applies(id, none), "{id:?}");
+        assert!(applies(id, &none), "{id:?}");
     }
 }
 

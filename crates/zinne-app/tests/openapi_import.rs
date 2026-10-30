@@ -217,7 +217,7 @@ fn palette_lists_import_openapi(cx: &mut TestAppContext) {
         .expect("listed");
     assert_eq!(row.title, "Import OpenAPI…");
     assert!(row.enabled);
-    assert!(applies(CommandId::ImportOpenApi, Situation::default()));
+    assert!(applies(CommandId::ImportOpenApi, &Situation::default()));
     let info = COMMANDS
         .iter()
         .find(|c| c.id == CommandId::ImportOpenApi)

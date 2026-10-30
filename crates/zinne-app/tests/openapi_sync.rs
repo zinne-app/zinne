@@ -336,18 +336,21 @@ fn palette_update_from_openapi_enabled_only_with_source(cx: &mut TestAppContext)
         .unwrap();
     assert_eq!(info.title, "Update from OpenAPI…");
     assert_eq!(default_key(info), None);
-    assert!(!applies(CommandId::UpdateFromOpenApi, Situation::default()));
+    assert!(!applies(
+        CommandId::UpdateFromOpenApi,
+        &Situation::default()
+    ));
     let with_source = Situation {
         has_collection: true,
         has_openapi: true,
         ..Situation::default()
     };
-    assert!(applies(CommandId::UpdateFromOpenApi, with_source));
+    assert!(applies(CommandId::UpdateFromOpenApi, &with_source));
     let without = Situation {
         has_collection: true,
         ..Situation::default()
     };
-    assert!(!applies(CommandId::UpdateFromOpenApi, without));
+    assert!(!applies(CommandId::UpdateFromOpenApi, &without));
 
     // The open collection has an `[[openapi]]` source: enabled, and running
     // it from the palette opens the source step with the recorded spec.
