@@ -78,6 +78,7 @@ fn inherited_scripts_outermost_first() {
     };
     let meta = CollectionMeta {
         version: 1,
+        environments: Vec::new(),
         name: "t".into(),
         vars: IndexMap::new(),
         headers: Vec::new(),

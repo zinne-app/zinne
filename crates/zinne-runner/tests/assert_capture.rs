@@ -16,6 +16,7 @@ use zinne_runner::{AssertResult, ResponseView, capture, check};
 fn collection(vars: &[(&str, &str)]) -> Collection {
     let meta = CollectionMeta {
         version: 1,
+        environments: Vec::new(),
         name: "t".into(),
         vars: vars
             .iter()

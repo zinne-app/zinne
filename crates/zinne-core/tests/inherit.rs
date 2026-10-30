@@ -37,6 +37,7 @@ fn pre(s: &str) -> Scripts {
 fn build(cmeta: FolderMeta, fmeta: FolderMeta) -> Collection {
     let meta = CollectionMeta {
         version: 1,
+        environments: Vec::new(),
         name: "t".into(),
         vars: IndexMap::new(),
         headers: cmeta.headers.clone(),

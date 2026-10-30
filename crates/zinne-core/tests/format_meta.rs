@@ -121,3 +121,33 @@ fn changed_typed_var_is_written_as_string() {
     assert_eq!(out, TYPED.replace("port = 8080", "port = \"9090\""));
     assert_eq!(parse_environment("e", &out).unwrap(), env);
 }
+
+#[test]
+fn environments_key_round_trips() {
+    use zinne_core::format::meta::{parse_collection, write_collection};
+    let text = "version = 1\nname = \"A\"\nenvironments = [\"b\", \"a\"]\n";
+    let meta = parse_collection(text).unwrap();
+    assert_eq!(meta.environments, ["b", "a"]);
+    assert_eq!(write_collection(&meta, Some(text)), text);
+}
+
+#[test]
+fn missing_environments_key_is_empty() {
+    use zinne_core::format::meta::{parse_collection, write_collection};
+    let text = "version = 1\nname = \"A\"\n";
+    let meta = parse_collection(text).unwrap();
+    assert_eq!(meta.environments, Vec::<String>::new());
+    assert!(!write_collection(&meta, None).contains("environments"));
+}
+
+#[test]
+fn empty_environments_list_removes_the_key() {
+    use zinne_core::format::meta::{parse_collection, write_collection};
+    let text = "version = 1\nname = \"A\"\nenvironments = [\"b\"]\n";
+    let mut meta = parse_collection(text).unwrap();
+    meta.environments.clear();
+    assert_eq!(
+        write_collection(&meta, Some(text)),
+        "version = 1\nname = \"A\"\n"
+    );
+}

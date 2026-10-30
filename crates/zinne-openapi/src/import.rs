@@ -82,6 +82,7 @@ impl ImportPlan {
         let snapshot_rel = format!(".openapi/{}.{}", self.name, self.snapshot.ext);
         let meta = CollectionMeta {
             version: 1,
+            environments: Vec::new(),
             name: g.title.clone(),
             vars: IndexMap::from([("baseUrl".to_string(), g.base_url.clone())]),
             headers: Vec::new(),

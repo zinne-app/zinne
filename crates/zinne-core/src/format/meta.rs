@@ -15,6 +15,9 @@ use crate::model::{Auth, KeyValue, Scripts};
 pub struct CollectionMeta {
     pub version: u32,
     pub name: String,
+    /// Environment names in display order. Names without a file are ignored and
+    /// environments not listed come after, in file-name order.
+    pub environments: Vec<String>,
     pub vars: IndexMap<String, String>,
     pub headers: Vec<KeyValue>,
     /// Defaults to `Auth::None`: the collection is the end of the inherit chain.
@@ -71,6 +74,8 @@ struct FileCollection {
     version: u32,
     #[serde(skip_serializing_if = "String::is_empty")]
     name: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    environments: Vec<String>,
     #[serde(
         skip_serializing_if = "IndexMap::is_empty",
         deserialize_with = "scalar_vars"
@@ -101,6 +106,7 @@ impl Default for FileCollection {
         Self {
             version: one(),
             name: String::new(),
+            environments: Vec::new(),
             vars: IndexMap::new(),
             headers: KvTable::new(),
             headers_disabled: KvTable::new(),
@@ -183,6 +189,7 @@ pub fn parse_collection(text: &str) -> Result<CollectionMeta, FormatError> {
     Ok(CollectionMeta {
         version: f.version,
         name: f.name,
+        environments: f.environments,
         vars: f.vars,
         headers: from_tables(f.headers, f.headers_disabled),
         auth: f
@@ -241,6 +248,7 @@ pub fn write_collection(meta: &CollectionMeta, existing: Option<&str>) -> String
     let fresh = to_document(&FileCollection {
         version: 1,
         name: meta.name.clone(),
+        environments: meta.environments.clone(),
         vars: meta.vars.clone(),
         headers,
         headers_disabled,
@@ -270,6 +278,7 @@ pub fn write_collection(meta: &CollectionMeta, existing: Option<&str>) -> String
         &MetaSchema {
             root_keys: &[
                 "name",
+                "environments",
                 "vars",
                 "headers",
                 "headers_disabled",

@@ -220,6 +220,7 @@ impl PostmanImport {
         let shared = self.collection_secrets();
         let meta = CollectionMeta {
             version: 1,
+            environments: Vec::new(),
             name: if c.name.trim().is_empty() {
                 self.name.clone()
             } else {

@@ -20,6 +20,7 @@ fn collection() -> Collection {
         root: PathBuf::new(),
         meta: CollectionMeta {
             version: 1,
+            environments: Vec::new(),
             name: "t".into(),
             vars: map(&[("c", "collection")]),
             headers: vec![],

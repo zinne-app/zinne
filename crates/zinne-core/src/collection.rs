@@ -239,7 +239,8 @@ impl Collection {
             children,
         };
 
-        let environments = load_environments(root, &mut problems, &mut fingerprints);
+        let mut environments = load_environments(root, &mut problems, &mut fingerprints);
+        sort_environments(&mut environments, &meta.environments);
         let secrets = load_secrets(root, &mut problems, &mut fingerprints);
         Ok(Collection {
             root: root.to_path_buf(),
@@ -250,6 +251,29 @@ impl Collection {
             problems,
             fingerprints,
         })
+    }
+
+    /// The full environment order: names listed in `collection.toml` that are
+    /// loaded or are a broken `environments/<name>.toml`, in list order, then
+    /// the loaded environments not listed, in file-name order.
+    pub fn environment_order(&self) -> Vec<String> {
+        let broken = |name: &str| {
+            let file = format!("{ENVIRONMENTS_DIR}/{name}.toml");
+            self.problems.iter().any(|p| p.path.as_str() == file)
+        };
+        let loaded = |name: &str| self.environments.iter().any(|e| e.name == name);
+        let mut out: Vec<String> = Vec::new();
+        for name in &self.meta.environments {
+            if (loaded(name) || broken(name)) && !out.contains(name) {
+                out.push(name.clone());
+            }
+        }
+        for env in &self.environments {
+            if !out.contains(&env.name) {
+                out.push(env.name.clone());
+            }
+        }
+        out
     }
 
     /// The fingerprint of the file as loaded or last written by us.
@@ -315,6 +339,7 @@ impl Collection {
             version: 1,
             ..meta.clone()
         };
+        sort_environments(&mut self.environments, &self.meta.environments);
         self.tree.name = meta.name.clone();
         self.tree.meta.headers = meta.headers.clone();
         self.tree.meta.auth = meta.auth.clone();
@@ -710,6 +735,16 @@ fn load_children(
     }
     ordered.extend(found);
     ordered.into_iter().map(|(_, n)| n).collect()
+}
+
+/// Stable-sort `envs` by position in `order`; unlisted names go last.
+fn sort_environments(envs: &mut [Environment], order: &[String]) {
+    envs.sort_by_key(|e| {
+        order
+            .iter()
+            .position(|n| *n == e.name)
+            .unwrap_or(usize::MAX)
+    });
 }
 
 fn toml_stems(dir: &Path) -> Vec<(String, PathBuf)> {

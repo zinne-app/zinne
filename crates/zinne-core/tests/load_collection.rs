@@ -183,3 +183,87 @@ fn scalar_vars_in_collection_and_environment_load() {
     assert_eq!(env.vars["port"], "9090");
     assert_eq!(env.vars["ratio"], "0.25");
 }
+
+/// A temp copy of `sample-api` (environments `local` and `staging`).
+fn sample_copy() -> tempfile::TempDir {
+    fn copy(from: &std::path::Path, to: &std::path::Path) {
+        fs::create_dir_all(to).unwrap();
+        for e in fs::read_dir(from).unwrap().flatten() {
+            let dest = to.join(e.file_name());
+            if e.file_type().unwrap().is_dir() {
+                copy(&e.path(), &dest);
+            } else {
+                fs::copy(e.path(), dest).unwrap();
+            }
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sample-api");
+    copy(&src, dir.path());
+    dir
+}
+
+fn set_environment_order(dir: &std::path::Path, order: &str) {
+    let file = dir.join("collection.toml");
+    let text = fs::read_to_string(&file).unwrap();
+    fs::write(
+        file,
+        text.replacen(
+            "name = \"Sample API\"\n",
+            &format!("name = \"Sample API\"\nenvironments = {order}\n"),
+            1,
+        ),
+    )
+    .unwrap();
+}
+
+fn env_names(c: &Collection) -> Vec<&str> {
+    c.environments.iter().map(|e| e.name.as_str()).collect()
+}
+
+#[test]
+fn environments_follow_the_order_key() {
+    let dir = sample_copy();
+    set_environment_order(dir.path(), r#"["staging", "local"]"#);
+    let c = Collection::load(dir.path()).unwrap();
+    assert_eq!(env_names(&c), ["staging", "local"]);
+}
+
+#[test]
+fn unlisted_environments_come_last_in_file_order() {
+    let dir = sample_copy();
+    fs::write(dir.path().join("environments/alpha.toml"), "").unwrap();
+    set_environment_order(dir.path(), r#"["staging"]"#);
+    let c = Collection::load(dir.path()).unwrap();
+    assert_eq!(env_names(&c), ["staging", "alpha", "local"]);
+}
+
+#[test]
+fn listed_names_without_files_are_ignored() {
+    let dir = sample_copy();
+    set_environment_order(dir.path(), r#"["gone", "local"]"#);
+    let c = Collection::load(dir.path()).unwrap();
+    assert_eq!(env_names(&c), ["local", "staging"]);
+    assert_eq!(c.environment_order(), ["local", "staging"]);
+}
+
+#[test]
+fn broken_env_keeps_its_place_in_environment_order() {
+    let dir = sample_copy();
+    fs::write(dir.path().join("environments/mid.toml"), "not toml [").unwrap();
+    set_environment_order(dir.path(), r#"["local", "mid", "staging"]"#);
+    let c = Collection::load(dir.path()).unwrap();
+    assert_eq!(c.environment_order(), ["local", "mid", "staging"]);
+    assert_eq!(env_names(&c), ["local", "staging"]);
+}
+
+#[test]
+fn save_collection_meta_reorders_environments() {
+    let dir = sample_copy();
+    let mut c = Collection::load(dir.path()).unwrap();
+    assert_eq!(env_names(&c), ["local", "staging"]);
+    let mut meta = c.meta.clone();
+    meta.environments = vec!["staging".into(), "local".into()];
+    c.save_collection_meta(&meta).unwrap();
+    assert_eq!(env_names(&c), ["staging", "local"]);
+}
