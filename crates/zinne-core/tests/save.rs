@@ -413,7 +413,10 @@ fn env_name_taken_sees_orphan_secrets() {
     fs::create_dir_all(dir.path().join(".local/secrets")).unwrap();
     fs::write(dir.path().join(".local/secrets/qa.toml"), "k = \"v\"\n").unwrap();
     let c = Collection::load(dir.path()).unwrap();
-    assert_eq!(c.env_name_taken("QA", None), Some(EnvNameTaken::Leftovers));
+    assert_eq!(
+        c.env_name_taken("QA", None),
+        Some(EnvNameTaken::Leftovers("qa".into()))
+    );
 }
 
 #[test]

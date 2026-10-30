@@ -927,3 +927,74 @@ fn delete_inactive_keeps_active() {
     assert!(open.runtime.env_vars("local").is_some());
     assert_eq!(order(&ws, c), ["local"]);
 }
+
+#[test]
+fn leftovers_spelled_differently_are_removed_by_their_own_name() {
+    let (dir, mut ws, c) = setup_with_qa_runtime();
+    fs::write(dir.path().join(".local/secrets/qa.toml"), "k = \"v\"\n").unwrap();
+    ws.reload_collection(c).unwrap();
+
+    // The note names the files as they are on disk.
+    let err = name_err(ws.apply_env_edit(c, add("QA")));
+    assert_eq!(err, EnvNameError::Leftovers("qa".into()));
+
+    ws.apply_env_edit(c, EnvEdit::RemoveLeftovers { name: "QA".into() })
+        .unwrap();
+    assert_eq!(listing(dir.path(), ".local/secrets"), ["local.toml"]);
+    assert!(ws.collection(c).unwrap().runtime.env_vars("qa").is_none());
+    ws.apply_env_edit(c, add("QA")).unwrap();
+    assert!(dir.path().join("environments/QA.toml").is_file());
+}
+
+#[test]
+fn delete_removes_secrets_that_failed_to_load() {
+    for broken in ["not = [toml", "[vars]\nk = [1]\n"] {
+        let (dir, mut ws, c) = setup();
+        fs::write(dir.path().join(".local/secrets/staging.toml"), broken).unwrap();
+        ws.reload_collection(c).unwrap();
+        ws.apply_env_edit(c, delete("staging")).unwrap();
+        assert_eq!(
+            listing(dir.path(), ".local/secrets"),
+            ["local.toml"],
+            "{broken}"
+        );
+        assert!(!dir.path().join("environments/staging.toml").exists());
+    }
+}
+
+#[test]
+fn delete_refuses_secrets_that_failed_to_load_and_changed_since() {
+    let (dir, mut ws, c) = setup();
+    let file = dir.path().join(".local/secrets/staging.toml");
+    fs::write(&file, "not = [toml").unwrap();
+    ws.reload_collection(c).unwrap();
+    fs::write(&file, "still = [broken").unwrap();
+    let err = ws.apply_env_edit(c, delete("staging")).unwrap_err();
+    assert!(matches!(err, WorkspaceError::ChangedOnDisk(_)), "{err:?}");
+    assert!(dir.path().join("environments/staging.toml").is_file());
+    assert_eq!(
+        read(dir.path(), ".local/secrets/staging.toml"),
+        "still = [broken"
+    );
+}
+
+#[test]
+fn rename_moves_secrets_that_failed_to_load() {
+    for broken in ["not = [toml", "[vars]\nk = [1]\n"] {
+        for to in ["dev", "Staging"] {
+            let (dir, mut ws, c) = setup();
+            fs::write(dir.path().join(".local/secrets/staging.toml"), broken).unwrap();
+            ws.reload_collection(c).unwrap();
+            ws.apply_env_edit(c, rename("staging", to)).unwrap();
+            let moved = format!("{to}.toml");
+            let mut expected = vec!["local.toml".to_string(), moved.clone()];
+            expected.sort();
+            assert_eq!(
+                listing(dir.path(), ".local/secrets"),
+                expected,
+                "{broken} -> {to}"
+            );
+            assert_eq!(read(dir.path(), &format!(".local/secrets/{moved}")), broken);
+        }
+    }
+}

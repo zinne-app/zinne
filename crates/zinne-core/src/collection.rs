@@ -181,12 +181,13 @@ pub enum SaveError {
 }
 
 /// What a proposed environment name collides with.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EnvNameTaken {
     /// An environment, loaded or not, already has the name.
     Environment,
-    /// Only local secrets are left over from an earlier environment.
-    Leftovers,
+    /// Only local secrets are left over from an earlier environment: the
+    /// name their file has on disk, which may differ in letter case.
+    Leftovers(String),
 }
 
 #[derive(Clone, Debug)]
@@ -471,7 +472,7 @@ impl Collection {
             Collection::secrets_file(to)?,
         );
         self.ensure_unchanged(&env_files.0)?;
-        self.ensure_unchanged(&secret_files.0)?;
+        self.ensure_unchanged_to_remove(&secret_files.0)?;
         self.rename_tracked(&env_files.0, &env_files.1)?;
         if let Err(e) = self.rename_tracked(&secret_files.0, &secret_files.1) {
             if self.rename_tracked(&env_files.1, &env_files.0).is_err() {
@@ -480,6 +481,23 @@ impl Collection {
             return Err(e);
         }
         self.rename_environment_entry(from, to);
+        if let Some(vars) = self.secrets.remove(from) {
+            self.secrets.insert(to.to_string(), vars);
+        }
+        Ok(())
+    }
+
+    /// Move `.local/secrets/<from>.toml` to `<to>.toml` as it is, parsed or
+    /// not (a missing file is fine), with the secrets loaded from it.
+    /// Refused like [`Collection::save_collection_meta`], for both files.
+    pub fn move_secrets(&mut self, from: &str, to: &str) -> io::Result<()> {
+        let (src, dest) = (
+            Collection::secrets_file(from)?,
+            Collection::secrets_file(to)?,
+        );
+        self.ensure_unchanged_to_remove(&src)?;
+        self.ensure_unchanged_to_remove(&dest)?;
+        self.rename_tracked(&src, &dest)?;
         if let Some(vars) = self.secrets.remove(from) {
             self.secrets.insert(to.to_string(), vars);
         }
@@ -501,17 +519,18 @@ impl Collection {
         let on_disk = |dir: &str| {
             toml_stems(&self.root.join(dir))
                 .into_iter()
-                .any(|(stem, _)| same(&stem) && !skipped(&stem))
+                .map(|(stem, _)| stem)
+                .find(|stem| same(stem) && !skipped(stem))
         };
         if self
             .environments
             .iter()
             .any(|e| same(&e.name) && !skipped(&e.name))
-            || on_disk(ENVIRONMENTS_DIR)
+            || on_disk(ENVIRONMENTS_DIR).is_some()
         {
             return Some(EnvNameTaken::Environment);
         }
-        on_disk(&format!("{LOCAL_DIR}/secrets")).then_some(EnvNameTaken::Leftovers)
+        on_disk(&format!("{LOCAL_DIR}/secrets")).map(EnvNameTaken::Leftovers)
     }
 
     /// `environments/<name>.toml`; fails with `InvalidInput` for a bad name.
@@ -535,6 +554,20 @@ impl Collection {
         self.read_unchanged(rel).map(drop)
     }
 
+    /// Like [`Collection::ensure_unchanged`], for a file about to be deleted
+    /// or moved rather than overwritten: one that is not valid TOML is fine.
+    pub fn ensure_unchanged_to_remove(&self, rel: &RelPath) -> io::Result<()> {
+        let on_disk = match fs::read(rel.to_path(&self.root)) {
+            Ok(bytes) => Some(Fingerprint::of(&bytes)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e),
+        };
+        if on_disk != self.fingerprints.get(rel).copied() {
+            return Err(io::Error::other(ChangedOnDisk(rel.clone())));
+        }
+        Ok(())
+    }
+
     /// The text of the file at `rel` a write is about to replace, checked
     /// like [`Collection::ensure_unchanged`].
     fn read_unchanged(&self, rel: &RelPath) -> io::Result<Option<String>> {
@@ -549,7 +582,7 @@ impl Collection {
     /// Delete the file at `rel` and its fingerprint, after the changed-on-disk
     /// check. A file that is already gone is fine.
     fn remove_tracked(&mut self, rel: &RelPath) -> io::Result<()> {
-        self.ensure_unchanged(rel)?;
+        self.ensure_unchanged_to_remove(rel)?;
         match fs::remove_file(rel.to_path(&self.root)) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
             _ => {}

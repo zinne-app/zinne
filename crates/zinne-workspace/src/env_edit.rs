@@ -51,7 +51,8 @@ pub enum EnvNameError {
     /// An environment already has the name, ignoring case.
     #[error("An environment named “{0}” already exists.")]
     Taken(String),
-    /// Only local secrets of an earlier environment have the name.
+    /// Only local secrets of an earlier environment have the name, ignoring
+    /// case; it holds their name as spelled on disk.
     #[error("Leftover files for “{0}” exist from an earlier environment.")]
     Leftovers(String),
 }
@@ -72,7 +73,7 @@ fn checked_env_name(
     }
     match col.env_name_taken(name, ignoring) {
         Some(EnvNameTaken::Environment) => Err(EnvNameError::Taken(name.to_string())),
-        Some(EnvNameTaken::Leftovers) => Err(EnvNameError::Leftovers(name.to_string())),
+        Some(EnvNameTaken::Leftovers(stem)) => Err(EnvNameError::Leftovers(stem)),
         None => Ok(name.to_string()),
     }
 }
@@ -435,7 +436,8 @@ pub enum EnvEdit {
         to_index: usize,
     },
     /// Delete the local secrets and runtime values of an environment that no
-    /// longer loads. Never touches an environment file.
+    /// longer loads, found by `name` ignoring case. Never touches an
+    /// environment file.
     RemoveLeftovers {
         name: String,
     },
@@ -460,6 +462,11 @@ enum EnvWrite {
     Secrets(String, IndexMap<String, String>),
     RemoveEnv(String),
     RemoveSecrets(String),
+    /// Move an environment's secrets file as it is, parsed or not.
+    MoveSecrets {
+        from: String,
+        to: String,
+    },
     /// Rename an environment and its secrets to a name that differs only in
     /// letter case. Core checks the secrets file for changes on disk too.
     RenameCase {
@@ -477,9 +484,21 @@ impl EnvWrite {
             EnvWrite::RemoveEnv(env) | EnvWrite::RenameCase { from: env, .. } => {
                 Collection::environment_file(env)
             }
-            EnvWrite::Secrets(env, _) | EnvWrite::RemoveSecrets(env) => {
-                Collection::secrets_file(env)
+            EnvWrite::Secrets(env, _)
+            | EnvWrite::RemoveSecrets(env)
+            | EnvWrite::MoveSecrets { from: env, .. } => Collection::secrets_file(env),
+        }
+    }
+
+    /// Fail unless [`EnvWrite::file`] is still what was loaded or last
+    /// written. A file that goes away may be one that failed to parse.
+    fn ensure_unchanged(&self, col: &Collection) -> io::Result<()> {
+        let file = self.file()?;
+        match self {
+            EnvWrite::RemoveEnv(_) | EnvWrite::RemoveSecrets(_) | EnvWrite::MoveSecrets { .. } => {
+                col.ensure_unchanged_to_remove(&file)
             }
+            _ => col.ensure_unchanged(&file),
         }
     }
 
@@ -490,6 +509,7 @@ impl EnvWrite {
             EnvWrite::Secrets(env, vars) => col.save_secrets(env, vars),
             EnvWrite::RemoveEnv(env) => col.remove_environment(env),
             EnvWrite::RemoveSecrets(env) => col.remove_secrets(env),
+            EnvWrite::MoveSecrets { from, to } => col.move_secrets(from, to),
             EnvWrite::RenameCase { from, to } => col.rename_environment_case(from, to),
         }
     }
@@ -585,7 +605,7 @@ impl EnvEditJob {
             Some(col) => self
                 .writes
                 .iter()
-                .try_for_each(|w| col.ensure_unchanged(&w.file()?))
+                .try_for_each(|w| w.ensure_unchanged(col))
                 .and_then(|()| self.writes.iter().try_for_each(|w| w.apply(col)))
                 .map_err(WorkspaceError::from),
             None => Ok(()),
@@ -604,6 +624,11 @@ impl EnvEditDone {
     pub fn collection_id(&self) -> CollectionId {
         self.c
     }
+}
+
+/// `env` has a secrets file, whether or not it loaded. Touches the disk.
+fn secrets_on_disk(col: &Collection, env: &str) -> bool {
+    Collection::secrets_file(env).is_ok_and(|rel| rel.to_path(&col.root).is_file())
 }
 
 /// `collection.toml`'s meta with the environment `order` replaced.
@@ -722,12 +747,12 @@ fn plan(
             return Ok((vec![EnvWrite::Meta(meta_with_order(col, order))], None));
         }
         EnvEdit::RemoveLeftovers { name } => {
-            let name = name.trim().to_string();
             // Only secrets-only leftovers may go: an environment file never.
-            match checked_env_name(col, &name, None) {
-                Ok(_) | Err(EnvNameError::Leftovers(_)) => {}
+            // They go by their name on disk, whatever case `name` is in.
+            let name = match checked_env_name(col, &name, None) {
+                Ok(name) | Err(EnvNameError::Leftovers(name)) => name,
                 Err(e) => return Err(e.into()),
-            }
+            };
             let clear = RuntimeClear::All {
                 env: Some(name.clone()),
             };
@@ -759,8 +784,16 @@ fn plan(
                 name: to.clone(),
                 ..source
             })];
-            if let Some(secrets) = secrets {
-                writes.push(EnvWrite::Secrets(to, secrets.clone()));
+            match secrets {
+                Some(secrets) => writes.push(EnvWrite::Secrets(to, secrets.clone())),
+                // A secrets file that failed to load can only move as it is.
+                None if secrets_on_disk(col, &from) => {
+                    writes.push(EnvWrite::MoveSecrets {
+                        from: from.clone(),
+                        to,
+                    });
+                }
+                None => {}
             }
             writes.push(meta);
             writes.push(EnvWrite::RemoveEnv(from.clone()));
@@ -772,7 +805,7 @@ fn plan(
         EnvEdit::DeleteEnvironment { name } => {
             environment(&name)?;
             let mut writes = Vec::new();
-            if col.secrets.contains_key(&name) {
+            if col.secrets.contains_key(&name) || secrets_on_disk(col, &name) {
                 writes.push(EnvWrite::RemoveSecrets(name.clone()));
             }
             writes.push(EnvWrite::RemoveEnv(name.clone()));
