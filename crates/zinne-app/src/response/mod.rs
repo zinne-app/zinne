@@ -31,6 +31,7 @@ use zinne_workspace::sent_mask::SentMask;
 use zinne_workspace::workspace::{RunState, TabId};
 
 use crate::model::WorkspaceModel;
+use crate::ui::badge::status_color;
 use crate::ui::empty::{EmptyHint, empty_state};
 use body_view::BodyView;
 use console::ConsoleView;
@@ -74,18 +75,6 @@ impl DockTab {
             DockTab::Console => counted("Console", result.map_or(0, |r| r.scripts.console.len())),
             DockTab::History => counted("History", history),
         }
-    }
-}
-
-/// The status colour by class: 2xx success, 3xx accent, 4xx warning,
-/// 5xx (and anything else) danger.
-pub fn status_color(status: u16, cx: &App) -> Hsla {
-    let theme = cx.theme();
-    match status {
-        200..=299 => theme.success,
-        300..=399 => theme.accent,
-        400..=499 => theme.warning,
-        _ => theme.danger,
     }
 }
 

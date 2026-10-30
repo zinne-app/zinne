@@ -127,6 +127,18 @@ fn tree_shows_collection_in_order(cx: &mut TestAppContext) {
     });
     assert_eq!(methods.len(), 3);
     assert!(methods.iter().all(|m| !m.is_empty()));
+
+    // Drawn with the shared MethodBadge.
+    let login = all.iter().position(|r| r.1 == "Login").unwrap();
+    let badge = s.vcx.update(|window, cx| {
+        window.render_frame(cx);
+        window
+            .within(("sidebar-row", login))
+            .find("method-badge")
+            .label()
+            .map(str::to_string)
+    });
+    assert_eq!(badge.as_deref(), Some("POST"));
 }
 
 #[gpui_kit::test]

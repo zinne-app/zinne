@@ -3,6 +3,7 @@
 //! drag and drop. File operations go through [`WorkspaceModel::queue_file_op`],
 //! which does the disk work off the UI thread.
 
+use crate::ui::badge::method_badge;
 use crate::ui::dialog::{confirm_footer, message_element};
 use std::collections::HashMap;
 use std::ops::Range;
@@ -13,7 +14,7 @@ use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _, h_flex};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, DragMoveEvent, Entity, FocusHandle, Focusable, Hsla,
+    AnyElement, App, AppContext as _, Context, DragMoveEvent, Entity, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, KeyBinding, MouseButton, ParentElement as _, Render,
     ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
     TestSupportExt as _, UniformListScrollHandle, Window, div, prelude::FluentBuilder as _, px,
@@ -827,18 +828,7 @@ impl Sidebar {
                     RowKind::Request { method } => Some(method.clone()),
                     _ => None,
                 },
-                |el, method| {
-                    let color = method_color(&method, cx);
-                    el.child(
-                        div()
-                            .flex_none()
-                            .min_w(px(34.))
-                            .text_xs()
-                            .font_weight(gpui_kit::FontWeight::BOLD)
-                            .text_color(color)
-                            .child(method),
-                    )
-                },
+                |el, method| el.child(method_badge(method, cx)),
             )
             .child(
                 div()
@@ -1024,18 +1014,5 @@ fn tab_count(n: usize) -> String {
         "1 open tab".to_string()
     } else {
         format!("{n} open tabs")
-    }
-}
-
-/// The badge colour per method; custom ones are muted.
-fn method_color(method: &str, cx: &App) -> Hsla {
-    let theme = cx.theme();
-    match method {
-        "GET" => theme.success,
-        "POST" => theme.warning,
-        "PUT" => theme.info,
-        "PATCH" => theme.primary,
-        "DELETE" => theme.danger,
-        _ => theme.muted_foreground,
     }
 }

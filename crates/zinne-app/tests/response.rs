@@ -16,9 +16,10 @@ use tempfile::TempDir;
 use zinne_app::actions::keymap;
 use zinne_app::model::{RunnerGlobal, WorkspaceModel};
 use zinne_app::response::body_view::{BodyView, row_highlights};
-use zinne_app::response::{DockTab, ResponseDock, status_color};
+use zinne_app::response::{DockTab, ResponseDock};
 use zinne_app::shell::Shell;
 use zinne_app::theme::load_themes;
+use zinne_app::ui::badge::{method_color, status_color};
 use zinne_core::collection::RelPath;
 use zinne_core::model::{ApiKeyLocation, Assert, AssertOp, Auth, KeyValue, Request};
 use zinne_runner::RunResult;
@@ -825,4 +826,48 @@ fn no_headers_says_so(cx: &mut TestAppContext) {
     init(cx);
     let (_, vcx) = cx.add_window_view(|_, _| HeadersOnly(Vec::new()));
     assert_eq!(label(vcx, "headers-empty").as_deref(), Some("No headers"));
+}
+
+#[gpui_kit::test]
+fn method_colors_are_unchanged(cx: &mut TestAppContext) {
+    init(cx);
+    cx.update(|cx| {
+        let theme = cx.theme().clone();
+        assert_eq!(method_color("GET", cx), theme.success);
+        assert_eq!(method_color("POST", cx), theme.warning);
+        assert_eq!(method_color("PUT", cx), theme.info);
+        assert_eq!(method_color("PATCH", cx), theme.primary);
+        assert_eq!(method_color("DELETE", cx), theme.danger);
+        assert_eq!(method_color("HEAD", cx), theme.muted_foreground);
+    });
+}
+
+/// Two shared list rows, the first selected.
+struct TwoRows;
+
+impl gpui_kit::Render for TwoRows {
+    fn render(
+        &mut self,
+        _: &mut gpui_kit::Window,
+        cx: &mut gpui_kit::Context<Self>,
+    ) -> impl gpui_kit::IntoElement {
+        use gpui_kit::{ParentElement as _, Styled as _};
+        use zinne_app::ui::list_row::list_row;
+        gpui_kit::div()
+            .w(px(300.))
+            .child(list_row("row-a", true, cx).child("A"))
+            .child(list_row("row-b", false, cx).child("B"))
+    }
+}
+
+#[gpui_kit::test]
+fn list_row_marks_the_selected_one(cx: &mut TestAppContext) {
+    init(cx);
+    let (_, vcx) = cx.add_window_view(|_, _| TwoRows);
+    vcx.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("row-a").bounds().size.height, px(26.));
+        assert!(window.within("row-a").try_find("row-accent").is_some());
+        assert!(window.within("row-b").try_find("row-accent").is_none());
+    });
 }

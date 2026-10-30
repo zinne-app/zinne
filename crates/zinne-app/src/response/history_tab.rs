@@ -19,7 +19,8 @@ use gpui_kit::{
 use zinne_workspace::body::status_line;
 use zinne_workspace::history::{HistoryKey, SessionSend};
 
-use super::{ResponseDock, status_color};
+use super::ResponseDock;
+use crate::ui::badge::status_color;
 
 /// Key context of the focused list.
 pub const CONTEXT: &str = "DockHistory";
