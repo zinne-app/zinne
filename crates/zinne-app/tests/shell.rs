@@ -13,7 +13,7 @@ use zinne_app::actions::{self, action_for, keymap};
 use zinne_app::model::WorkspaceModel;
 use zinne_app::shell::Shell;
 use zinne_app::theme::{apply_theme_for, load_themes, parse_zinne_colors, theme_for, zinne_colors};
-use zinne_app::ui::badge::{method_color, status_color};
+use zinne_app::ui::badge::{contrast, method_color, on_fill, status_color};
 use zinne_workspace::commands::{COMMANDS, CommandId};
 use zinne_workspace::settings::{DockSide, Settings, ThemeChoice};
 use zinne_workspace::workspace::Workspace;
@@ -439,6 +439,21 @@ fn zinne_colors_match_the_table(cx: &mut TestAppContext) {
                 hex(method_color("OPTIONS", cx)),
                 hex(cx.theme().muted_foreground)
             );
+        }
+    });
+}
+
+#[gpui_kit::test]
+fn status_badge_text_is_readable_in_every_flavour(cx: &mut TestAppContext) {
+    init(cx);
+    cx.update(|cx| {
+        for (choice, _) in ZINNE_TABLE {
+            apply_theme_for(choice, WindowAppearance::Light, cx);
+            for code in [200, 302, 404, 503] {
+                let fill = status_color(code, cx);
+                let ratio = contrast(on_fill(fill, cx), fill);
+                assert!(ratio >= 2.8, "{choice:?} {code}: {ratio:.2}:1");
+            }
         }
     });
 }

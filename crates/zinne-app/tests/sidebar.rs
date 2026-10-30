@@ -142,6 +142,53 @@ fn tree_shows_collection_in_order(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn sidebar_has_a_panel_header_and_shared_rows(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    let c = s.c;
+    let (header, new, more) = s.vcx.update(|window, cx| {
+        window.render_frame(cx);
+        let text = |id: &'static str| window.find(id).label().map(str::to_string);
+        (
+            text("sidebar-header"),
+            text("sidebar-new"),
+            text("sidebar-more"),
+        )
+    });
+    assert_eq!(header.as_deref(), Some("Collections"));
+    assert_eq!(new.as_deref(), Some("New Request"));
+    assert_eq!(more.as_deref(), Some("More Actions"));
+
+    // Rows are 26px, and the selected one carries the accent bar.
+    select(&mut s, node(c, "users"));
+    let at = rows(&mut s).iter().position(|r| r.1 == "users").unwrap();
+    s.vcx.update(|window, cx| {
+        window.render_frame(cx);
+        let row = window.find(("sidebar-row", at)).bounds();
+        assert_eq!(row.size.height, gpui_kit::px(26.));
+        assert!(
+            window
+                .within(("sidebar-row", at))
+                .try_find("row-accent")
+                .is_some()
+        );
+        assert!(
+            window
+                .within(("sidebar-row", 0usize))
+                .try_find("row-accent")
+                .is_none()
+        );
+    });
+
+    // ＋ adds a request, like New Request.
+    s.vcx.update(|window, cx| window.click("sidebar-new", cx));
+    s.vcx.run_until_parked();
+    s.vcx.simulate_input("From Plus");
+    s.vcx.simulate_keystrokes("enter");
+    s.vcx.run_until_parked();
+    assert!(exists(s.dir.path(), "users/from-plus.toml"));
+}
+
+#[gpui_kit::test]
 fn enter_opens_request_tab(cx: &mut TestAppContext) {
     let mut s = open(cx);
     let c = s.c;

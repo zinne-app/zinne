@@ -10,10 +10,12 @@ use gpui_kit::base::Root;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    AppContext as _, Entity, KeyDownEvent, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext,
+    AppContext as _, Entity, KeyDownEvent, KeyUpEvent, Keystroke, TestAppContext,
+    VisualTestContext, px,
 };
 use tempfile::TempDir;
 use zinne_app::actions::{default_key, keymap};
+use zinne_app::history::display_path;
 use zinne_app::history::panel::{self, CLEAR_ALL_MESSAGE, HistoryPanel};
 use zinne_app::model::{RunnerGlobal, WorkspaceModel};
 use zinne_app::palette::{PaletteRow, Situation, applies};
@@ -445,6 +447,64 @@ fn panel_lists_across_requests_newest_first(cx: &mut TestAppContext) {
         label(&mut s, ("global-history-row", 0usize)).unwrap(),
         rows[0]
     );
+
+    // Each row: method, path (no host), status badge and time, in columns,
+    // the time still inside the row at the panel's width.
+    let cell = |s: &mut Setup, id: &'static str| {
+        s.vcx.update(|window, cx| {
+            window.render_frame(cx);
+            let scope = &mut window.within(("global-history-row", 0usize));
+            let found = scope.find(id);
+            (found.label().map(str::to_string), found.bounds())
+        })
+    };
+    assert_eq!(cell(&mut s, "method-badge").0.as_deref(), Some("POST"));
+    let path = cell(&mut s, "row-path").0.unwrap();
+    assert!(path.starts_with("/status/404"), "{path}");
+    assert_eq!(cell(&mut s, "status-badge").0.as_deref(), Some("404"));
+    let (time, time_at) = cell(&mut s, "row-time");
+    assert_eq!(time.as_deref(), Some("just now"));
+    let row = s
+        .vcx
+        .update(|window, _| window.find(("global-history-row", 0usize)).bounds());
+    assert_eq!(row.size.height, px(26.));
+    assert!(
+        time_at.right() <= row.right(),
+        "time clipped: {time_at:?} in {row:?}"
+    );
+    // The selected row is marked like the tree's.
+    let marked = s.vcx.update(|window, _| {
+        window
+            .within(("global-history-row", 0usize))
+            .try_find("row-accent")
+            .is_some()
+    });
+    assert!(marked);
+
+    // The panel header, with Clear All History… as an icon button.
+    assert_eq!(
+        label(&mut s, "history-panel-header").as_deref(),
+        Some("History")
+    );
+    assert_eq!(
+        label(&mut s, "history-panel-clear").as_deref(),
+        Some("Clear All History…")
+    );
+    click(&mut s, "history-panel-clear");
+    assert_eq!(
+        label(&mut s, "clear-all-message").as_deref(),
+        Some(CLEAR_ALL_MESSAGE)
+    );
+}
+
+#[test]
+fn display_path_drops_scheme_and_host() {
+    assert_eq!(display_path("http://h/"), "/");
+    assert_eq!(display_path("http://h:8080/users/42?x=1"), "/users/42?x=1");
+    assert_eq!(display_path("https://1.2.3.4:9/a?b=1"), "/a?b=1");
+    assert_eq!(display_path("http://h?q=1"), "/?q=1");
+    assert_eq!(display_path("http://h"), "/");
+    assert_eq!(display_path("not a url"), "not a url");
 }
 
 #[gpui_kit::test]

@@ -20,7 +20,8 @@ use zinne_workspace::body::status_line;
 use zinne_workspace::history::{HistoryKey, SessionSend};
 
 use super::ResponseDock;
-use crate::ui::badge::status_color;
+use crate::ui::badge::{status_badge, status_badge_failed};
+use crate::ui::list_row::list_row;
 
 /// Key context of the focused list.
 pub const CONTEXT: &str = "DockHistory";
@@ -162,7 +163,7 @@ impl HistoryList {
 
     pub(super) fn render(&self, cx: &mut Context<ResponseDock>) -> AnyElement {
         let theme = cx.theme();
-        let (muted, accent) = (theme.muted_foreground, theme.accent);
+        let muted = theme.muted_foreground;
         let content = if self.rows.is_empty() {
             empty_state(
                 "history-empty",
@@ -180,23 +181,17 @@ impl HistoryList {
                 .overflow_y_scroll()
                 .text_sm()
                 .children(self.rows.iter().enumerate().map(|(ix, row)| {
-                    let color = match row.code {
-                        Some(code) => status_color(code, cx),
-                        None => cx.theme().danger,
+                    let status = match row.code {
+                        Some(code) => status_badge(code, row.status.clone(), cx),
+                        None => status_badge_failed(cx),
                     };
-                    h_flex()
-                        .id(("history-row", ix))
+                    list_row(("history-row", ix), ix == self.selected, cx)
                         .aria_label(row.label.clone())
-                        .test_support()
-                        .gap_3()
-                        .px_2()
-                        .py_0p5()
-                        .when_selected(ix == self.selected, accent)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.click_history_row(ix, window, cx)
                         }))
                         .child(div().text_color(muted).child(row.time.clone()))
-                        .child(div().text_color(color).child(row.status.clone()))
+                        .child(status)
                         .child(div().text_color(muted).child(row.env.clone()))
                         .when(row.dropped, |el| {
                             el.child(div().text_color(muted).child("body no longer kept"))
@@ -234,16 +229,3 @@ impl HistoryList {
             .into_any_element()
     }
 }
-
-/// `when` helper: a tinted background on the selected row.
-trait SelectedExt: gpui_kit::Styled + Sized {
-    fn when_selected(self, selected: bool, accent: gpui_kit::Hsla) -> Self {
-        if selected {
-            self.bg(accent.opacity(0.25))
-        } else {
-            self
-        }
-    }
-}
-
-impl<T: gpui_kit::Styled + Sized> SelectedExt for T {}

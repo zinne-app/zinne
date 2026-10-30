@@ -4,15 +4,18 @@
 //! which does the disk work off the UI thread.
 
 use crate::ui::badge::method_badge;
+use crate::ui::buttons::icon_button;
 use crate::ui::dialog::{confirm_footer, message_element};
+use crate::ui::header::panel_header;
+use crate::ui::list_row::list_row;
 use std::collections::HashMap;
 use std::ops::Range;
 
 use crate::ui::dialog::error_note;
 use gpui_kit::base::actions::{Confirm, SelectDown, SelectLeft, SelectRight, SelectUp};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
-use gpui_kit::component::menu::ContextMenuExt as _;
-use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _, h_flex};
+use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _, v_flex};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, DragMoveEvent, Entity, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, KeyBinding, MouseButton, ParentElement as _, Render,
@@ -26,13 +29,12 @@ use zinne_workspace::workspace::{CloseOutcome, CollectionId, FileOp, Workspace};
 
 use crate::actions::{
     CloseCollection, DeleteItem, DuplicateItem, MoveItemDown, MoveItemUp, NewFolder, NewRequest,
-    RenameItem,
+    OpenCollection, ReloadFromDisk, RenameItem,
 };
 use crate::model::{ModelEvent, WorkspaceModel, order_key, parent_of, sibling_keys};
 use crate::ui::empty::{EmptyHint, empty_state};
 
 const CONTEXT: &str = "Sidebar";
-const ROW_HEIGHT: f32 = 26.;
 const INDENT: f32 = 12.;
 
 /// Tree navigation keys, active while the sidebar has focus.
@@ -765,15 +767,10 @@ impl Sidebar {
         let theme = cx.theme();
         let selected = self.selected.as_ref() == Some(&row.key);
         let indent = px(6. + INDENT * row.depth as f32);
-        let base = h_flex()
-            .id(("sidebar-row", ix))
-            .h(px(ROW_HEIGHT))
+        let base = list_row(("sidebar-row", ix), selected, cx)
             .w_full()
             .pl(indent)
-            .pr_2()
-            .gap_1()
-            .overflow_hidden()
-            .whitespace_nowrap();
+            .gap_1();
 
         if let (RowKind::Draft, Some(editing)) = (&row.kind, &self.editing) {
             return base
@@ -812,7 +809,6 @@ impl Sidebar {
             .filter(|(k, _)| *k == row.key)
             .map(|(_, p)| *p);
         let mut el = base
-            .when(selected, |el| el.bg(theme.sidebar_accent))
             .when(drop_place == Some(DropPlace::Into), |el| {
                 el.bg(theme.drop_target)
             })
@@ -946,7 +942,27 @@ impl Render for Sidebar {
             .py_1()
             .into_any_element()
         };
-        div()
+        let focus = self.focus.clone();
+        let header = panel_header("sidebar-header", "Collections", cx)
+            .child(
+                icon_button("sidebar-new", IconName::Plus, "New Request").on_click(
+                    cx.listener(|this, _, window, cx| this.new_request(&NewRequest, window, cx)),
+                ),
+            )
+            .child(
+                icon_button("sidebar-more", IconName::Ellipsis, "More Actions").dropdown_menu(
+                    move |menu, _, _| {
+                        menu.action_context(focus.clone())
+                            .menu("New Request", Box::new(NewRequest))
+                            .menu("New Folder", Box::new(NewFolder))
+                            .separator()
+                            .menu("Open Collection…", Box::new(OpenCollection))
+                            .menu("Reload From Disk", Box::new(ReloadFromDisk))
+                            .menu("Close Collection", Box::new(CloseCollection))
+                    },
+                ),
+            );
+        v_flex()
             .id("sidebar")
             .key_context(CONTEXT)
             .test_support()
@@ -986,7 +1002,8 @@ impl Render for Sidebar {
                     }
                 }),
             )
-            .child(body)
+            .child(header)
+            .child(div().flex_1().min_h_0().child(body))
     }
 }
 

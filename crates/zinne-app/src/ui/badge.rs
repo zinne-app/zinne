@@ -96,11 +96,41 @@ pub fn status_badge(
     text: impl Into<SharedString>,
     cx: &App,
 ) -> ObservedElement<Stateful<Div>> {
-    filled(text.into(), status_color(status, cx), cx.theme().background)
+    let fill = status_color(status, cx);
+    filled(text.into(), fill, on_fill(fill, cx))
 }
 
 /// A send that got no response.
 pub fn status_badge_failed(cx: &App) -> ObservedElement<Stateful<Div>> {
     let theme = cx.theme();
     filled("Failed".into(), theme.secondary, theme.foreground)
+}
+
+/// The WCAG contrast ratio of two colours, 1 to 21.
+pub fn contrast(a: Hsla, b: Hsla) -> f32 {
+    fn luminance(c: Hsla) -> f32 {
+        let c = c.to_rgb();
+        let lin = |v: f32| {
+            if v <= 0.03928 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
+    }
+    let (la, lb) = (luminance(a), luminance(b));
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
+
+/// The text colour for a `fill`: the theme's background or foreground,
+/// whichever stands out more. Latte's mid-tone fills need the dark text.
+pub fn on_fill(fill: Hsla, cx: &App) -> Hsla {
+    let theme = cx.theme();
+    let (light, dark) = (theme.background, theme.foreground);
+    if contrast(light, fill) >= contrast(dark, fill) {
+        light
+    } else {
+        dark
+    }
 }

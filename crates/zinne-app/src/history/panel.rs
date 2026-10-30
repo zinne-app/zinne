@@ -16,13 +16,18 @@ use gpui_kit::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
     IntoElement, KeyBinding, ParentElement as _, Render, ScrollStrategy, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _,
-    UniformListScrollHandle, Window, div, prelude::FluentBuilder as _, px, uniform_list,
+    UniformListScrollHandle, Window, div, prelude::FluentBuilder as _, uniform_list,
 };
 use zinne_history::{Owner, SendSummary};
 use zinne_workspace::history::ago;
 
+use crate::history::display_path;
 use crate::model::{ModelEvent, WorkspaceModel};
+use crate::ui::badge::{method_badge, status_badge, status_badge_failed};
+use crate::ui::buttons::icon_button;
 use crate::ui::dialog::{confirm_footer, message_element};
+use crate::ui::header::panel_header;
+use crate::ui::list_row::list_row;
 
 /// Key context of the focused list.
 pub const CONTEXT: &str = "HistoryPanel";
@@ -33,7 +38,6 @@ pub const CLEAR_ALL_MESSAGE: &str =
     "Clear all history? This removes every saved send and every request's History tab.";
 /// The most rows listed: the saved history's own cap.
 const LIST_LIMIT: usize = zinne_history::MAX_SENDS;
-const ROW_HEIGHT: f32 = 24.;
 
 /// Up, down and Enter on the focused list. Enter only opens the row.
 pub fn key_bindings() -> Vec<KeyBinding> {
@@ -63,6 +67,11 @@ pub fn confirm_clear_all(model: Entity<WorkspaceModel>, window: &mut Window, cx:
     });
 }
 
+/// When `send` went out.
+fn at_of(send: &SendSummary) -> SystemTime {
+    SystemTime::UNIX_EPOCH + Duration::from_millis(u64::try_from(send.meta.at_ms).unwrap_or(0))
+}
+
 /// `{method} {url} · {status or error} · {ago} · {collection}`, plus
 /// ` · deleted request` and ` · truncated`.
 fn row_label(send: &SendSummary, now: SystemTime) -> String {
@@ -72,7 +81,7 @@ fn row_label(send: &SendSummary, now: SystemTime) -> String {
         (None, Some(code)) => code.to_string(),
         (None, None) => "no response".to_string(),
     };
-    let at = SystemTime::UNIX_EPOCH + Duration::from_millis(u64::try_from(m.at_ms).unwrap_or(0));
+    let at = at_of(send);
     let mut label = format!(
         "{} {} · {outcome} · {} · {}",
         m.method,
@@ -92,6 +101,11 @@ fn row_label(send: &SendSummary, now: SystemTime) -> String {
 struct Row {
     id: i64,
     label: SharedString,
+    method: SharedString,
+    path: SharedString,
+    /// The status code; `None` when the send failed or got no response.
+    status: Option<u16>,
+    time: SharedString,
     root: PathBuf,
     owner: Owner,
 }
@@ -229,6 +243,10 @@ impl HistoryPanel {
                     .map(|s| Row {
                         id: s.id,
                         label: row_label(s, now).into(),
+                        method: s.meta.method.clone().into(),
+                        path: display_path(&s.meta.url).into(),
+                        status: s.meta.status.filter(|_| s.meta.error.is_none()),
+                        time: ago(now, at_of(s)).into(),
                         root: s.meta.collection_root.clone(),
                         owner: s.meta.owner.clone(),
                     })
@@ -288,21 +306,42 @@ impl HistoryPanel {
     }
 
     fn render_row(&self, ix: usize, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
-        let accent = cx.theme().accent;
-        let label = self.rows[ix].label.clone();
-        div()
-            .id(("global-history-row", ix))
-            .aria_label(label.clone())
-            .test_support()
+        let row = &self.rows[ix];
+        let muted = cx.theme().muted_foreground;
+        let status = match row.status {
+            Some(code) => status_badge(code, code.to_string(), cx),
+            None => status_badge_failed(cx),
+        };
+        list_row(("global-history-row", ix), ix == self.selected, cx)
+            .aria_label(row.label.clone())
             .w_full()
-            .h(px(ROW_HEIGHT))
-            .px_2()
-            .flex()
-            .items_center()
             .text_sm()
-            .when(ix == self.selected, |el| el.bg(accent.opacity(0.25)))
             .on_click(cx.listener(move |this, _, window, cx| this.click_row(ix, window, cx)))
-            .child(div().min_w_0().truncate().child(label))
+            .child(method_badge(row.method.clone(), cx))
+            .child(
+                div()
+                    .id("row-path")
+                    .aria_label(row.path.clone())
+                    .test_support()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .font_family(cx.theme().mono_font_family.clone())
+                    .text_xs()
+                    .child(row.path.clone()),
+            )
+            .child(status)
+            .child(
+                div()
+                    .id("row-time")
+                    .aria_label(row.time.clone())
+                    .test_support()
+                    .flex_none()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(row.time.clone()),
+            )
             .into_any_element()
     }
 }
@@ -316,11 +355,10 @@ impl Focusable for HistoryPanel {
 impl Render for HistoryPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let (bg, fg, border, muted, danger) = (
+        let (bg, fg, border, danger) = (
             theme.sidebar,
             theme.sidebar_foreground,
             theme.sidebar_border,
-            theme.muted_foreground,
             theme.danger,
         );
         let body = if let Some(error) = &self.error {
@@ -401,14 +439,21 @@ impl Render for HistoryPanel {
             .border_r_1()
             .border_t_1()
             .border_color(border)
-            .child(
-                div()
-                    .px_2()
-                    .py_1()
-                    .text_xs()
-                    .text_color(muted)
-                    .child("History"),
-            )
+            .child(panel_header("history-panel-header", "History", cx).when(
+                self.error.is_none() && !self.rows.is_empty(),
+                |el| {
+                    el.child(
+                        icon_button(
+                            "history-panel-clear",
+                            IconName::CircleX,
+                            "Clear All History…",
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            confirm_clear_all(this.model.clone(), window, cx)
+                        })),
+                    )
+                },
+            ))
             .child(body)
     }
 }

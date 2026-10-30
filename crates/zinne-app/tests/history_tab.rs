@@ -312,6 +312,17 @@ fn history_tab_lists_sends_newest_first(cx: &mut TestAppContext) {
     );
     select(&mut s, DockTab::History);
     let at = sends(&mut s, t)[0].1;
+    s.vcx.update(|window, cx| {
+        window.render_frame(cx);
+        let row = window.find(("history-row", 0usize)).bounds();
+        assert_eq!(row.size.height, gpui_kit::px(26.), "the shared list row");
+        assert!(
+            window
+                .within(("history-row", 0usize))
+                .try_find("status-badge")
+                .is_some()
+        );
+    });
     let row0 = label(&mut s, ("history-row", 0usize)).expect("row 0");
     assert!(row0.starts_with(&format_time(at)), "{row0}");
     assert!(row0.contains("404"), "{row0}");
