@@ -36,7 +36,7 @@ use crate::dialogs::LOST_IF_NOT_SAVED;
 use crate::model::{ModelEvent, WorkspaceModel};
 use crate::ui::TabTitle;
 use crate::ui::badge::method_badge;
-use crate::ui::dialog::{error_note, info_note, message_element};
+use crate::ui::dialog::{DialogSize, error_note, info_note, message_element};
 use crate::ui::header::section_header;
 use asserts::{AssertsEditor, AssertsEvent};
 use auth::AuthEditor;
@@ -178,6 +178,7 @@ impl TabBar {
         window.open_dialog(cx, move |dialog, _, _| {
             let (this, model) = (this.clone(), model.clone());
             dialog
+                .w(DialogSize::S.width())
                 .title(message_element("close-tab-title", heading.clone()))
                 .child(message_element(
                     "close-tab-message",

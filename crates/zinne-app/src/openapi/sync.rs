@@ -11,8 +11,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, IndexPath, Selectable as _, Sizable as _, WindowExt as _,
-    h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, IndexPath, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
@@ -28,9 +27,11 @@ use zinne_workspace::workspace::{CollectionId, WorkspaceError};
 
 use crate::dialogs::dialog_select;
 use crate::model::WorkspaceModel;
+use crate::ui::dialog::DialogSize;
 use crate::ui::dialog::error_note;
 use crate::ui::dialog::message_element;
 use crate::ui::header::section_header;
+use crate::ui::segmented::{segment, segmented};
 
 const OPS_CONTEXT: &str = "SyncOps";
 const DETAIL_CONTEXT: &str = "SyncDetail";
@@ -193,7 +194,7 @@ impl SyncView {
                 .children(dialog_view.read(cx).primary_button());
             dialog
                 .title("Update from OpenAPI")
-                .w(px(960.))
+                .w(DialogSize::L.width())
                 .child(dialog_view.clone())
                 .footer(footer)
                 .on_ok(move |_, _, cx| on_ok.update(cx, |v, cx| v.confirm(cx)))
@@ -716,6 +717,7 @@ impl SyncView {
                         label,
                         choice == which,
                         cx.listener(move |v, _, _, cx| v.pick_removed(ix, which, cx)),
+                        cx,
                     )
                 };
                 v_flex()
@@ -725,10 +727,11 @@ impl SyncView {
                         "Gone from the spec. Keep leaves the file without its link to the spec.",
                     ))
                     .child(
-                        h_flex()
-                            .gap_1()
-                            .child(toggle(RemovedChoice::Keep, "keep", "Keep"))
-                            .child(toggle(RemovedChoice::Delete, "delete", "Delete")),
+                        h_flex().child(
+                            segmented(("removed-group", ix), cx)
+                                .child(toggle(RemovedChoice::Keep, "keep", "Keep"))
+                                .child(toggle(RemovedChoice::Delete, "delete", "Delete")),
+                        ),
                     )
                     .into_any_element()
             }
@@ -808,10 +811,10 @@ impl SyncView {
                     label,
                     current == pick,
                     cx.listener(move |v, _, _, cx| v.pick(op, field.clone(), pick, cx)),
+                    cx,
                 )
             };
-            h_flex()
-                .gap_1()
+            segmented(SharedString::from(format!("pick-{op}-{d}-group")), cx)
                 .child(button(Pick::Mine, "mine", "Keep Mine"))
                 .child(button(Pick::Spec, "spec", "Take Spec"))
         });
@@ -946,21 +949,21 @@ fn toggle_button(
     label: &'static str,
     chosen: bool,
     on_click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
 ) -> impl IntoElement {
-    let button = Button::new(SharedString::from(format!("{id}-button")))
-        .small()
-        .label(label)
-        .selected(chosen)
-        .on_click(on_click);
     div()
-        .id(SharedString::from(id))
+        .id(SharedString::from(id.clone()))
         .aria_label(label)
         .test_support()
-        .child(if chosen {
-            button.primary()
-        } else {
-            button.outline()
-        })
+        .child(
+            segment(
+                SharedString::from(format!("{id}-button")),
+                label,
+                chosen,
+                cx,
+            )
+            .on_click(on_click),
+        )
 }
 
 fn render_failure(f: &Failure, danger: gpui_kit::Hsla, cx: &mut Context<SyncView>) -> AnyElement {

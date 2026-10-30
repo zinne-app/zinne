@@ -102,6 +102,14 @@ fn dialog_open(s: &mut Setup) -> bool {
     s.vcx.update(|window, cx| window.has_active_dialog(cx))
 }
 
+/// The open dialog's width.
+fn dialog_width(s: &mut Setup) -> gpui_kit::Pixels {
+    s.vcx.update(|window, cx| {
+        window.render_frame(cx);
+        window.within("dialog").find(0usize).bounds().size.width
+    })
+}
+
 fn label(s: &mut Setup, id: impl Into<gpui_kit::ElementId>) -> Option<String> {
     let id = id.into();
     s.vcx.update(|window, cx| {
@@ -232,6 +240,7 @@ fn palette_lists_import_openapi(cx: &mut TestAppContext) {
     settle(&mut s);
 
     assert!(dialog_open(&mut s));
+    assert_eq!(dialog_width(&mut s), gpui_kit::px(640.), "imports are M");
     let dialog = import_dialog(&mut s);
     assert_eq!(
         label(&mut s, "import-summary").as_deref(),
@@ -331,6 +340,15 @@ fn import_flow_writes_and_opens_collection(cx: &mut TestAppContext) {
 
     // The report lists every entry.
     let view = report_view(&mut s).expect("report shown");
+    assert_eq!(
+        dialog_width(&mut s),
+        gpui_kit::px(960.),
+        "Import Report is L"
+    );
+    assert!(
+        s.vcx
+            .update(|window, _| window.try_find("dialog-done").is_some())
+    );
     assert_eq!(
         label(&mut s, "import-report-title").as_deref(),
         Some("Import Report")

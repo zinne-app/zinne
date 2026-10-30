@@ -4,14 +4,16 @@
 //! apply when a field loses focus or on Enter, through the model's disk-op
 //! queue, so files are written off the UI thread.
 
+use crate::ui::dialog::{DialogSize, done_footer};
 use crate::ui::empty::empty_state;
+use crate::ui::segmented::{segment, segmented};
 use std::cell::Cell;
 
 use gpui_kit::base::actions::Confirm;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, IconName, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
+    ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::{
     App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement,
@@ -102,8 +104,9 @@ impl EnvEditor {
             }
             dialog
                 .title(message_element("env-title", "Environments".into()))
-                .w(px(760.))
+                .w(DialogSize::L.width())
                 .child(view.clone())
+                .footer(done_footer())
         });
         Some(editor)
     }
@@ -496,14 +499,9 @@ impl Render for EnvEditor {
                     VarScope::Environment(env) => env.clone(),
                 };
                 div().id(("env-scope", ix)).test_support().child(
-                    Button::new("scope")
-                        .label(label)
-                        .small()
-                        .ghost()
-                        .selected(ix == self.scope)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.select_scope(ix, window, cx)
-                        })),
+                    segment("scope", label, ix == self.scope, cx).on_click(
+                        cx.listener(move |this, _, window, cx| this.select_scope(ix, window, cx)),
+                    ),
                 )
             })
             .collect::<Vec<_>>();
@@ -532,7 +530,7 @@ impl Render for EnvEditor {
             // Enter in a field applies it; it must not also close the dialog.
             .on_action(|_: &Confirm, _, _| {})
             .gap_3()
-            .child(h_flex().gap_1().children(scopes))
+            .child(h_flex().child(segmented("env-scopes", cx).children(scopes)))
             .child(
                 v_flex()
                     .id("env-rows")

@@ -25,7 +25,7 @@ use crate::history::display_path;
 use crate::model::{ModelEvent, WorkspaceModel};
 use crate::ui::badge::{method_badge, status_badge, status_badge_failed};
 use crate::ui::buttons::icon_button;
-use crate::ui::dialog::{confirm_footer, message_element};
+use crate::ui::dialog::{DialogSize, confirm_footer, message_element};
 use crate::ui::header::panel_header;
 use crate::ui::list_row::list_row;
 
@@ -54,6 +54,7 @@ pub fn confirm_clear_all(model: Entity<WorkspaceModel>, window: &mut Window, cx:
     window.open_dialog(cx, move |dialog, _, _| {
         let model = model.clone();
         dialog
+            .w(DialogSize::S.width())
             .title("Clear All History")
             .child(message_element(
                 "clear-all-message",

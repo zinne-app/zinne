@@ -14,7 +14,6 @@ use gpui_kit::{
     App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement,
     KeyBinding, NoAction, ParentElement as _, PathPromptOptions, Render, SharedString, Styled as _,
     Subscription, Task, TestSupportExt as _, WeakEntity, Window, div, prelude::FluentBuilder as _,
-    px,
 };
 use zinne_postman::{ImportResult, ImportSummary, PostmanError, PostmanImport, SecretCandidate};
 use zinne_workspace::workspace::CollectionId;
@@ -24,6 +23,7 @@ use crate::model::WorkspaceModel;
 use crate::openapi::{default_destination, valid_folder_name};
 use crate::report::ReportView;
 use crate::shell::Shell;
+use crate::ui::dialog::DialogSize;
 use crate::ui::dialog::message_element;
 use crate::ui::dialog::{error_note, info_note};
 
@@ -144,7 +144,7 @@ impl PostmanImportDialog {
             let on_ok = dialog_view.clone();
             dialog
                 .title("Import Postman Collection")
-                .w(px(600.))
+                .w(DialogSize::M.width())
                 .child(dialog_view.clone())
                 .footer(
                     DialogFooter::new()

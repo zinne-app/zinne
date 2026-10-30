@@ -61,6 +61,17 @@ pub fn message_element(id: &'static str, text: SharedString) -> impl IntoElement
         .child(text)
 }
 
+/// The footer of a dialog that only shows things: one Done (id
+/// `dialog-done`) that closes it.
+pub fn done_footer() -> DialogFooter {
+    DialogFooter::new().child(
+        div()
+            .id("dialog-done")
+            .test_support()
+            .child(DialogClose::new().trigger(|b| b.label("Done"))),
+    )
+}
+
 /// Cancel, then a danger button `ok` that confirms.
 pub fn confirm_footer(ok: &'static str) -> impl IntoElement {
     DialogFooter::new()

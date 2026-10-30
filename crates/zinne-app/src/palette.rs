@@ -11,7 +11,6 @@ use gpui_kit::{
     AnyView, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _,
     InteractiveElement as _, IntoElement, Keystroke, ParentElement as _, Render,
     StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window, div,
-    px,
 };
 use zinne_workspace::commands::{COMMANDS, CommandId, CommandInfo, match_commands};
 use zinne_workspace::workspace::{RunState, Workspace};
@@ -23,6 +22,7 @@ use crate::history::entry::HistoryEntryView;
 use crate::model::WorkspaceModel;
 use crate::response::ResponseDock;
 use crate::sidebar::{RowKey, RowKind, Sidebar};
+use crate::ui::dialog::DialogSize;
 
 /// What the visible sidebar has selected.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -367,16 +367,20 @@ pub(crate) fn open_command_dialog(
             state.update(cx, |s, cx| s.focus(window, cx));
         }
         let restore = restore.clone();
-        dialog.w(px(560.)).p_0().close_button(false).child(
-            div()
-                .id(id)
-                .test_support()
-                .capture_action(move |_: &Cancel, window, cx| {
-                    close_command_dialog(&restore, window, cx);
-                    cx.stop_propagation();
-                })
-                .child(view.clone()),
-        )
+        dialog
+            .w(DialogSize::M.width())
+            .p_0()
+            .close_button(false)
+            .child(
+                div()
+                    .id(id)
+                    .test_support()
+                    .capture_action(move |_: &Cancel, window, cx| {
+                        close_command_dialog(&restore, window, cx);
+                        cx.stop_propagation();
+                    })
+                    .child(view.clone()),
+            )
     });
 }
 

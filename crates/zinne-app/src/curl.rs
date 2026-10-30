@@ -11,7 +11,7 @@ use gpui_kit::component::{ActiveTheme as _, WindowExt as _, v_flex};
 use gpui_kit::{
     App, AppContext as _, ClipboardItem, Context, Entity, Focusable as _, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, SharedString, Styled as _, TestSupportExt as _,
-    Window, div, prelude::FluentBuilder as _, px,
+    Window, div, prelude::FluentBuilder as _,
 };
 use zinne_curl::{CurlError, looks_like_curl, notice_summary};
 use zinne_workspace::curl::CurlCopy;
@@ -19,6 +19,7 @@ use zinne_workspace::workspace::TabId;
 
 use crate::env::current_collection;
 use crate::model::WorkspaceModel;
+use crate::ui::dialog::DialogSize;
 use crate::ui::dialog::message_element;
 use crate::ui::dialog::{error_note, info_note};
 
@@ -64,7 +65,7 @@ impl CurlDialog {
             let on_ok = dialog_view.clone();
             dialog
                 .title("New Request from cURL")
-                .w(px(560.))
+                .w(DialogSize::S.width())
                 .child(dialog_view.clone())
                 .footer(
                     DialogFooter::new()
@@ -201,6 +202,7 @@ pub(crate) fn copy_as_curl(
     window.open_dialog(cx, move |dialog, _, _| {
         let (model, copy) = (model.clone(), copy.clone());
         dialog
+            .w(DialogSize::S.width())
             .title(message_element(
                 "copy-secret-title",
                 "Copy Secret Values?".into(),

@@ -483,6 +483,11 @@ fn sync_screen_lists_sections(cx: &mut TestAppContext) {
         label(&mut s, format!("pick-{op}-{d}-mine")).as_deref(),
         Some("Keep Mine")
     );
+    assert!(s.vcx.update(|window, _| {
+        window
+            .try_find(gpui_kit::SharedString::from(format!("pick-{op}-{d}-group")))
+            .is_some()
+    }));
     assert_eq!(
         label(&mut s, format!("pick-{op}-{d}-spec")).as_deref(),
         Some("Take Spec")

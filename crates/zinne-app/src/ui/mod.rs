@@ -8,6 +8,7 @@ pub mod dialog;
 pub mod empty;
 pub mod header;
 pub mod list_row;
+pub mod segmented;
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{App, Div, ParentElement as _, SharedString, Styled as _, div, px};

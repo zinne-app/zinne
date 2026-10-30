@@ -13,7 +13,7 @@ use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
     App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement,
     ParentElement as _, PathPromptOptions, Render, SharedString, Styled as _, Task,
-    TestSupportExt as _, WeakEntity, Window, div, prelude::FluentBuilder as _, px,
+    TestSupportExt as _, WeakEntity, Window, div, prelude::FluentBuilder as _,
 };
 use zinne_openapi::{Generated, ImportPlan, ImportResult, OpenApiError};
 use zinne_workspace::workspace::{CollectionId, Workspace};
@@ -22,6 +22,7 @@ use crate::env::current_collection;
 use crate::model::WorkspaceModel;
 use crate::report::ReportView;
 use crate::shell::Shell;
+use crate::ui::dialog::DialogSize;
 use crate::ui::dialog::message_element;
 use crate::ui::dialog::{error_note, info_note};
 
@@ -120,7 +121,7 @@ impl ImportDialog {
             let on_ok = dialog_view.clone();
             dialog
                 .title("Import OpenAPI")
-                .w(px(560.))
+                .w(DialogSize::M.width())
                 .child(dialog_view.clone())
                 .footer(
                     DialogFooter::new()

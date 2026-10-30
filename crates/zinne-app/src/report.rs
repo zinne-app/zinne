@@ -2,7 +2,6 @@
 //! with an Open button for the request it is about.
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::dialog::{DialogClose, DialogFooter};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
     App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
@@ -14,6 +13,7 @@ use zinne_workspace::workspace::CollectionId;
 
 use crate::model::WorkspaceModel;
 use crate::ui::dialog::message_element;
+use crate::ui::dialog::{DialogSize, done_footer};
 
 /// The `Import Report` dialog of the collection `c` just imported.
 pub struct ReportView {
@@ -42,9 +42,9 @@ impl ReportView {
                     "import-report-title",
                     "Import Report".into(),
                 ))
-                .w(px(720.))
+                .w(DialogSize::L.width())
                 .child(dialog_view.clone())
-                .footer(DialogFooter::new().child(DialogClose::new().trigger(|b| b.label("Close"))))
+                .footer(done_footer())
         });
         view
     }

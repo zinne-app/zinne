@@ -14,13 +14,14 @@ use gpui_kit::component::{IndexPath, WindowExt as _, v_flex};
 use gpui_kit::{
     App, AppContext as _, Context, Div, Entity, Focusable as _, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, SharedString, Styled as _, TestSupportExt as _,
-    Window, div, px,
+    Window, div,
 };
 use zinne_core::collection::{Folder, Node, RelPath};
 use zinne_core::fsops::slugify;
 use zinne_workspace::workspace::{TabId, WorkspaceError};
 
 use crate::model::{WorkspaceModel, parent_of};
+use crate::ui::dialog::DialogSize;
 use crate::ui::dialog::message_element;
 
 /// A select inside a dialog. Enter on the closed select opens it, then
@@ -104,7 +105,7 @@ impl SaveAsDialog {
             let on_ok = dialog_view.clone();
             dialog
                 .title("Save As")
-                .w(px(480.))
+                .w(DialogSize::S.width())
                 .child(dialog_view.clone())
                 .footer(
                     DialogFooter::new()
@@ -223,6 +224,7 @@ pub(crate) fn open_quit_dialog(
         let (on_save_all, on_discard) = (on_save_all.clone(), on_discard.clone());
         let (closed_by_discard, on_closed) = (on_closed.clone(), on_closed.clone());
         dialog
+            .w(DialogSize::S.width())
             .title(message_element(
                 "quit-title",
                 "Save Changes Before Quitting?".into(),

@@ -16,7 +16,7 @@ use gpui_kit::component::{ActiveTheme as _, IndexPath, WindowExt as _, h_flex, v
 use gpui_kit::{
     App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Task, TestSupportExt as _, Window, div, prelude::FluentBuilder as _, px,
+    Subscription, Task, TestSupportExt as _, Window, div, prelude::FluentBuilder as _,
 };
 use zinne_postman::{EnvImport, EnvImportSummary, PostmanError, SecretCandidate};
 use zinne_workspace::workspace::CollectionId;
@@ -25,6 +25,7 @@ use super::secrets::{SecretToggled, SecretsSection};
 use crate::dialogs::dialog_select;
 use crate::env::current_collection;
 use crate::model::WorkspaceModel;
+use crate::ui::dialog::DialogSize;
 use crate::ui::dialog::info_note;
 use crate::ui::dialog::message_element;
 
@@ -144,7 +145,7 @@ impl EnvImportDialog {
             let on_ok = dialog_view.clone();
             dialog
                 .title("Import Postman Environment")
-                .w(px(560.))
+                .w(DialogSize::M.width())
                 .child(dialog_view.clone())
                 .footer(
                     DialogFooter::new()

@@ -149,6 +149,14 @@ fn dialog_open(s: &mut Setup) -> bool {
     s.vcx.update(|window, cx| window.has_active_dialog(cx))
 }
 
+/// The open dialog's width.
+fn dialog_width(s: &mut Setup) -> gpui_kit::Pixels {
+    s.vcx.update(|window, cx| {
+        window.render_frame(cx);
+        window.within("dialog").find(0usize).bounds().size.width
+    })
+}
+
 fn label(s: &mut Setup, id: impl Into<gpui_kit::ElementId>) -> Option<String> {
     let id = id.into();
     s.vcx.update(|window, cx| {
@@ -460,6 +468,25 @@ fn palette_dispatches_env_commands(cx: &mut TestAppContext) {
     palette(&mut s, "Edit Environments…");
     assert!(dialog_open(&mut s));
     assert_eq!(label(&mut s, "env-title").as_deref(), Some("Environments"));
+    assert_eq!(
+        dialog_width(&mut s),
+        gpui_kit::px(960.),
+        "Environments is L"
+    );
+    // The scopes are one segmented control.
+    assert!(
+        s.vcx
+            .update(|window, _| window.try_find("env-scopes").is_some())
+    );
+    // Done closes it.
+    s.vcx.update(|window, cx| {
+        window.render_frame(cx);
+        window.click("dialog-done", cx)
+    });
+    s.vcx.run_until_parked();
+    assert!(!dialog_open(&mut s));
+    palette(&mut s, "Edit Environments…");
+    assert!(dialog_open(&mut s));
     let scope = {
         let editor = editor(&mut s);
         s.vcx.update(|_, cx| editor.read(cx).scope().clone())
@@ -509,6 +536,7 @@ fn cookies_dialog_lists_and_clears(cx: &mut TestAppContext) {
     press(&mut s, CommandId::FocusUrl);
     palette(&mut s, "Cookies…");
     assert!(dialog_open(&mut s));
+    assert_eq!(dialog_width(&mut s), gpui_kit::px(640.), "Cookies is M");
     let view = cookies_view(&mut s);
     let listed = s.vcx.update(|_, cx| view.read(cx).cookies().to_vec());
     assert_eq!(listed.len(), 1);

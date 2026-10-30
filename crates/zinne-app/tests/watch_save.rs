@@ -157,6 +157,14 @@ fn dialog_open(s: &mut Setup) -> bool {
     s.vcx.update(|window, cx| window.has_active_dialog(cx))
 }
 
+/// The open dialog's width.
+fn dialog_width(s: &mut Setup) -> gpui_kit::Pixels {
+    s.vcx.update(|window, cx| {
+        window.render_frame(cx);
+        window.within("dialog").find(0usize).bounds().size.width
+    })
+}
+
 fn label(s: &mut Setup, id: impl Into<gpui_kit::ElementId>) -> Option<String> {
     let id = id.into();
     s.vcx.update(|window, cx| {
@@ -546,6 +554,7 @@ fn quit_with_dirty_tabs_prompts(cx: &mut TestAppContext) {
     edit_url(&mut s, me, "{{baseUrl}}/me2");
 
     press(&mut s, CommandId::Quit);
+    assert_eq!(dialog_width(&mut s), gpui_kit::px(480.), "confirms are S");
     assert_eq!(
         label(&mut s, "quit-title").as_deref(),
         Some("Save Changes Before Quitting?")
@@ -662,6 +671,7 @@ fn palette_dispatches_file_commands(cx: &mut TestAppContext) {
     assert!(!dialog_open(&mut s));
     palette(&mut s, "Save As…");
     assert!(dialog_open(&mut s));
+    assert_eq!(dialog_width(&mut s), gpui_kit::px(480.), "Save As is S");
     s.vcx.simulate_keystrokes("escape");
     s.vcx.run_until_parked();
 

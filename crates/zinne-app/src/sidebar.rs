@@ -5,7 +5,7 @@
 
 use crate::ui::badge::method_badge;
 use crate::ui::buttons::icon_button;
-use crate::ui::dialog::{confirm_footer, message_element};
+use crate::ui::dialog::{DialogSize, confirm_footer, message_element};
 use crate::ui::header::panel_header;
 use crate::ui::list_row::list_row;
 use std::collections::HashMap;
@@ -520,6 +520,7 @@ impl Sidebar {
         window.open_dialog(cx, move |dialog, _, _| {
             let (model, path) = (model.clone(), path.clone());
             dialog
+                .w(DialogSize::S.width())
                 .title("Delete")
                 .child(message_element("delete-message", message.clone()))
                 .footer(confirm_footer("Delete"))
@@ -567,6 +568,7 @@ impl Sidebar {
         window.open_dialog(cx, move |dialog, _, _| {
             let model = model.clone();
             dialog
+                .w(DialogSize::S.width())
                 .title("Close Collection")
                 .child(message_element("close-message", message.clone()))
                 .footer(confirm_footer("Close"))

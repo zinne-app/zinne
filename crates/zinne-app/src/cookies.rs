@@ -1,6 +1,7 @@
 //! The cookies dialog: what the current collection's engine holds in its
 //! jar, with a button to clear it.
 
+use crate::ui::dialog::{DialogSize, done_footer};
 use crate::ui::empty::empty_state;
 use gpui_kit::component::IconName;
 use gpui_kit::component::button::Button;
@@ -52,7 +53,11 @@ impl CookiesView {
         });
         let content = view.clone();
         window.open_dialog(cx, move |dialog, _, _| {
-            dialog.title("Cookies").w(px(640.)).child(content.clone())
+            dialog
+                .title("Cookies")
+                .w(DialogSize::M.width())
+                .child(content.clone())
+                .footer(done_footer())
         });
         Some(view)
     }
