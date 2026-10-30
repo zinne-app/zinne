@@ -7,21 +7,31 @@
 //! §5): Enter commits, and so does blur with a valid name; Esc cancels. A
 //! refused name is noted under the field, which stays open, and so does a
 //! failed write (noted at the top of the right pane).
+//!
+//! Each environment row has a menu, on right-click or its ⋯: Rename…,
+//! Duplicate…, Set Active, Move Up, Move Down and Delete… (spec §4.2).
+//! Delete asks first; a failed delete is noted like a failed write.
 
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::link::Link;
+use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _, h_flex, v_flex,
+};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
-    IntoElement, MouseButton, ParentElement as _, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, TestSupportExt as _, Window, div, prelude::FluentBuilder as _, px,
+    Action, AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, WeakEntity,
+    Window, div, prelude::FluentBuilder as _, px,
 };
 use zinne_workspace::env_edit::{EnvEdit, EnvNameError, VarScope, duplicate_name};
 use zinne_workspace::workspace::WorkspaceError;
 
+use crate::actions::{EnvListDelete, EnvListMoveDown, EnvListMoveUp, EnvListRename};
 use crate::env::editor::EnvEditor;
 use crate::ui::buttons::icon_button;
+use crate::ui::dialog::{DialogSize, confirm_footer, message_element};
 use crate::ui::list_row::list_row;
 
 /// The list's key context.
@@ -55,6 +65,82 @@ impl NameField {
             NameField::Rename(_) => "Rename environment",
             NameField::Add | NameField::Duplicate(_) => "New environment name",
         }
+    }
+}
+
+/// The confirmation for deleting `name`: what goes with it and, when it is
+/// `active`, that requests then go out with no environment.
+pub fn delete_env_prompt(name: &str, active: bool) -> String {
+    let mut prompt = format!(
+        "Delete the environment “{name}”? Its variables, local secrets and captured values \
+         will be removed. Local secrets can't be recovered."
+    );
+    if active {
+        prompt.push_str("\n\nRequests will be sent with no environment until you pick another.");
+    }
+    prompt
+}
+
+/// What an environment row's menu needs to know about the row.
+#[derive(Clone)]
+struct RowMenu {
+    editor: WeakEntity<EnvEditor>,
+    /// The list, where the menu's keys are bound.
+    focus: FocusHandle,
+    env: String,
+    active: bool,
+    first: bool,
+    last: bool,
+}
+
+impl RowMenu {
+    /// An item running `run` on the row's environment, showing `action`'s key.
+    fn item(
+        &self,
+        label: &'static str,
+        action: Option<Box<dyn Action>>,
+        run: fn(&mut EnvEditor, &str, &mut Window, &mut Context<EnvEditor>),
+    ) -> PopupMenuItem {
+        let (editor, env) = (self.editor.clone(), self.env.clone());
+        PopupMenuItem::new(label)
+            .when_some(action, PopupMenuItem::action)
+            .on_click(move |_, window, cx| {
+                editor.update(cx, |e, cx| run(e, &env, window, cx)).ok();
+            })
+    }
+
+    fn build(&self, menu: PopupMenu) -> PopupMenu {
+        menu.action_context(self.focus.clone())
+            .item(self.item(
+                "Rename…",
+                Some(Box::new(EnvListRename)),
+                EnvEditor::start_rename,
+            ))
+            .item(self.item("Duplicate…", None, EnvEditor::start_duplicate))
+            .when(!self.active, |menu| {
+                menu.item(self.item("Set Active", None, |e, env, _, cx| e.set_active(env, cx)))
+            })
+            .separator()
+            .item(
+                self.item("Move Up", Some(Box::new(EnvListMoveUp)), |e, env, _, cx| {
+                    e.move_env(env, true, cx)
+                })
+                .disabled(self.first),
+            )
+            .item(
+                self.item(
+                    "Move Down",
+                    Some(Box::new(EnvListMoveDown)),
+                    |e, env, _, cx| e.move_env(env, false, cx),
+                )
+                .disabled(self.last),
+            )
+            .separator()
+            .item(self.item(
+                "Delete…",
+                Some(Box::new(EnvListDelete)),
+                EnvEditor::confirm_delete,
+            ))
     }
 }
 
@@ -94,6 +180,112 @@ impl EnvEditor {
         };
         let name = duplicate_name(&open.collection, env);
         self.start_name_edit(NameField::Duplicate(env.to_string()), name, window, cx);
+    }
+
+    /// Make `env` the collection's active environment (and remember it).
+    pub fn set_active(&mut self, env: &str, cx: &mut Context<Self>) {
+        if self.has_env(env) {
+            let c = self.c;
+            let env = Some(env.to_string());
+            self.model.update(cx, |m, cx| m.set_active_env(c, env, cx));
+        }
+    }
+
+    /// Move `env` past the environment above it in the list (`up`) or below
+    /// it; nothing at either end.
+    pub fn move_env(&mut self, env: &str, up: bool, cx: &mut Context<Self>) {
+        let envs: Vec<&str> = self
+            .scopes
+            .iter()
+            .filter_map(|s| match s {
+                VarScope::Environment(e) => Some(e.as_str()),
+                VarScope::Collection => None,
+            })
+            .collect();
+        let Some(ix) = envs.iter().position(|e| *e == env) else {
+            return;
+        };
+        let neighbour = if up { ix.checked_sub(1) } else { Some(ix + 1) };
+        let Some(neighbour) = neighbour.and_then(|n| envs.get(n)) else {
+            return;
+        };
+        // The order also holds environments that failed to load: taking the
+        // neighbour's place there puts `env` just past it either way.
+        let Some(open) = self.model.read(cx).ws.collection(self.c) else {
+            return;
+        };
+        let order = open.collection.environment_order();
+        let Some(to_index) = order.iter().position(|n| n == neighbour) else {
+            return;
+        };
+        let name = env.to_string();
+        self.queue(EnvEdit::MoveEnvironment { name, to_index }, cx);
+    }
+
+    /// Ask whether to delete `env`, in a dialog over this one; on Delete, it
+    /// is deleted.
+    pub fn confirm_delete(&mut self, env: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.has_env(env) {
+            return;
+        }
+        let active = self
+            .model
+            .read(cx)
+            .ws
+            .collection(self.c)
+            .is_some_and(|o| o.active_env.as_deref() == Some(env));
+        let message: SharedString = delete_env_prompt(env, active).into();
+        let editor = cx.entity().downgrade();
+        let env = env.to_string();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let (editor, env) = (editor.clone(), env.clone());
+            dialog
+                .w(DialogSize::S.width())
+                .title("Delete")
+                .child(message_element("env-delete-message", message.clone()))
+                .footer(confirm_footer("Delete"))
+                .on_ok(move |_, _, cx| {
+                    editor
+                        .update(cx, |e, cx| {
+                            e.op_error = None;
+                            let name = env.clone();
+                            e.queue(EnvEdit::DeleteEnvironment { name }, cx);
+                        })
+                        .ok();
+                    true
+                })
+        });
+    }
+
+    /// A delete finished: select the next environment, else the previous
+    /// one, else `Collection`, if the deleted one was selected; or note why
+    /// it failed.
+    fn env_deleted(
+        &mut self,
+        name: &str,
+        result: &Result<(), WorkspaceError>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            Ok(()) => {
+                self.op_error = None;
+                // The model's change arrives before `sync` sees it, so the
+                // deleted environment is still listed here.
+                if matches!(self.scope(), VarScope::Environment(e) if e == name) {
+                    let next = self.scope + 1;
+                    let ix = if next < self.scopes.len() {
+                        next
+                    } else {
+                        self.scope - 1
+                    };
+                    self.replace_scope(ix, window, cx);
+                }
+                self.sync(window, cx);
+            }
+            Err(e) => self.op_error = Some(e.to_string()),
+        }
+        cx.notify();
     }
 
     /// What the name field is open for, if it is.
@@ -243,7 +435,8 @@ impl EnvEditor {
     }
 
     /// A queued edit of this collection finished: if it was the name field's,
-    /// close the field and select the result, or show why it failed.
+    /// close the field and select the result, or show why it failed. A
+    /// delete or move from the list is followed up, or noted, the same way.
     pub(super) fn env_edit_finished(
         &mut self,
         done: &EnvEdit,
@@ -251,6 +444,16 @@ impl EnvEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        match done {
+            EnvEdit::DeleteEnvironment { name } => {
+                return self.env_deleted(name, result, window, cx);
+            }
+            EnvEdit::MoveEnvironment { .. } => {
+                self.op_error = result.as_ref().err().map(ToString::to_string);
+                return cx.notify();
+            }
+            _ => {}
+        }
         let Some(edit) = &mut self.name_edit else {
             return;
         };
@@ -471,6 +674,15 @@ impl EnvEditor {
         v_flex().child(field).children(note).into_any_element()
     }
 
+    /// Select row `ix` and focus the list, unless the selection can't move.
+    fn click_row(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(scope) = self.scopes.get(ix).cloned()
+            && self.select(&scope, window, cx)
+        {
+            self.list_focus.focus(window, cx);
+        }
+    }
+
     fn render_list_row(&self, ix: usize, row: EnvListRow, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let name: SharedString = match &row.scope {
@@ -488,19 +700,32 @@ impl EnvEditor {
             .flex_none()
             .rounded_full()
             .when(row.active, |el| el.bg(theme.success));
-        let more = (is_env && (row.selected || self.hovered == Some(ix))).then(|| {
-            div()
-                .id(("env-row-more", ix))
-                .aria_label("Environment Actions")
-                .test_support()
-                .flex_none()
-                .child(icon_button(
-                    "more",
-                    IconName::Ellipsis,
-                    "Environment Actions",
-                ))
-        });
-        list_row(("env-row", ix), row.selected, cx)
+        let menu = match &row.scope {
+            VarScope::Environment(env) => Some(RowMenu {
+                editor: cx.entity().downgrade(),
+                focus: self.list_focus.clone(),
+                env: env.clone(),
+                active: row.active,
+                first: ix == 1,
+                last: ix + 1 == self.scopes.len(),
+            }),
+            VarScope::Collection => None,
+        };
+        let more = menu
+            .clone()
+            .filter(|_| row.selected || self.hovered == Some(ix))
+            .map(|menu| {
+                div()
+                    .id(("env-row-more", ix))
+                    .aria_label("Environment Actions")
+                    .test_support()
+                    .flex_none()
+                    .child(
+                        icon_button("more", IconName::Ellipsis, "Environment Actions")
+                            .dropdown_menu(move |m, _, _| menu.build(m)),
+                    )
+            });
+        let el = list_row(("env-row", ix), row.selected, cx)
             .aria_label(name.clone())
             .w_full()
             .when(is_env, |el| {
@@ -515,13 +740,7 @@ impl EnvEditor {
             }))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, _, window, cx| {
-                    if let Some(scope) = this.scopes.get(ix).cloned()
-                        && this.select(&scope, window, cx)
-                    {
-                        this.list_focus.focus(window, cx);
-                    }
-                }),
+                cx.listener(move |this, _, window, cx| this.click_row(ix, window, cx)),
             )
             .child(dot)
             .child(
@@ -533,7 +752,16 @@ impl EnvEditor {
                     .text_ellipsis()
                     .child(name),
             )
-            .children(more)
-            .into_any_element()
+            .children(more);
+        let Some(menu) = menu else {
+            return el.into_any_element();
+        };
+        // Right-click selects the row, then opens its menu.
+        el.on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, _, window, cx| this.click_row(ix, window, cx)),
+        )
+        .context_menu(move |m, _, _| menu.build(m))
+        .into_any_element()
     }
 }

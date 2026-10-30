@@ -81,8 +81,8 @@ pub struct EnvEditor {
     pub(super) list_focus: FocusHandle,
     /// The inline name field, while adding, renaming or duplicating.
     pub(super) name_edit: Option<NameEdit>,
-    /// Why the last Add, Rename or Duplicate failed to write, shown at the
-    /// top of the right pane.
+    /// Why the last Add, Rename, Duplicate or Delete failed to write, shown
+    /// at the top of the right pane.
     pub(super) op_error: Option<String>,
     /// The scope's variables in the workspace, and an input per row.
     data: Vec<EnvRow>,
@@ -272,6 +272,14 @@ impl EnvEditor {
         self.set_add_secret(false, window, cx);
         self.sync(window, cx);
         true
+    }
+
+    /// Show scope `ix` in place of one that is going away: none of its
+    /// inputs carry over. The rows are rebuilt by the next `sync`.
+    pub(super) fn replace_scope(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.scope = ix;
+        self.inputs.clear();
+        self.set_add_secret(false, window, cx);
     }
 
     /// Rebuild the rows when the collection or the scope changed. A row keeps

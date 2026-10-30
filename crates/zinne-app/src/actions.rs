@@ -57,6 +57,13 @@ actions!(
     ]
 );
 
+// The Environments list's own actions, for its key context `EnvList`. The
+// row menu shows their keys next to its items.
+actions!(
+    rc,
+    [EnvListRename, EnvListDelete, EnvListMoveUp, EnvListMoveDown]
+);
+
 pub fn action_for(id: CommandId) -> Box<dyn Action> {
     match id {
         CommandId::Send => Box::new(Send),

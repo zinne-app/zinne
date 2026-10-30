@@ -13,7 +13,7 @@ use tempfile::TempDir;
 use zinne_app::actions::{default_key, keymap};
 use zinne_app::cookies::CookiesView;
 use zinne_app::env::editor::{EnvEditor, EnvRowView};
-use zinne_app::env::list::{EnvListRow, NameField};
+use zinne_app::env::list::{EnvListRow, NameField, delete_env_prompt};
 use zinne_app::env::switcher::EnvSwitcher;
 use zinne_app::model::{ModelEvent, RunnerGlobal, WorkspaceModel};
 use zinne_app::palette::{Situation, applies};
@@ -172,6 +172,13 @@ fn label(s: &mut Setup, id: impl Into<gpui_kit::ElementId>) -> Option<String> {
 /// Click `id` once it stays put: a dialog slides in over real time.
 fn click(s: &mut Setup, id: impl Into<gpui_kit::ElementId>) {
     let id = id.into();
+    wait_until_still(s, &id);
+    s.vcx.update(|window, cx| window.click(id, cx));
+    s.vcx.run_until_parked();
+}
+
+/// Wait for `id` to be drawn in the same place twice running.
+fn wait_until_still(s: &mut Setup, id: &gpui_kit::ElementId) {
     let start = Instant::now();
     let mut last = None;
     loop {
@@ -189,8 +196,6 @@ fn click(s: &mut Setup, id: impl Into<gpui_kit::ElementId>) {
         last = bounds;
         std::thread::sleep(Duration::from_millis(20));
     }
-    s.vcx.update(|window, cx| window.click(id, cx));
-    s.vcx.run_until_parked();
 }
 
 fn active_env(s: &mut Setup) -> Option<String> {
@@ -1253,6 +1258,8 @@ fn op_failure_shows_error_and_keeps_field(cx: &mut TestAppContext) {
     assert_eq!(name_field(&mut s), Some(NameField::Add));
     assert_eq!(name_text(&mut s).as_deref(), Some("qa"));
     assert!(!exists(&s, "environments/qa.toml"));
+    // The note is the only report: no toast as well.
+    assert_eq!(label(&mut s, "notification-message"), None);
     // Esc closes the field and the error.
     s.vcx.simulate_keystrokes("escape");
     s.vcx.run_until_parked();
@@ -1270,4 +1277,247 @@ fn new_environment_command_starts_add(cx: &mut TestAppContext) {
     s.vcx.simulate_input("qa");
     enter(&mut s);
     assert!(exists(&s, "environments/qa.toml"));
+}
+
+// The row menu, Set Active and Delete.
+
+/// Right-click list row `ix` once it stays put.
+fn right_click(s: &mut Setup, ix: usize) {
+    let id = gpui_kit::ElementId::from(("env-row", ix));
+    wait_until_still(s, &id);
+    s.vcx.update(|window, cx| window.right_click(id, cx));
+    s.vcx.run_until_parked();
+}
+
+/// The open menu's item labels, top to bottom (separators skipped); `None`
+/// when no menu is open.
+fn menu_items(s: &mut Setup) -> Option<Vec<String>> {
+    s.vcx.update(|window, cx| {
+        window.render_frame(cx);
+        window.try_find("popup-menu")?;
+        Some(
+            (0..12usize)
+                .filter_map(|ix| {
+                    window
+                        .within("popup-menu")
+                        .try_find(ix)
+                        .and_then(|e| e.label().map(str::to_string))
+                })
+                .collect(),
+        )
+    })
+}
+
+/// Click the open menu's item labelled `label`.
+fn menu_click(s: &mut Setup, label: &str) {
+    let ix = s.vcx.update(|window, cx| {
+        window.render_frame(cx);
+        (0..12usize)
+            .find(|ix| {
+                window
+                    .within("popup-menu")
+                    .try_find(*ix)
+                    .and_then(|e| e.label().map(str::to_string))
+                    .as_deref()
+                    == Some(label)
+            })
+            .unwrap_or_else(|| panic!("no menu item {label}"))
+    });
+    s.vcx
+        .update(|window, cx| window.within("popup-menu").click(ix, cx));
+    s.vcx.run_until_parked();
+    draw(s);
+}
+
+#[test]
+fn delete_env_prompt_copy() {
+    let first = "Delete the environment “local”? Its variables, local secrets and captured \
+                 values will be removed. Local secrets can't be recovered.";
+    let active = "Requests will be sent with no environment until you pick another.";
+    assert_eq!(
+        delete_env_prompt("local", true),
+        format!("{first}\n\n{active}")
+    );
+    assert_eq!(
+        delete_env_prompt("staging", false),
+        "Delete the environment “staging”? Its variables, local secrets and captured \
+         values will be removed. Local secrets can't be recovered."
+    );
+}
+
+#[gpui_kit::test]
+fn delete_flow_removes_and_selects_next(cx: &mut TestAppContext) {
+    let mut s = open(cx, OVERRIDES, false);
+    press(&mut s, CommandId::EditEnvironment);
+    with_editor(&mut s, |e, window, cx| {
+        e.confirm_delete("local", window, cx)
+    });
+    assert_eq!(
+        label(&mut s, "env-delete-message"),
+        Some(delete_env_prompt("local", true))
+    );
+    // Nothing goes before the user confirms.
+    assert!(exists(&s, "environments/local.toml"));
+    click(&mut s, "confirm");
+    draw(&mut s);
+    assert!(!exists(&s, "environments/local.toml"));
+    assert!(!exists(&s, ".local/secrets/local.toml"));
+    assert_eq!(runtime_env(&mut s, "local"), None);
+    assert_eq!(active_env(&mut s), None);
+    assert!(dialog_open(&mut s));
+    let scopes: Vec<_> = list_rows(&mut s).into_iter().map(|r| r.scope).collect();
+    let env = |name: &str| VarScope::Environment(name.into());
+    assert_eq!(scopes, [VarScope::Collection, env("staging")]);
+    assert_eq!(selected_scope(&mut s), env("staging"));
+
+    // The last one goes: `Collection` is selected.
+    with_editor(&mut s, |e, window, cx| {
+        e.confirm_delete("staging", window, cx)
+    });
+    assert_eq!(
+        label(&mut s, "env-delete-message"),
+        Some(delete_env_prompt("staging", false))
+    );
+    click(&mut s, "confirm");
+    draw(&mut s);
+    assert!(!exists(&s, "environments/staging.toml"));
+    assert_eq!(selected_scope(&mut s), VarScope::Collection);
+}
+
+#[gpui_kit::test]
+fn delete_last_selects_previous(cx: &mut TestAppContext) {
+    let mut s = open(cx, "", false);
+    press(&mut s, CommandId::EditEnvironment);
+    click(&mut s, ("env-row", 2usize));
+    right_click(&mut s, 2);
+    menu_click(&mut s, "Delete…");
+    click(&mut s, "confirm");
+    draw(&mut s);
+    assert!(!exists(&s, "environments/staging.toml"));
+    assert_eq!(active_env(&mut s).as_deref(), Some("local"));
+    assert_eq!(
+        selected_scope(&mut s),
+        VarScope::Environment("local".into())
+    );
+}
+
+#[gpui_kit::test]
+fn delete_failure_shows_note_and_keeps_environment(cx: &mut TestAppContext) {
+    let mut s = open(cx, "", false);
+    press(&mut s, CommandId::EditEnvironment);
+    let external = format!(
+        "{}# edited elsewhere\n",
+        read(&s, "environments/local.toml")
+    );
+    fs::write(s.dir.path().join("environments/local.toml"), &external).unwrap();
+    with_editor(&mut s, |e, window, cx| {
+        e.confirm_delete("local", window, cx)
+    });
+    click(&mut s, "confirm");
+    draw(&mut s);
+    assert!(label(&mut s, "env-op-error").is_some());
+    assert_eq!(label(&mut s, "notification-message"), None);
+    assert_eq!(read(&s, "environments/local.toml"), external);
+    assert!(
+        list_rows(&mut s)
+            .iter()
+            .any(|r| r.scope == VarScope::Environment("local".into()))
+    );
+}
+
+#[gpui_kit::test]
+fn set_active_from_menu(cx: &mut TestAppContext) {
+    let mut s = open(cx, "", false);
+    press(&mut s, CommandId::EditEnvironment);
+    // Hidden on the active environment.
+    right_click(&mut s, 1);
+    assert_eq!(
+        menu_items(&mut s).unwrap(),
+        ["Rename…", "Duplicate…", "Move Up", "Move Down", "Delete…"]
+    );
+    s.vcx.simulate_keystrokes("escape");
+    s.vcx.run_until_parked();
+
+    right_click(&mut s, 2);
+    assert_eq!(
+        menu_items(&mut s).unwrap(),
+        [
+            "Rename…",
+            "Duplicate…",
+            "Set Active",
+            "Move Up",
+            "Move Down",
+            "Delete…"
+        ]
+    );
+    menu_click(&mut s, "Set Active");
+    assert_eq!(active_env(&mut s).as_deref(), Some("staging"));
+    let state = read(&s, ".local/state.toml");
+    assert!(state.contains(r#"active_env = "staging""#), "{state}");
+    assert!(dialog_open(&mut s));
+}
+
+#[gpui_kit::test]
+fn collection_row_has_no_menu(cx: &mut TestAppContext) {
+    let mut s = open(cx, "", false);
+    press(&mut s, CommandId::EditEnvironment);
+    right_click(&mut s, 0);
+    assert_eq!(menu_items(&mut s), None);
+}
+
+#[gpui_kit::test]
+fn more_button_opens_the_menu(cx: &mut TestAppContext) {
+    let mut s = open(cx, "", false);
+    press(&mut s, CommandId::EditEnvironment);
+    click(&mut s, ("env-row-more", 1usize));
+    menu_click(&mut s, "Rename…");
+    assert_eq!(name_field(&mut s), Some(NameField::Rename("local".into())));
+
+    s.vcx.simulate_keystrokes("escape");
+    s.vcx.run_until_parked();
+    click(&mut s, ("env-row-more", 1usize));
+    menu_click(&mut s, "Duplicate…");
+    assert_eq!(
+        name_field(&mut s),
+        Some(NameField::Duplicate("local".into()))
+    );
+}
+
+#[gpui_kit::test]
+fn menu_moves_environment(cx: &mut TestAppContext) {
+    let mut s = open(cx, "", false);
+    press(&mut s, CommandId::EditEnvironment);
+    let order = |s: &mut Setup| -> Vec<VarScope> {
+        list_rows(s).into_iter().skip(1).map(|r| r.scope).collect()
+    };
+    let env = |name: &str| VarScope::Environment(name.into());
+    // Move Up is disabled on the first, so clicking it does nothing.
+    right_click(&mut s, 1);
+    menu_click(&mut s, "Move Up");
+    assert_eq!(order(&mut s), [env("local"), env("staging")]);
+    assert!(!read(&s, "collection.toml").contains("environments"));
+    s.vcx.simulate_keystrokes("escape");
+    s.vcx.run_until_parked();
+
+    right_click(&mut s, 1);
+    menu_click(&mut s, "Move Down");
+    assert_eq!(order(&mut s), [env("staging"), env("local")]);
+    assert_eq!(active_env(&mut s).as_deref(), Some("local"));
+
+    right_click(&mut s, 2);
+    menu_click(&mut s, "Move Up");
+    assert_eq!(order(&mut s), [env("local"), env("staging")]);
+}
+
+#[gpui_kit::test]
+fn move_failure_shows_note(cx: &mut TestAppContext) {
+    let mut s = open(cx, "", false);
+    press(&mut s, CommandId::EditEnvironment);
+    let external = format!("{}# edited elsewhere\n", read(&s, "collection.toml"));
+    fs::write(s.dir.path().join("collection.toml"), &external).unwrap();
+    right_click(&mut s, 1);
+    menu_click(&mut s, "Move Down");
+    assert!(label(&mut s, "env-op-error").is_some());
+    assert_eq!(label(&mut s, "notification-message"), None);
+    assert_eq!(read(&s, "collection.toml"), external);
 }

@@ -31,6 +31,7 @@ use zinne_core::inherit::{InheritedHeader, inherited_auth, inherited_headers, in
 use zinne_core::model::{KeyValue, Request};
 use zinne_core::path_params::{path_param_names, path_param_rows};
 use zinne_workspace::commands::CommandId;
+use zinne_workspace::env_edit::EnvEdit;
 use zinne_workspace::workspace::{CloseOutcome, Tab, TabId, Workspace, WorkspaceError};
 
 use crate::actions::{CloseTab, CopyAsCurl};
@@ -134,9 +135,21 @@ impl TabBar {
                 }
             }
             ModelEvent::RunFailed { message, .. } => format!("The request failed: {message}"),
-            // The Environments dialog shows a refused name under its field.
+            // The Environments dialog notes what went wrong with its own
+            // operations: a refused name under its field, a failed write at
+            // the top of its right pane.
             ModelEvent::EnvEditFinished {
                 result: Err(WorkspaceError::EnvName(_)),
+                ..
+            }
+            | ModelEvent::EnvEditFinished {
+                edit:
+                    EnvEdit::AddEnvironment { .. }
+                    | EnvEdit::RenameEnvironment { .. }
+                    | EnvEdit::DuplicateEnvironment { .. }
+                    | EnvEdit::DeleteEnvironment { .. }
+                    | EnvEdit::MoveEnvironment { .. }
+                    | EnvEdit::RemoveLeftovers { .. },
                 ..
             } => return,
             ModelEvent::EnvEditFinished { result: Err(e), .. } => {
