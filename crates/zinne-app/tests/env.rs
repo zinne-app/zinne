@@ -914,7 +914,15 @@ fn list_shows_collection_then_environments_in_order(cx: &mut TestAppContext) {
             },
         ]
     );
-    assert_eq!(label(&mut s, ("env-row", 1usize)).as_deref(), Some("local"));
+    // The active row says so to accessibility; the others give their name.
+    assert_eq!(
+        label(&mut s, ("env-row", 1usize)).as_deref(),
+        Some("local, active")
+    );
+    assert_eq!(
+        label(&mut s, ("env-row", 2usize)).as_deref(),
+        Some("staging")
+    );
     assert!(label(&mut s, "env-add-env").is_some());
     // The ⋯ is on the selected environment only; `Collection` has none.
     assert!(label(&mut s, ("env-row-more", 1usize)).is_some());

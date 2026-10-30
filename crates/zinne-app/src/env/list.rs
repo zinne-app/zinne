@@ -955,8 +955,13 @@ impl EnvEditor {
                             .dropdown_menu(move |m, _, _| menu.build(m)),
                     )
             });
+        let label: SharedString = if row.active {
+            format!("{name}, active").into()
+        } else {
+            name.clone()
+        };
         let el = list_row(("env-row", ix), row.selected, cx)
-            .aria_label(name.clone())
+            .aria_label(label)
             .w_full()
             .when(is_env, |el| {
                 let name = name.clone();
