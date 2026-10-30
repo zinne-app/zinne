@@ -597,6 +597,20 @@ fn multipart_rows_switch_between_text_and_file(cx: &mut TestAppContext) {
     );
     assert!(label(&mut s, ("part-pick", 1usize)).is_some());
     assert!(label(&mut s, ("part-pick", 0usize)).is_none());
+
+    // Choose… is one size wherever it appears.
+    let height = |s: &mut Setup, id: gpui_kit::ElementId| {
+        s.vcx.update(|window, cx| {
+            window.render_frame(cx);
+            window.within(id).find("button").bounds().size.height
+        })
+    };
+    let in_part = height(&mut s, ("part-pick", 1usize).into());
+    let body = s.vcx.update(|_, cx| s.editor.read(cx).body().clone());
+    body.update_in(s.vcx, |b, window, cx| b.choose_kind("file", window, cx));
+    s.vcx.run_until_parked();
+    let in_body = height(&mut s, "body-file-pick".into());
+    assert_eq!(in_part, in_body, "Choose… sizes differ");
 }
 
 #[test]

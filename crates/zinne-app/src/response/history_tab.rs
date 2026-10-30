@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use gpui_kit::base::actions::{Confirm, SelectDown, SelectUp};
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, Context, FocusHandle, InteractiveElement as _, IntoElement, KeyBinding,
@@ -208,6 +208,7 @@ impl HistoryList {
                         Button::new("history-clear-button")
                             .label("Clear")
                             .small()
+                            .ghost()
                             .on_click(cx.listener(|this, _, _, cx| this.clear_history(cx))),
                     ),
                 ),

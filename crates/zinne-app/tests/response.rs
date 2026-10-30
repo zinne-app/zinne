@@ -331,6 +331,10 @@ fn body_renders_only_visible_rows(cx: &mut TestAppContext) {
     });
     // Formatting runs off the UI thread; until it lands the view says so.
     assert_eq!(label(vcx, "body-message").as_deref(), Some("Formatting…"));
+    assert!(
+        exists(vcx, "body-spinner"),
+        "busy labels come with a spinner"
+    );
     vcx.run_until_parked();
     assert_eq!(view.read_with(vcx, |v, _| v.line_count()), Some(100_000));
     assert!(!exists(vcx, "body-message"));

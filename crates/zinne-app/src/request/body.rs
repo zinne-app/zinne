@@ -501,7 +501,7 @@ impl Render for PartsTable {
                                 .id(("part-pick", ix))
                                 .aria_label("Choose file")
                                 .test_support()
-                                .child(Button::new("button").label("Choose…").xsmall().on_click(
+                                .child(Button::new("button").label("Choose…").small().on_click(
                                     cx.listener(move |this, _, window, cx| {
                                         this.pick(ix, window, cx)
                                     }),

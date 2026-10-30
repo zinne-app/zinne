@@ -15,6 +15,7 @@ use crate::ui::dialog::error_note;
 use gpui_kit::base::actions::{Confirm, SelectDown, SelectLeft, SelectRight, SelectUp};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _, v_flex};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, DragMoveEvent, Entity, FocusHandle, Focusable,
@@ -810,7 +811,13 @@ impl Sidebar {
             .as_ref()
             .filter(|(k, _)| *k == row.key)
             .map(|(_, p)| *p);
+        // A problem's parse error is usually longer than the sidebar is
+        // wide: hovering shows all of it.
+        let problem = matches!(row.kind, RowKind::Problem).then(|| row.label.clone());
         let mut el = base
+            .when_some(problem, |el, text| {
+                el.tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx))
+            })
             .when(drop_place == Some(DropPlace::Into), |el| {
                 el.bg(theme.drop_target)
             })

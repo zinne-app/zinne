@@ -4,7 +4,7 @@
 use crate::ui::dialog::{DialogSize, done_footer};
 use crate::ui::empty::empty_state;
 use gpui_kit::component::IconName;
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
     App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
@@ -142,6 +142,7 @@ impl Render for CookiesView {
                         Button::new("clear")
                             .label("Clear")
                             .small()
+                            .ghost()
                             .on_click(cx.listener(|this, _, _, cx| this.clear(cx))),
                     ),
                 ),

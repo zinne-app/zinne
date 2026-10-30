@@ -32,7 +32,13 @@ pub fn render(headers: &[(String, String)], cx: &App) -> AnyElement {
                         .text_color(muted)
                         .child(name.clone()),
                 )
-                .child(div().flex_1().min_w_0().child(value.clone()))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .font_family(cx.theme().mono_font_family.clone())
+                        .child(value.clone()),
+                )
         }))
         .into_any_element()
 }

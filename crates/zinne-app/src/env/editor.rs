@@ -427,7 +427,7 @@ impl EnvEditor {
                         Button::new("clear")
                             .label("Clear")
                             .ghost()
-                            .xsmall()
+                            .small()
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let edit = EnvEdit::ClearRuntimeVar {
                                     env: env.clone(),
@@ -460,7 +460,7 @@ impl EnvEditor {
                     .gap_2()
                     .child(
                         div()
-                            .w(px(140.))
+                            .w(px(180.))
                             .flex_none()
                             .truncate()
                             .child(row.name.clone()),
@@ -554,7 +554,7 @@ impl Render for EnvEditor {
                     .gap_2()
                     .child(
                         div()
-                            .w(px(140.))
+                            .w(px(180.))
                             .flex_none()
                             .child(Input::new(&self.add_name).small()),
                     )

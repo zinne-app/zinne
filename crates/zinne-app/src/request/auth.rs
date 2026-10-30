@@ -278,7 +278,7 @@ impl Render for AuthEditor {
                 let password = *input == self.password;
                 h_flex()
                     .gap_2()
-                    .child(div().w(px(100.)).flex_none().child(label))
+                    .child(div().w(px(120.)).flex_none().child(label))
                     .child(
                         div()
                             .id(("auth-field", ix))
@@ -321,7 +321,7 @@ impl Render for AuthEditor {
                 el.child(
                     h_flex()
                         .gap_2()
-                        .child(div().w(px(100.)).flex_none().child("Add to"))
+                        .child(div().w(px(120.)).flex_none().child("Add to"))
                         .child(div().w(px(200.)).child(Select::new(&self.location).small())),
                 )
             })

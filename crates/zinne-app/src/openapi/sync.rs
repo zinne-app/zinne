@@ -10,6 +10,7 @@ use gpui_kit::base::actions::{SelectDown, SelectUp};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IndexPath, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
@@ -609,7 +610,12 @@ impl SyncView {
             )
             .child(self.render_report(plan, muted, cx))
             .when(p.applying, |el| {
-                el.child(message_element("sync-applying", "Applying…".into()))
+                el.child(
+                    h_flex()
+                        .gap_2()
+                        .child(Spinner::new().small())
+                        .child(message_element("sync-applying", "Applying…".into())),
+                )
             })
             .children(p.failure.as_ref().map(|f| render_failure(f, danger, cx)))
             .into_any_element()
@@ -1016,8 +1022,10 @@ impl Render for SyncView {
         let body = match &self.stage {
             Stage::Source => None,
             Stage::Previewing => Some(
-                div()
+                h_flex()
+                    .gap_2()
                     .text_color(muted)
+                    .child(Spinner::new().small())
                     .child(message_element("sync-previewing", "Previewing…".into()))
                     .into_any_element(),
             ),

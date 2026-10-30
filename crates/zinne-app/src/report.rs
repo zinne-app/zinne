@@ -108,7 +108,7 @@ impl Render for ReportView {
                 .border_color(border)
                 .child(
                     div()
-                        .w(px(130.))
+                        .w(px(120.))
                         .flex_none()
                         .text_sm()
                         .text_color(muted)

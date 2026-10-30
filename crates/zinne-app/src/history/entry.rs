@@ -148,9 +148,14 @@ impl Render for HistoryEntryView {
                 .or_insert_with(|| Arc::new(Shown::of(&send))),
         );
         let exists = self.root_exists.get(&id).copied().unwrap_or(true);
-        let (muted, danger, border) = {
+        let (muted, danger, border, mono) = {
             let theme = cx.theme();
-            (theme.muted_foreground, theme.danger, theme.border)
+            (
+                theme.muted_foreground,
+                theme.danger,
+                theme.border,
+                theme.mono_font_family.clone(),
+            )
         };
         let draft: AnyElement = {
             let button = Button::new("entry-open-draft-button")
@@ -191,12 +196,14 @@ impl Render for HistoryEntryView {
                     .aria_label(shown.method_url.clone())
                     .test_support()
                     .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                    .font_family(mono.clone())
                     .child(shown.method_url.clone()),
             )
             .child(
                 v_flex()
                     .gap_0p5()
                     .text_sm()
+                    .font_family(mono.clone())
                     .children(shown.headers.iter().enumerate().map(|(ix, h)| {
                         div()
                             .id(("entry-header", ix))
@@ -215,6 +222,7 @@ impl Render for HistoryEntryView {
                     .border_color(border)
                     .rounded_md()
                     .text_sm()
+                    .font_family(mono)
                     .child(shown.body.clone()),
             )
             .when(shown.truncated, |el| {

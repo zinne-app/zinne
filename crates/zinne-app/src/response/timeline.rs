@@ -21,6 +21,7 @@ fn line(id: impl Into<gpui_kit::ElementId>, text: String) -> impl IntoElement {
 }
 
 pub fn render(result: &RunResult, mask: &SentMask, cx: &App) -> AnyElement {
+    let mono = cx.theme().mono_font_family.clone();
     let muted = cx.theme().muted_foreground;
     let heading = |text: &'static str| div().pt_2().text_color(muted).child(text);
     let response = result.response.as_ref().ok();
@@ -51,12 +52,12 @@ pub fn render(result: &RunResult, mask: &SentMask, cx: &App) -> AnyElement {
         })
         .when_some(result.sent.as_ref(), |el, sent| {
             el.child(heading("Request as sent"))
-                .child(line(
+                .child(div().font_family(mono.clone()).child(line(
                     "sent-request",
                     format!("{} {}", sent.method, mask.text(&sent.url)),
-                ))
+                )))
                 .children(sent.headers.iter().enumerate().map(|(ix, (name, value))| {
-                    h_flex().child(line(
+                    h_flex().font_family(mono.clone()).child(line(
                         ("sent-header", ix),
                         format!("{name}: {}", mask.header_value(name, value)),
                     ))

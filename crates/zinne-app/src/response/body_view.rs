@@ -10,6 +10,7 @@ use bytes::Bytes;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::highlighter::HighlightTheme;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, FocusHandle, Focusable,
@@ -464,13 +465,26 @@ impl Render for BodyView {
         let theme = cx.theme();
         let (muted, mono) = (theme.muted_foreground, theme.mono_font_family.clone());
         let content = if let Some(message) = self.message() {
-            div()
-                .id("body-message")
-                .aria_label(message.clone())
-                .test_support()
+            let busy = matches!(self.state, BodyState::Formatting);
+            h_flex()
+                .gap_2()
                 .p_2()
-                .text_color(muted)
-                .child(message)
+                .when(busy, |el| {
+                    el.child(
+                        div()
+                            .id("body-spinner")
+                            .test_support()
+                            .child(Spinner::new().small()),
+                    )
+                })
+                .child(
+                    div()
+                        .id("body-message")
+                        .aria_label(message.clone())
+                        .test_support()
+                        .text_color(muted)
+                        .child(message),
+                )
                 .into_any_element()
         } else if let Some(doc) = self.lines() {
             uniform_list(
