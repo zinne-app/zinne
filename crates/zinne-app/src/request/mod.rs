@@ -119,18 +119,18 @@ impl TabBar {
                 }
                 match result {
                     Ok(()) => return,
-                    Err(e) => format!("Could not save: {e}"),
+                    Err(e) => format!("Couldn't save: {e}"),
                 }
             }
             ModelEvent::RunFailed { message, .. } => format!("The request failed: {message}"),
             ModelEvent::EnvEditFinished { result: Err(e), .. } => {
-                format!("Could not change variables: {e}")
+                format!("Couldn't change variables: {e}")
             }
             ModelEvent::RuntimeSaveFailed { error, .. } => {
-                format!("Could not save runtime values: {error}")
+                format!("Couldn't save runtime values: {error}")
             }
             ModelEvent::SettingsSaveFailed { error } => {
-                format!("Could not save settings: {error}")
+                format!("Couldn't save settings: {error}")
             }
             ModelEvent::HistorySaveFailed { error } => {
                 format!("History couldn't be saved: {error}")

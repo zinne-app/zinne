@@ -411,7 +411,7 @@ fn import_into_existing_folder_shows_error(cx: &mut TestAppContext) {
     assert_eq!(
         label(&mut s, "import-error"),
         Some(format!(
-            "Could not import: {} already exists",
+            "Couldn't import: {} already exists",
             existing.display()
         ))
     );
@@ -451,7 +451,7 @@ fn write_error_after_cancel_becomes_notification(cx: &mut TestAppContext) {
     assert_eq!(
         label(&mut s, "notification-message"),
         Some(format!(
-            "Could not import: {} already exists",
+            "Couldn't import: {} already exists",
             existing.display()
         ))
     );
@@ -465,6 +465,6 @@ fn swagger2_shows_error_note(cx: &mut TestAppContext) {
     assert!(!dialog_open(&mut s));
     assert_eq!(
         label(&mut s, "notification-message").as_deref(),
-        Some("Could not import: Swagger 2.0 isn't supported; convert it to OpenAPI 3 first")
+        Some("Couldn't import: Swagger 2.0 isn't supported; convert it to OpenAPI 3 first")
     );
 }

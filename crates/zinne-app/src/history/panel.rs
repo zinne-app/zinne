@@ -144,7 +144,7 @@ impl HistoryPanel {
         (!self.rows.is_empty()).then_some(self.selected)
     }
 
-    /// `History can't be read: …` when the file can't be read.
+    /// `Couldn't read history: …` when the file can't be read.
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
     }
@@ -322,7 +322,7 @@ impl Render for HistoryPanel {
             theme.danger,
         );
         let body = if let Some(error) = &self.error {
-            let message: SharedString = format!("History can't be read: {error}").into();
+            let message: SharedString = format!("Couldn't read history: {error}").into();
             v_flex()
                 .gap_2()
                 .p_2()

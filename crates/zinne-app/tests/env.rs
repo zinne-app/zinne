@@ -650,7 +650,7 @@ fn env_edit_over_an_external_edit_is_refused_and_reloads(cx: &mut TestAppContext
     let mut s = s;
     assert_eq!(
         label(&mut s, "notification-message").as_deref(),
-        Some(format!("Could not change variables: {message}").as_str())
+        Some(format!("Couldn't change variables: {message}").as_str())
     );
     s.model.update(s.vcx, |m, cx| {
         let edit = EnvEdit::SetVar {

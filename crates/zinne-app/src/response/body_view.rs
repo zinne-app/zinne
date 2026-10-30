@@ -5,11 +5,11 @@ use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use crate::dialogs::error_note;
 use bytes::Bytes;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::highlighter::HighlightTheme;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, FocusHandle, Focusable,
@@ -395,7 +395,7 @@ impl BodyView {
 }
 
 fn notify_save_error(error: String, cx: &mut gpui_kit::AsyncWindowContext) {
-    let note = Notification::error(format!("Could not save the response: {error}"));
+    let note = error_note(format!("Couldn't save the response: {error}"));
     cx.update(|window, cx| window.push_notification(note, cx))
         .ok();
 }

@@ -618,7 +618,7 @@ fn corrupt_file_shows_error_and_clear_all_recovers(cx: &mut TestAppContext) {
         s.panel.read_with(s.vcx, |p, _| p.error().is_some())
     });
     let message = label(&mut s, "history-panel-error").unwrap();
-    assert!(message.starts_with("History can't be read: "), "{message}");
+    assert!(message.starts_with("Couldn't read history: "), "{message}");
     // Nothing deleted the file.
     assert_eq!(
         fs::read(&file).unwrap(),

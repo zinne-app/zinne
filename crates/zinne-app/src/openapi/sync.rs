@@ -291,7 +291,7 @@ impl SyncView {
             let spec = match picked.await {
                 Ok(Ok(Some(paths))) => paths.into_iter().next(),
                 Ok(Err(e)) => {
-                    let note = error_note(format!("Could not ask for a file: {e}"));
+                    let note = error_note(format!("Couldn't ask for a file: {e}"));
                     cx.update(|window, cx| window.push_notification(note, cx))
                         .ok();
                     None
@@ -318,7 +318,7 @@ impl SyncView {
         let job = match job {
             Ok(job) => job,
             Err(e) => {
-                self.error = Some(format!("Could not preview: {e}").into());
+                self.error = Some(format!("Couldn't preview: {e}").into());
                 return;
             }
         };
@@ -349,7 +349,7 @@ impl SyncView {
             self.error = Some("The collection was closed.".into());
         } else {
             match planned {
-                Err(e) => self.error = Some(format!("Could not preview: {e}").into()),
+                Err(e) => self.error = Some(format!("Couldn't preview: {e}").into()),
                 Ok(plan) if plan.is_empty() => {
                     self.stage = Stage::UpToDate {
                         auth_note: plan.auth_note,
@@ -403,7 +403,7 @@ impl SyncView {
             WorkspaceError::ApplyUnreadable(paths) => {
                 Failure::Unreadable(e.to_string(), paths.clone())
             }
-            e => Failure::Error(format!("Could not update from OpenAPI: {e}")),
+            e => Failure::Error(format!("Couldn't update from OpenAPI: {e}")),
         });
         cx.notify();
     }

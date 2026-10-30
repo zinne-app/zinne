@@ -172,7 +172,7 @@ impl ImportDialog {
             let parent = match picked.await {
                 Ok(Ok(Some(paths))) => paths.into_iter().next(),
                 Ok(Err(e)) => {
-                    let note = error_note(format!("Could not ask for a folder: {e}"));
+                    let note = error_note(format!("Couldn't ask for a folder: {e}"));
                     cx.update(|window, cx| window.push_notification(note, cx))
                         .ok();
                     None
@@ -211,7 +211,7 @@ impl ImportDialog {
             let result = match write.await {
                 Ok(result) => result,
                 Err(e) => {
-                    let message = format!("Could not import: {e}");
+                    let message = format!("Couldn't import: {e}");
                     let shown = this.update(cx, |d, cx| {
                         d.importing = false;
                         d.error = Some(message.clone().into());
@@ -239,7 +239,7 @@ impl ImportDialog {
                 match opened {
                     Ok(Some(c)) => imported(&shell, model, result, c, window, cx),
                     Ok(None) => {
-                        let message = format!("Could not open {}", result.root.display());
+                        let message = format!("Couldn't open {}", result.root.display());
                         window.push_notification(error_note(message), cx);
                     }
                     Err(e) => window.push_notification(error_note(e.to_string()), cx),

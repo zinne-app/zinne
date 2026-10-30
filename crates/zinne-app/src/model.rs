@@ -282,7 +282,7 @@ impl WorkspaceModel {
         let save = self.save_settings(cx);
         cx.spawn(async move |this, cx| {
             if let Err(e) = save.await {
-                eprintln!("Could not save settings: {e}");
+                eprintln!("Couldn't save settings: {e}");
             }
             this.update(cx, |m, cx| {
                 m.exit = Exit::Waiting {
@@ -996,11 +996,11 @@ impl WorkspaceModel {
                 Ok(Ok(None)) => {
                     return note(&this, "That send is no longer in history.", cx);
                 }
-                Ok(Err(e)) => return note(&this, format!("History can't be read: {e}"), cx),
+                Ok(Err(e)) => return note(&this, format!("Couldn't read history: {e}"), cx),
                 Err(_) => {
                     return note(
                         &this,
-                        "History can't be read: the history worker stopped.",
+                        "Couldn't read history: the history worker stopped.",
                         cx,
                     );
                 }
@@ -1072,7 +1072,7 @@ impl WorkspaceModel {
             }),
             Ok(_) => {}
             Err(e) => cx.emit(ModelEvent::HistoryNote {
-                message: format!("Could not open as a draft: {e}"),
+                message: format!("Couldn't open as a draft: {e}"),
                 error: true,
             }),
         }
@@ -1227,7 +1227,7 @@ async fn open_root(
             None
         }
         Err(e) => {
-            note(this, format!("Could not open the collection: {e}"), cx);
+            note(this, format!("Couldn't open the collection: {e}"), cx);
             None
         }
     }

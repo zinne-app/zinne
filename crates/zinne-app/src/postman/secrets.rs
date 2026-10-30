@@ -2,7 +2,7 @@
 //! candidate with a `Keep secret` toggle, on by default, shown before
 //! anything is written. Reused by the environment import (Task 18).
 
-use gpui_kit::component::switch::Switch;
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     App, Context, EventEmitter, FocusHandle, InteractiveElement as _, IntoElement, KeyBinding,
@@ -144,7 +144,7 @@ impl Render for SecretsSection {
             let text = SharedString::from(secret_row_text(c));
             let toggle = div()
                 .id(SharedString::from(format!("secret-toggle-{ix}")))
-                .aria_label("Keep secret")
+                .aria_label("Secret")
                 .test_support()
                 .track_focus(&focus)
                 .flex_none()
@@ -158,12 +158,12 @@ impl Render for SecretsSection {
                     s.toggle(ix, cx);
                 }))
                 .child(
-                    Switch::new(SharedString::from(format!("secret-switch-{ix}")))
+                    Checkbox::new(SharedString::from(format!("secret-checkbox-{ix}")))
                         .small()
                         .checked(c.secret)
                         .disabled(self.disabled)
                         .tab_stop(false)
-                        .label("Keep secret"),
+                        .label("Secret"),
                 );
             h_flex()
                 .gap_2()

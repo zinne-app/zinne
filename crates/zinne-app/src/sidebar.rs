@@ -6,12 +6,12 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
+use crate::dialogs::error_note;
 use gpui_kit::base::actions::{Confirm, SelectDown, SelectLeft, SelectRight, SelectUp};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::menu::ContextMenuExt as _;
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _, h_flex};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, DragMoveEvent, Entity, FocusHandle, Focusable, Hsla,
@@ -183,11 +183,10 @@ impl Sidebar {
                 ModelEvent::FileOpFinished { collection, result } => match result {
                     Ok(Some(path)) => this.select(RowKey::node(*collection, path.clone()), cx),
                     Ok(None) => {}
-                    Err(e) => window.push_notification(Notification::error(e.to_string()), cx),
+                    Err(e) => window.push_notification(error_note(e.to_string()), cx),
                 },
                 ModelEvent::ReloadFailed { error, .. } => {
-                    let note =
-                        Notification::error(format!("Could not reload the collection: {error}"));
+                    let note = error_note(format!("Couldn't reload the collection: {error}"));
                     window.push_notification(note, cx);
                 }
                 _ => {}

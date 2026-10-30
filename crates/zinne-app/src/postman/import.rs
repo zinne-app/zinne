@@ -229,7 +229,7 @@ impl PostmanImportDialog {
                         d.secrets
                             .update(cx, |s, cx| s.set_candidates(candidates, cx));
                     }
-                    Err(e) => d.error = Some(format!("Could not import: {e}").into()),
+                    Err(e) => d.error = Some(format!("Couldn't import: {e}").into()),
                 }
                 cx.notify();
             })
@@ -250,7 +250,7 @@ impl PostmanImportDialog {
             let files = match picked.await {
                 Ok(Ok(Some(paths))) => paths,
                 Ok(Err(e)) => {
-                    let note = error_note(format!("Could not ask for files: {e}"));
+                    let note = error_note(format!("Couldn't ask for files: {e}"));
                     cx.update(|window, cx| window.push_notification(note, cx))
                         .ok();
                     return;
@@ -275,7 +275,7 @@ impl PostmanImportDialog {
             let parent = match picked.await {
                 Ok(Ok(Some(paths))) => paths.into_iter().next(),
                 Ok(Err(e)) => {
-                    let note = error_note(format!("Could not ask for a folder: {e}"));
+                    let note = error_note(format!("Couldn't ask for a folder: {e}"));
                     cx.update(|window, cx| window.push_notification(note, cx))
                         .ok();
                     None
@@ -320,7 +320,7 @@ impl PostmanImportDialog {
             let result = match write.await {
                 Ok(result) => result,
                 Err(e) => {
-                    let message = format!("Could not import: {e}");
+                    let message = format!("Couldn't import: {e}");
                     let shown = this.update(cx, |d, cx| {
                         d.error = Some(message.clone().into());
                         d.set_importing(false, cx);
@@ -347,7 +347,7 @@ impl PostmanImportDialog {
                 match opened {
                     Ok(Some(c)) => imported(&shell, model, result, c, window, cx),
                     Ok(None) => {
-                        let message = format!("Could not open {}", result.root.display());
+                        let message = format!("Couldn't open {}", result.root.display());
                         window.push_notification(error_note(message), cx);
                     }
                     Err(e) => window.push_notification(error_note(e.to_string()), cx),

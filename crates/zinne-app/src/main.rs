@@ -2,11 +2,11 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::notification::Notification;
 use gpui_kit::{
     App, AppContext as _, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size,
 };
 use zinne_app::actions::{Quit, keymap};
+use zinne_app::dialogs::error_note;
 use zinne_app::model::{RunnerGlobal, WorkspaceModel};
 use zinne_app::shell::Shell;
 use zinne_app::startup::{StartupEnv, StartupProbe, startup_settings};
@@ -77,7 +77,7 @@ fn main() {
             if let Some(message) = start.error {
                 window
                     .update(cx, |_, window, cx| {
-                        window.push_notification(Notification::error(message).autohide(false), cx)
+                        window.push_notification(error_note(message).autohide(false), cx)
                     })
                     .ok();
             }
@@ -94,7 +94,7 @@ fn main() {
                         return;
                     }
                     if let Err(e) = result {
-                        let note = Notification::error(format!("Could not reopen collection: {e}"));
+                        let note = error_note(format!("Couldn't reopen collection: {e}"));
                         cx.update_window(window, |_, window, cx| {
                             window.push_notification(note, cx)
                         })

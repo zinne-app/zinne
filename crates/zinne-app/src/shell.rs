@@ -523,7 +523,7 @@ impl Shell {
             let paths = match picked.await {
                 Ok(Ok(Some(paths))) => paths,
                 Ok(Err(e)) => {
-                    let note = error_note(format!("Could not ask for a {what}: {e}"));
+                    let note = error_note(format!("Couldn't ask for a {what}: {e}"));
                     cx.update(|window, cx| window.push_notification(note, cx))
                         .ok();
                     return;
@@ -582,7 +582,7 @@ impl Shell {
                         shell.import_dialog = Some(dialog.downgrade());
                     }
                     Err(e) => {
-                        let note = error_note(format!("Could not import: {e}"));
+                        let note = error_note(format!("Couldn't import: {e}"));
                         window.push_notification(note, cx);
                     }
                 }
@@ -630,7 +630,7 @@ impl Shell {
                         shell.postman_dialog = Some(dialog.downgrade());
                     }
                     Err(e) => {
-                        let note = error_note(format!("Could not import: {e}"));
+                        let note = error_note(format!("Couldn't import: {e}"));
                         window.push_notification(note, cx);
                     }
                 }
@@ -686,7 +686,7 @@ impl Shell {
                             None => "Open a collection to import environments into".to_string(),
                         }
                     }
-                    Err(e) => format!("Could not import: {e}"),
+                    Err(e) => format!("Couldn't import: {e}"),
                 };
                 window.push_notification(error_note(message), cx);
             })
@@ -711,13 +711,13 @@ impl Shell {
             // what to redo.
             Err(WorkspaceError::ChangedOnDisk(path)) => {
                 let note = error_note(format!(
-                    "Could not import environments: {} changed on disk; reloaded — try the import again",
+                    "Couldn't import environments: {} changed on disk; reloaded — try the import again",
                     path.as_str()
                 ));
                 return window.push_notification(note, cx);
             }
             Err(e) => {
-                let note = error_note(format!("Could not import environments: {e}"));
+                let note = error_note(format!("Couldn't import environments: {e}"));
                 return window.push_notification(note, cx);
             }
         };
@@ -805,7 +805,7 @@ impl Shell {
             Err(e) => match view {
                 Some(view) => view.update(cx, |v, cx| v.apply_failed(e, cx)),
                 None => {
-                    let note = error_note(format!("Could not update from OpenAPI: {e}"));
+                    let note = error_note(format!("Couldn't update from OpenAPI: {e}"));
                     window.push_notification(note, cx);
                 }
             },
@@ -822,7 +822,7 @@ impl Shell {
         cx.spawn_in(window, async move |_, cx| {
             let message = match open.await {
                 Ok(Some(_)) => return,
-                Ok(None) => format!("Could not open {shown}: not a directory"),
+                Ok(None) => format!("Couldn't open {shown}: not a directory"),
                 Err(e) => e.to_string(),
             };
             cx.update(|window, cx| window.push_notification(error_note(message), cx))
@@ -992,7 +992,7 @@ impl Shell {
         });
         cx.spawn_in(window, async move |_, cx| {
             if let Err(e) = save.await {
-                let note = error_note(format!("Could not save settings: {e}"));
+                let note = error_note(format!("Couldn't save settings: {e}"));
                 cx.update(|window, cx| window.push_notification(note, cx))
                     .ok();
             }

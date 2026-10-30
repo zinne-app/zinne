@@ -424,7 +424,7 @@ fn postman_v1_shows_error_note(cx: &mut TestAppContext) {
     assert_eq!(
         notification(&mut s).as_deref(),
         Some(
-            "Could not import: Postman v1 collections aren't supported; \
+            "Couldn't import: Postman v1 collections aren't supported; \
              re-export it from Postman as v2.1"
         )
     );
@@ -450,9 +450,11 @@ fn secret_toggle_by_keyboard(cx: &mut TestAppContext) {
         label(&mut s, "secret-row-3").as_deref(),
         Some("Collection · token · name looks secret")
     );
-    assert_eq!(
-        label(&mut s, "secret-toggle-0").as_deref(),
-        Some("Keep secret")
+    assert_eq!(label(&mut s, "secret-toggle-0").as_deref(), Some("Secret"));
+    // The same control as the Environments editor's Secret: a checkbox.
+    assert!(
+        s.vcx
+            .update(|window, _| window.try_find("secret-checkbox-0").is_some())
     );
     assert!(secrets(&mut s).iter().all(|c| c.secret), "on by default");
 
@@ -551,7 +553,7 @@ fn add_envs_reprepares_and_keeps_choices(cx: &mut TestAppContext) {
     assert_eq!(
         label(&mut s, "postman-import-error"),
         Some(format!(
-            "Could not import: {} is a Postman collection, not an environment or globals file",
+            "Couldn't import: {} is a Postman collection, not an environment or globals file",
             codegen.display()
         ))
     );
@@ -589,7 +591,7 @@ fn existing_folder_shows_error(cx: &mut TestAppContext) {
     assert_eq!(
         label(&mut s, "postman-import-error"),
         Some(format!(
-            "Could not import: {} already exists",
+            "Couldn't import: {} already exists",
             existing.display()
         ))
     );
@@ -930,7 +932,7 @@ fn env_import_conflict_reloads_and_reports(cx: &mut TestAppContext) {
     assert_eq!(
         notification(&mut s).as_deref(),
         Some(
-            "Could not import environments: collection.toml changed on disk; \
+            "Couldn't import environments: collection.toml changed on disk; \
              reloaded — try the import again"
         )
     );
