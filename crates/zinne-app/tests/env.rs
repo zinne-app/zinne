@@ -1729,14 +1729,34 @@ fn list_keys_do_nothing_while_typing_a_name(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn menu_move_down_moves_one_place(cx: &mut TestAppContext) {
+fn menu_item_runs_its_operation_once(cx: &mut TestAppContext) {
     let mut s = open(cx, "", false);
-    start_add(&mut s, "qa");
-    enter(&mut s);
-    assert_eq!(env_order(&mut s), ["local", "staging", "qa"]);
+    // Every move that runs, whether or not it changes the order: a second
+    // run of the same item would show up here even where it is a no-op.
+    let moves = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&moves);
+    let _sub = s.vcx.update(|_, cx| {
+        cx.subscribe(&s.model, move |_, event: &ModelEvent, _| {
+            if let ModelEvent::EnvEditFinished {
+                edit: edit @ EnvEdit::MoveEnvironment { .. },
+                ..
+            } = event
+            {
+                sink.borrow_mut().push(edit.clone());
+            }
+        })
+    });
+    press(&mut s, CommandId::EditEnvironment);
     right_click(&mut s, 1);
     menu_click(&mut s, "Move Down");
-    assert_eq!(env_order(&mut s), ["staging", "local", "qa"]);
+    assert_eq!(env_order(&mut s), ["staging", "local"]);
+    assert_eq!(
+        *moves.borrow(),
+        [EnvEdit::MoveEnvironment {
+            name: "local".into(),
+            to_index: 1,
+        }]
+    );
 }
 
 #[gpui_kit::test]
