@@ -364,8 +364,18 @@ fn close_dirty_tab_prompts(cx: &mut TestAppContext) {
     type_url(&mut s, "{{baseUrl}}/people");
     s.vcx.simulate_keystrokes("cmd-w");
     s.vcx.run_until_parked();
-    let message = label(&mut s, "close-tab-message").expect("a prompt");
-    assert!(message.contains("List users"), "{message}");
+    assert_eq!(
+        label(&mut s, "close-tab-title").as_deref(),
+        Some("Save Changes to “List users”?")
+    );
+    assert_eq!(
+        label(&mut s, "close-tab-message").as_deref(),
+        Some("Your changes will be lost if you don't save them.")
+    );
+    assert_eq!(
+        label(&mut s, "close-discard-button").as_deref(),
+        Some("Don't Save")
+    );
     assert!(s.model.read_with(s.vcx, |m, _| m.ws.tab(t).is_some()));
 
     // Cancel keeps the tab and its edits.

@@ -8,7 +8,7 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
 use tempfile::TempDir;
 use zinne_app::actions::{default_key, keymap};
-use zinne_app::dialogs::{SaveAsDialog, unsaved_changes};
+use zinne_app::dialogs::{SaveAsDialog, unsaved_requests};
 use zinne_app::model::WorkspaceModel;
 use zinne_app::palette::{Situation, applies, routes_to_sidebar};
 use zinne_app::shell::Shell;
@@ -547,8 +547,16 @@ fn quit_with_dirty_tabs_prompts(cx: &mut TestAppContext) {
 
     press(&mut s, CommandId::Quit);
     assert_eq!(
+        label(&mut s, "quit-title").as_deref(),
+        Some("Save Changes Before Quitting?")
+    );
+    assert_eq!(
+        label(&mut s, "quit-discard-button").as_deref(),
+        Some("Don't Save")
+    );
+    assert_eq!(
         label(&mut s, "quit-message").as_deref(),
-        Some("2 unsaved changes")
+        Some("2 requests have unsaved changes. Your changes will be lost if you don't save them.")
     );
     assert!(!quitting(&mut s));
     // Cancel keeps everything.
@@ -562,7 +570,7 @@ fn quit_with_dirty_tabs_prompts(cx: &mut TestAppContext) {
     s.vcx.run_until_parked();
     assert_eq!(
         label(&mut s, "quit-message").as_deref(),
-        Some("2 unsaved changes")
+        Some("2 requests have unsaved changes. Your changes will be lost if you don't save them.")
     );
 
     // Save All writes both, then quits and saves the settings.
@@ -593,7 +601,7 @@ fn quit_save_all_stops_on_a_failed_save(cx: &mut TestAppContext) {
     press(&mut s, CommandId::Quit);
     assert_eq!(
         label(&mut s, "quit-message").as_deref(),
-        Some("1 unsaved change")
+        Some("1 request has unsaved changes. Your changes will be lost if you don't save them.")
     );
     click(&mut s, "quit-save-all");
     assert!(!quitting(&mut s));
@@ -673,7 +681,7 @@ fn palette_dispatches_file_commands(cx: &mut TestAppContext) {
     palette(&mut s, "Quit");
     assert_eq!(
         label(&mut s, "quit-message").as_deref(),
-        Some("1 unsaved change")
+        Some("1 request has unsaved changes. Your changes will be lost if you don't save them.")
     );
     assert!(!quitting(&mut s));
 }
@@ -691,9 +699,9 @@ fn new_request_applies_with_a_collection() {
 }
 
 #[test]
-fn unsaved_changes_is_pluralised() {
-    assert_eq!(unsaved_changes(1), "1 unsaved change");
-    assert_eq!(unsaved_changes(3), "3 unsaved changes");
+fn unsaved_requests_is_pluralised() {
+    assert_eq!(unsaved_requests(1), "1 request has unsaved changes.");
+    assert_eq!(unsaved_requests(3), "3 requests have unsaved changes.");
 }
 
 #[gpui_kit::test]
@@ -714,7 +722,7 @@ fn quit_prompt_shows_once(cx: &mut TestAppContext) {
     press(&mut s, CommandId::Quit);
     assert_eq!(
         label(&mut s, "quit-message").as_deref(),
-        Some("1 unsaved change")
+        Some("1 request has unsaved changes. Your changes will be lost if you don't save them.")
     );
 }
 
@@ -738,7 +746,7 @@ fn edit_during_save_all_asks_again(cx: &mut TestAppContext) {
     assert!(!quitting(&mut s));
     assert_eq!(
         label(&mut s, "quit-message").as_deref(),
-        Some("1 unsaved change")
+        Some("1 request has unsaved changes. Your changes will be lost if you don't save them.")
     );
 }
 
@@ -839,7 +847,7 @@ fn quit_again_during_save_all_reopens_the_prompt(cx: &mut TestAppContext) {
     assert!(dialog_open(&mut s));
     assert_eq!(
         label(&mut s, "quit-message").as_deref(),
-        Some("1 unsaved change")
+        Some("1 request has unsaved changes. Your changes will be lost if you don't save them.")
     );
     click(&mut s, "quit-discard");
     assert!(quitting(&mut s));

@@ -29,7 +29,7 @@ use zinne_core::path_params::{path_param_names, path_param_rows};
 use zinne_workspace::workspace::{CloseOutcome, Tab, TabId, Workspace};
 
 use crate::actions::{CloseTab, CopyAsCurl};
-use crate::dialogs::{error_note, info_note};
+use crate::dialogs::{LOST_IF_NOT_SAVED, error_note, info_note};
 use crate::model::{ModelEvent, WorkspaceModel};
 use crate::sidebar::message_element;
 use asserts::{AssertsEditor, AssertsEvent};
@@ -163,18 +163,19 @@ impl TabBar {
             .tab(tab)
             .map(Tab::title)
             .unwrap_or_default();
-        let message: SharedString =
-            format!("“{title}” has unsaved changes. Save them before closing?").into();
+        let heading: SharedString = format!("Save Changes to “{title}”?").into();
         let this = cx.entity();
         let model = self.model.clone();
         window.open_dialog(cx, move |dialog, _, _| {
             let (this, model) = (this.clone(), model.clone());
             dialog
-                .title("Close Tab")
-                .child(message_element("close-tab-message", message.clone()))
+                .title(message_element("close-tab-title", heading.clone()))
+                .child(message_element(
+                    "close-tab-message",
+                    LOST_IF_NOT_SAVED.into(),
+                ))
                 .footer(
                     DialogFooter::new()
-                        .child(DialogClose::new().trigger(|b| b.label("Cancel")))
                         .child(
                             div().id("close-discard").test_support().child(
                                 Button::new("close-discard-button")
@@ -188,6 +189,8 @@ impl TabBar {
                                     }),
                             ),
                         )
+                        .child(div().flex_1())
+                        .child(DialogClose::new().trigger(|b| b.label("Cancel")))
                         .child(
                             DialogAction::new().child(
                                 div().id("close-save").test_support().child(

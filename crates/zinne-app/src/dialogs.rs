@@ -217,17 +217,20 @@ impl Render for SaveAsDialog {
     }
 }
 
-/// `1 unsaved change`, `2 unsaved changes`.
-pub fn unsaved_changes(count: usize) -> String {
+/// The second sentence of every unsaved-changes prompt.
+pub(crate) const LOST_IF_NOT_SAVED: &str = "Your changes will be lost if you don't save them.";
+
+/// `1 request has unsaved changes.`, `2 requests have unsaved changes.`
+pub fn unsaved_requests(count: usize) -> String {
     match count {
-        1 => "1 unsaved change".to_string(),
-        n => format!("{n} unsaved changes"),
+        1 => "1 request has unsaved changes.".to_string(),
+        n => format!("{n} requests have unsaved changes."),
     }
 }
 
 /// Ask what to do with `count` unsaved changes before quitting: Save All
-/// (also Enter), Discard, or Cancel (also Escape). `on_closed` runs however
-/// the prompt goes away.
+/// (also Enter), Don't Save, or Cancel (also Escape). `on_closed` runs
+/// however the prompt goes away.
 pub(crate) fn open_quit_dialog(
     count: usize,
     on_save_all: impl Fn(&mut Window, &mut App) + 'static,
@@ -236,7 +239,7 @@ pub(crate) fn open_quit_dialog(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let message: SharedString = unsaved_changes(count).into();
+    let message: SharedString = format!("{} {LOST_IF_NOT_SAVED}", unsaved_requests(count)).into();
     let on_save_all = Rc::new(on_save_all);
     let on_discard = Rc::new(on_discard);
     let on_closed = Rc::new(on_closed);
@@ -244,15 +247,17 @@ pub(crate) fn open_quit_dialog(
         let (on_save_all, on_discard) = (on_save_all.clone(), on_discard.clone());
         let (closed_by_discard, on_closed) = (on_closed.clone(), on_closed.clone());
         dialog
-            .title("Quit")
+            .title(message_element(
+                "quit-title",
+                "Save Changes Before Quitting?".into(),
+            ))
             .child(message_element("quit-message", message.clone()))
             .footer(
                 DialogFooter::new()
-                    .child(DialogClose::new().trigger(|b| b.label("Cancel")))
                     .child(
                         div().id("quit-discard").test_support().child(
                             Button::new("quit-discard-button")
-                                .label("Discard")
+                                .label("Don't Save")
                                 .on_click(move |_, window, cx| {
                                     window.close_dialog(cx);
                                     closed_by_discard(cx);
@@ -260,6 +265,8 @@ pub(crate) fn open_quit_dialog(
                                 }),
                         ),
                     )
+                    .child(div().flex_1())
+                    .child(DialogClose::new().trigger(|b| b.label("Cancel")))
                     .child(
                         DialogAction::new().child(
                             div().id("quit-save-all").test_support().child(
