@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use indexmap::IndexMap;
 use tempfile::TempDir;
-use zinne_core::collection::{Collection, Node, RelPath};
+use zinne_core::collection::{Collection, EnvNameTaken, Node, RelPath};
 use zinne_core::model::Request;
 
 fn copy_dir(from: &Path, to: &Path) {
@@ -293,4 +293,109 @@ fn env_names_must_be_one_plain_component() {
             .join("prod.toml")
             .is_file()
     );
+}
+
+#[test]
+fn remove_environment_deletes_file_and_entry() {
+    let dir = sample_copy();
+    let mut c = Collection::load(dir.path()).unwrap();
+    c.remove_environment("staging").unwrap();
+    assert!(!dir.path().join("environments/staging.toml").exists());
+    assert!(c.environments.iter().all(|e| e.name != "staging"));
+    assert!(
+        !c.fingerprints
+            .contains_key(&Collection::environment_file("staging").unwrap())
+    );
+    c.remove_environment("staging").unwrap();
+}
+
+#[test]
+fn remove_secrets_deletes_file_and_entry() {
+    let dir = sample_copy();
+    let mut c = Collection::load(dir.path()).unwrap();
+    let mut vars = IndexMap::new();
+    vars.insert("password".to_string(), "p".to_string());
+    c.save_secrets("local", &vars).unwrap();
+    c.remove_secrets("local").unwrap();
+    assert!(!dir.path().join(".local/secrets/local.toml").exists());
+    assert!(!c.secrets.contains_key("local"));
+    c.remove_secrets("local").unwrap();
+}
+
+#[test]
+fn rename_environment_case_keeps_contents() {
+    let dir = sample_copy();
+    let mut c = Collection::load(dir.path()).unwrap();
+    let mut vars = IndexMap::new();
+    vars.insert("password".to_string(), "p".to_string());
+    c.save_secrets("local", &vars).unwrap();
+    c.rename_environment_case("local", "Local").unwrap();
+
+    let names = |d: PathBuf| {
+        let mut v: Vec<String> = fs::read_dir(d)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        v.sort();
+        v
+    };
+    let envs = names(dir.path().join("environments"));
+    assert!(envs.contains(&"Local.toml".to_string()), "{envs:?}");
+    assert!(!envs.contains(&"local.toml".to_string()), "{envs:?}");
+    let secrets = names(dir.path().join(".local/secrets"));
+    assert_eq!(secrets, ["Local.toml"]);
+    let text = fs::read_to_string(dir.path().join(".local/secrets/Local.toml")).unwrap();
+    assert!(text.contains("password"), "{text}");
+    assert!(c.environments.iter().any(|e| e.name == "Local"));
+    assert_eq!(c.secrets["Local"]["password"], "p");
+    // The moved fingerprints still match, so the next write is not refused.
+    c.save_secrets("Local", &vars).unwrap();
+    let reloaded = Collection::load(dir.path()).unwrap();
+    assert!(reloaded.environments.iter().any(|e| e.name == "Local"));
+}
+
+#[test]
+fn env_name_taken_is_case_insensitive() {
+    let dir = sample_copy();
+    let c = Collection::load(dir.path()).unwrap();
+    assert_eq!(
+        c.env_name_taken("LOCAL", None),
+        Some(EnvNameTaken::Environment)
+    );
+    assert_eq!(c.env_name_taken("fresh", None), None);
+}
+
+#[test]
+fn env_name_taken_sees_broken_env_file() {
+    let dir = sample_copy();
+    fs::write(dir.path().join("environments/mid.toml"), "= not toml").unwrap();
+    let c = Collection::load(dir.path()).unwrap();
+    assert_eq!(
+        c.env_name_taken("mid", None),
+        Some(EnvNameTaken::Environment)
+    );
+}
+
+#[test]
+fn env_name_taken_sees_orphan_secrets() {
+    let dir = sample_copy();
+    fs::create_dir_all(dir.path().join(".local/secrets")).unwrap();
+    fs::write(dir.path().join(".local/secrets/qa.toml"), "k = \"v\"\n").unwrap();
+    let c = Collection::load(dir.path()).unwrap();
+    assert_eq!(c.env_name_taken("QA", None), Some(EnvNameTaken::Leftovers));
+}
+
+#[test]
+fn env_name_taken_ignores_self() {
+    let dir = sample_copy();
+    let c = Collection::load(dir.path()).unwrap();
+    assert_eq!(c.env_name_taken("Local", Some("local")), None);
+}
+
+#[test]
+fn env_name_taken_ignores_a_directory_in_place_of_a_file() {
+    let dir = sample_copy();
+    fs::create_dir_all(dir.path().join(".local/secrets/dev.toml")).unwrap();
+    let c = Collection::load(dir.path()).unwrap();
+    assert_eq!(c.env_name_taken("dev", None), None);
 }

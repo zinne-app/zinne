@@ -180,6 +180,15 @@ pub enum SaveError {
     Io(#[from] io::Error),
 }
 
+/// What a proposed environment name collides with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EnvNameTaken {
+    /// An environment, loaded or not, already has the name.
+    Environment,
+    /// Only local secrets are left over from an earlier environment.
+    Leftovers,
+}
+
 #[derive(Clone, Debug)]
 pub struct Collection {
     pub root: PathBuf,
@@ -424,6 +433,73 @@ impl Collection {
         Ok(())
     }
 
+    /// Delete `environments/<name>.toml` (already gone is fine) and forget the
+    /// environment. Refused like [`Collection::save_collection_meta`].
+    pub fn remove_environment(&mut self, name: &str) -> io::Result<()> {
+        let rel = Collection::environment_file(name)?;
+        self.remove_tracked(&rel)?;
+        self.environments.retain(|e| e.name != name);
+        Ok(())
+    }
+
+    /// Delete `.local/secrets/<name>.toml` (already gone is fine) and forget
+    /// the secrets. Refused like [`Collection::save_collection_meta`].
+    pub fn remove_secrets(&mut self, name: &str) -> io::Result<()> {
+        let rel = Collection::secrets_file(name)?;
+        self.remove_tracked(&rel)?;
+        self.secrets.remove(name);
+        Ok(())
+    }
+
+    /// Rename an environment whose new name differs only in letter case, which
+    /// on a case-insensitive file system cannot be a plain rename onto an
+    /// existing name: each file goes through `<old>.renaming.tmp`. Refused
+    /// like [`Collection::save_collection_meta`], for both files before
+    /// either is touched.
+    pub fn rename_environment_case(&mut self, from: &str, to: &str) -> io::Result<()> {
+        let env_files = (
+            Collection::environment_file(from)?,
+            Collection::environment_file(to)?,
+        );
+        let secret_files = (
+            Collection::secrets_file(from)?,
+            Collection::secrets_file(to)?,
+        );
+        self.ensure_unchanged(&env_files.0)?;
+        self.ensure_unchanged(&secret_files.0)?;
+        self.rename_tracked(&env_files.0, &env_files.1)?;
+        self.rename_tracked(&secret_files.0, &secret_files.1)?;
+        if let Some(env) = self.environments.iter_mut().find(|e| e.name == from) {
+            env.name = to.to_string();
+        }
+        if let Some(vars) = self.secrets.remove(from) {
+            self.secrets.insert(to.to_string(), vars);
+        }
+        Ok(())
+    }
+
+    /// Whether `name` collides, ignoring case, with an environment or with
+    /// files of one that no longer loads. `ignoring` is an environment whose
+    /// own name and files do not count (a rename keeping its name).
+    pub fn env_name_taken(&self, name: &str, ignoring: Option<&str>) -> Option<EnvNameTaken> {
+        let same = |other: &str| other.to_lowercase() == name.to_lowercase();
+        let skipped = |other: &str| ignoring.is_some_and(|i| i == other);
+        let on_disk = |dir: &str| {
+            toml_stems(&self.root.join(dir))
+                .into_iter()
+                .any(|(stem, _)| same(&stem) && !skipped(&stem))
+        };
+        if self
+            .environments
+            .iter()
+            .any(|e| same(&e.name) && !skipped(&e.name))
+            || on_disk(ENVIRONMENTS_DIR)
+        {
+            return Some(EnvNameTaken::Environment);
+        }
+        on_disk(&format!("{LOCAL_DIR}/secrets")).then_some(EnvNameTaken::Leftovers)
+    }
+
     /// `environments/<name>.toml`; fails with `InvalidInput` for a bad name.
     pub fn environment_file(name: &str) -> io::Result<RelPath> {
         validate_env_name(name)?;
@@ -454,6 +530,34 @@ impl Collection {
             return Err(io::Error::other(ChangedOnDisk(rel.clone())));
         }
         Ok(existing)
+    }
+
+    /// Delete the file at `rel` and its fingerprint, after the changed-on-disk
+    /// check. A file that is already gone is fine.
+    fn remove_tracked(&mut self, rel: &RelPath) -> io::Result<()> {
+        self.ensure_unchanged(rel)?;
+        match fs::remove_file(rel.to_path(&self.root)) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+        self.fingerprints.remove(rel);
+        Ok(())
+    }
+
+    /// Move the file at `from` to `to` through a temporary name and move its
+    /// fingerprint. A file that does not exist is skipped.
+    fn rename_tracked(&mut self, from: &RelPath, to: &RelPath) -> io::Result<()> {
+        let (src, dest) = (from.to_path(&self.root), to.to_path(&self.root));
+        if !src.is_file() {
+            return Ok(());
+        }
+        let tmp = src.with_extension("renaming.tmp");
+        fs::rename(&src, &tmp)?;
+        fs::rename(&tmp, &dest)?;
+        if let Some(fp) = self.fingerprints.remove(from) {
+            self.fingerprints.insert(to.clone(), fp);
+        }
+        Ok(())
     }
 
     /// Write `contents` to `rel` and record the fingerprint of what was written.

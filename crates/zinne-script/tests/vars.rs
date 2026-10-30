@@ -62,6 +62,7 @@ fn runtime() -> RuntimeVars {
             ("dev".to_string(), map(&[("re", "runtime-dev")])),
             ("prod".to_string(), map(&[("re", "runtime-prod")])),
         ]),
+        ..Default::default()
     }
 }
 

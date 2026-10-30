@@ -1,7 +1,7 @@
 use std::fs;
 
 use tempfile::TempDir;
-use zinne_core::runtime::{RuntimeOp, RuntimeScope, RuntimeVars};
+use zinne_core::runtime::{ActiveEnvPref, RuntimeOp, RuntimeScope, RuntimeVars};
 
 fn state_path(dir: &TempDir) -> std::path::PathBuf {
     dir.path().join(".local").join("state.toml")
@@ -197,4 +197,42 @@ fn apply_unset_env_keeps_collection_value() {
     assert!(vars.apply(&[op(RuntimeScope::Env("local".into()), "a", None)]));
     assert_eq!(vars.collection["a"], "1");
     assert!(vars.env_vars("local").is_none());
+}
+
+#[test]
+fn active_env_round_trips_named_and_none() {
+    let dir = TempDir::new().unwrap();
+    let mut vars = RuntimeVars::default();
+    vars.set_env("local", "token", "A".into());
+    vars.active_env = Some(ActiveEnvPref::Named("staging".into()));
+    vars.save(dir.path()).unwrap();
+    let text = fs::read_to_string(state_path(&dir)).unwrap();
+    assert!(text.contains("active_env = \"staging\""), "{text}");
+    assert!(text.contains("[runtime.env.local]"), "{text}");
+    assert_eq!(
+        RuntimeVars::load(dir.path()).unwrap().active_env,
+        vars.active_env
+    );
+
+    vars.active_env = Some(ActiveEnvPref::NoEnvironment);
+    vars.save(dir.path()).unwrap();
+    let text = fs::read_to_string(state_path(&dir)).unwrap();
+    assert!(text.contains("active_env = \"\""), "{text}");
+    assert_eq!(
+        RuntimeVars::load(dir.path()).unwrap().active_env,
+        Some(ActiveEnvPref::NoEnvironment)
+    );
+
+    vars.active_env = None;
+    vars.save(dir.path()).unwrap();
+    let text = fs::read_to_string(state_path(&dir)).unwrap();
+    assert!(!text.contains("active_env"), "{text}");
+}
+
+#[test]
+fn missing_active_env_is_none() {
+    let dir = TempDir::new().unwrap();
+    fs::create_dir_all(dir.path().join(".local")).unwrap();
+    fs::write(state_path(&dir), "[runtime.collection]\nx = \"1\"\n").unwrap();
+    assert_eq!(RuntimeVars::load(dir.path()).unwrap().active_env, None);
 }

@@ -16,9 +16,19 @@ use crate::format::write::{Schema, reconcile, to_document};
 
 const STATE_FILE: &str = "state.toml";
 
+/// The environment remembered for a collection between sessions.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ActiveEnvPref {
+    Named(String),
+    /// Requests are sent with no environment.
+    NoEnvironment,
+}
+
 /// Runtime values: one set per environment plus a collection-wide set.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RuntimeVars {
+    /// The remembered active environment; `None` when never chosen.
+    pub active_env: Option<ActiveEnvPref>,
     pub collection: IndexMap<String, String>,
     pub env: IndexMap<String, IndexMap<String, String>>,
 }
@@ -41,6 +51,9 @@ pub struct RuntimeOp {
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 struct FileState {
+    /// `""` is [`ActiveEnvPref::NoEnvironment`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    active_env: Option<String>,
     #[serde(skip_serializing_if = "FileRuntime::is_empty")]
     runtime: FileRuntime,
 }
@@ -74,7 +87,12 @@ impl RuntimeVars {
             Err(e) => return Err(FormatError::new(format!("cannot read {STATE_FILE}: {e}"))),
         };
         let state: FileState = from_toml(&text)?;
+        let active_env = state.active_env.map(|n| match n.is_empty() {
+            true => ActiveEnvPref::NoEnvironment,
+            false => ActiveEnvPref::Named(n),
+        });
         Ok(RuntimeVars {
+            active_env,
             collection: state.runtime.collection,
             env: state.runtime.env,
         })
@@ -104,6 +122,10 @@ impl RuntimeVars {
             Err(e) => return Err(e),
         };
         let fresh = to_document(&FileState {
+            active_env: self.active_env.as_ref().map(|p| match p {
+                ActiveEnvPref::Named(n) => n.clone(),
+                ActiveEnvPref::NoEnvironment => String::new(),
+            }),
             runtime: FileRuntime {
                 collection: self.collection.clone(),
                 env: self.env.clone(),
@@ -183,14 +205,14 @@ impl RuntimeVars {
     }
 }
 
-/// Owns `runtime` and its whole subtree; any other top-level table is kept.
+/// Owns `active_env` and `runtime` with its whole subtree; any other top-level table is kept.
 /// An empty table equals the key being absent.
 struct StateSchema;
 
 impl Schema for StateSchema {
     fn owns(&self, path: &[&str], key: &str) -> bool {
         match path {
-            [] => key == "runtime",
+            [] => key == "runtime" || key == "active_env",
             _ => path[0] == "runtime",
         }
     }
