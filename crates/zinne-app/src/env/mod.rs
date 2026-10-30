@@ -1,6 +1,8 @@
-//! Environments: the switcher in the top bar and the variables editor.
+//! Environments: the switcher in the top bar and the Environments dialog
+//! (its scope list and variables editor).
 
 pub mod editor;
+pub mod list;
 pub mod switcher;
 
 use zinne_workspace::workspace::{CollectionId, Workspace};

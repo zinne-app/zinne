@@ -13,6 +13,7 @@ use tempfile::TempDir;
 use zinne_app::actions::{default_key, keymap};
 use zinne_app::cookies::CookiesView;
 use zinne_app::env::editor::{EnvEditor, EnvRowView};
+use zinne_app::env::list::EnvListRow;
 use zinne_app::env::switcher::EnvSwitcher;
 use zinne_app::model::{ModelEvent, RunnerGlobal, WorkspaceModel};
 use zinne_app::palette::{Situation, applies};
@@ -502,7 +503,7 @@ fn toggle_secret_moves_value(cx: &mut TestAppContext) {
     assert!(read(&s, "environments/local.toml").contains("dev@example.com"));
     assert!(!read(&s, ".local/secrets/local.toml").contains("dev@example.com"));
     // The collection scope has no secrets.
-    click(&mut s, ("env-scope", 0usize));
+    click(&mut s, ("env-row", 0usize));
     assert!(label(&mut s, ("env-secret", 0usize)).is_none());
 }
 
@@ -526,7 +527,7 @@ fn clear_runtime_values_command(cx: &mut TestAppContext) {
 
     // The editor's button clears the environment it shows.
     press(&mut s, CommandId::EditEnvironment);
-    click(&mut s, ("env-scope", 2usize));
+    click(&mut s, ("env-row", 2usize));
     assert_eq!(
         label(&mut s, "clear-runtime").as_deref(),
         Some("Clear Runtime Values")
@@ -561,11 +562,8 @@ fn palette_dispatches_env_commands(cx: &mut TestAppContext) {
         gpui_kit::px(960.),
         "Environments is L"
     );
-    // The scopes are one segmented control.
-    assert!(
-        s.vcx
-            .update(|window, _| window.try_find("env-scopes").is_some())
-    );
+    // The scopes are a list on the left.
+    assert_eq!(label(&mut s, "env-list").as_deref(), Some("Environments"));
     // Done closes it.
     s.vcx.update(|window, cx| {
         window.render_frame(cx);
@@ -860,7 +858,7 @@ fn add_row_secret_goes_straight_to_the_secrets_file(cx: &mut TestAppContext) {
     // The toggle resets for the next variable.
     assert!(!s.vcx.update(|_, cx| editor.read(cx).add_value_masked(cx)));
     // The collection scope has no secrets, so no toggle.
-    click(&mut s, ("env-scope", 0usize));
+    click(&mut s, ("env-row", 0usize));
     assert!(label(&mut s, ("env-add-secret", 0usize)).is_none());
 }
 
@@ -876,4 +874,113 @@ fn add_row_rejects_an_existing_name(cx: &mut TestAppContext) {
         label(&mut s, "notification-message").as_deref(),
         Some("email already exists")
     );
+}
+
+fn list_rows(s: &mut Setup) -> Vec<EnvListRow> {
+    let editor = editor(s);
+    s.vcx.update(|_, cx| editor.read(cx).list_rows(cx))
+}
+
+#[gpui_kit::test]
+fn list_shows_collection_then_environments_in_order(cx: &mut TestAppContext) {
+    let mut s = open(cx, "", false);
+    press(&mut s, CommandId::EditEnvironment);
+    let env = |name: &str| VarScope::Environment(name.into());
+    assert_eq!(
+        list_rows(&mut s),
+        [
+            EnvListRow {
+                scope: VarScope::Collection,
+                active: false,
+                selected: false,
+            },
+            EnvListRow {
+                scope: env("local"),
+                active: true,
+                selected: true,
+            },
+            EnvListRow {
+                scope: env("staging"),
+                active: false,
+                selected: false,
+            },
+        ]
+    );
+    assert_eq!(label(&mut s, ("env-row", 1usize)).as_deref(), Some("local"));
+    assert!(label(&mut s, "env-add-env").is_some());
+    // The ⋯ is on the selected environment only; `Collection` has none.
+    assert!(label(&mut s, ("env-row-more", 1usize)).is_some());
+    assert!(label(&mut s, ("env-row-more", 0usize)).is_none());
+    assert!(label(&mut s, ("env-row-more", 2usize)).is_none());
+}
+
+#[gpui_kit::test]
+fn selecting_a_row_shows_its_variables_without_changing_active(cx: &mut TestAppContext) {
+    let mut s = open(cx, OVERRIDES, false);
+    press(&mut s, CommandId::EditEnvironment);
+    click(&mut s, ("env-row", 2usize));
+    let selected: Vec<_> = list_rows(&mut s)
+        .into_iter()
+        .filter(|r| r.selected)
+        .map(|r| r.scope)
+        .collect();
+    assert_eq!(selected, [VarScope::Environment("staging".into())]);
+    let names: Vec<_> = rows(&mut s).into_iter().map(|r| r.name).collect();
+    let c = s.c;
+    let expected: Vec<_> = s.model.read_with(s.vcx, |m, _| {
+        m.ws.env_rows(c, &VarScope::Environment("staging".into()))
+            .into_iter()
+            .map(|r| r.name)
+            .collect()
+    });
+    assert!(!expected.is_empty());
+    assert_eq!(names, expected);
+    assert_eq!(active_env(&mut s).as_deref(), Some("local"));
+
+    click(&mut s, ("env-row", 0usize));
+    let editor = editor(&mut s);
+    let scope = s.vcx.update(|_, cx| editor.read(cx).scope().clone());
+    assert_eq!(scope, VarScope::Collection);
+    assert_eq!(active_env(&mut s).as_deref(), Some("local"));
+}
+
+#[gpui_kit::test]
+fn list_shows_empty_line_without_environments(cx: &mut TestAppContext) {
+    let mut s = open(cx, "", false);
+    for name in ["local", "staging"] {
+        fs::remove_file(s.dir.path().join(format!("environments/{name}.toml"))).unwrap();
+    }
+    let c = s.c;
+    s.model
+        .update(s.vcx, |m, cx| m.queue_reload(c, Vec::new(), cx));
+    s.vcx.run_until_parked();
+    press(&mut s, CommandId::EditEnvironment);
+    let scopes: Vec<_> = list_rows(&mut s).into_iter().map(|r| r.scope).collect();
+    assert_eq!(scopes, [VarScope::Collection]);
+    assert_eq!(
+        label(&mut s, "env-list-empty").as_deref(),
+        Some("No environments yet")
+    );
+    assert!(label(&mut s, "env-add-env").is_some());
+}
+
+#[gpui_kit::test]
+fn selecting_a_row_applies_what_was_typed_to_the_scope_it_was_typed_in(cx: &mut TestAppContext) {
+    let mut s = open(cx, "", false);
+    press(&mut s, CommandId::EditEnvironment);
+    let (ix, _) = row(&mut s, "email");
+    type_value(&mut s, ix, "typed@x");
+    click(&mut s, ("env-row", 2usize));
+    assert!(read(&s, "environments/local.toml").contains("typed@x"));
+    assert!(!read(&s, "environments/staging.toml").contains("typed@x"));
+
+    let editor = editor(&mut s);
+    s.vcx
+        .update(|window, cx| editor.update(cx, |e, cx| e.focus_add_name(window, cx)));
+    s.vcx.update(|window, cx| window.render_frame(cx));
+    s.vcx.simulate_input("region");
+    s.vcx.run_until_parked();
+    click(&mut s, ("env-row", 0usize));
+    assert!(read(&s, "environments/staging.toml").contains("region"));
+    assert!(!read(&s, "collection.toml").contains("region"));
 }

@@ -1,12 +1,12 @@
-//! The variables editor dialog: one scope at a time (the collection or an
-//! environment), a row per variable, and an add row at the bottom (with a
-//! Secret box for an environment; a name already listed is refused). Edits
-//! apply when a field loses focus or on Enter, through the model's disk-op
-//! queue, so files are written off the UI thread.
+//! The Environments dialog: the scope list on the left (see [`super::list`])
+//! and, on the right, the selected scope's variables: a row per variable, and
+//! an add row at the bottom (with a Secret box for an environment; a name
+//! already listed is refused). Edits apply when a field loses focus or on
+//! Enter, through the model's disk-op queue, so files are written off the UI
+//! thread.
 
 use crate::ui::dialog::{DialogSize, done_footer};
 use crate::ui::empty::empty_state;
-use crate::ui::segmented::{segment, segmented};
 use std::cell::Cell;
 
 use gpui_kit::base::actions::Confirm;
@@ -16,9 +16,9 @@ use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription,
-    TestSupportExt as _, Window, div, prelude::FluentBuilder as _, px,
+    App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _,
+    Subscription, TestSupportExt as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use zinne_workspace::env_edit::{EnvEdit, EnvRow, VarScope};
 use zinne_workspace::sent_mask::MASK;
@@ -69,10 +69,14 @@ struct RowInput {
 }
 
 pub struct EnvEditor {
-    model: Entity<WorkspaceModel>,
-    c: CollectionId,
-    scopes: Vec<VarScope>,
-    scope: usize,
+    pub(super) model: Entity<WorkspaceModel>,
+    pub(super) c: CollectionId,
+    pub(super) scopes: Vec<VarScope>,
+    /// The selected scope, an index into `scopes`.
+    pub(super) scope: usize,
+    /// The list row under the mouse.
+    pub(super) hovered: Option<usize>,
+    pub(super) list_focus: FocusHandle,
     /// The scope's variables in the workspace, and an input per row.
     data: Vec<EnvRow>,
     inputs: Vec<RowInput>,
@@ -138,6 +142,8 @@ impl EnvEditor {
             c,
             scopes,
             scope,
+            hovered: None,
+            list_focus: cx.focus_handle(),
             data: Vec::new(),
             inputs: Vec::new(),
             add_name,
@@ -209,12 +215,33 @@ impl EnvEditor {
         }
     }
 
-    fn select_scope(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if ix < self.scopes.len() && ix != self.scope {
-            self.scope = ix;
-            self.set_add_secret(false, window, cx);
-            self.sync(window, cx);
+    /// Show `scope`'s variables; the active environment is unchanged. What
+    /// was typed for the scope shown so far is applied to it first. False
+    /// when `scope` is not listed, or the add row holds a name that is taken
+    /// (its error is shown and the scope stays).
+    pub fn select(
+        &mut self,
+        scope: &VarScope,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(ix) = self.scopes.iter().position(|s| s == scope) else {
+            return false;
+        };
+        if ix == self.scope {
+            return true;
         }
+        let names: Vec<_> = self.inputs.iter().map(|i| i.name.clone()).collect();
+        for name in names {
+            self.apply_value(&name, cx);
+        }
+        if !self.add_variable(false, window, cx) {
+            return false;
+        }
+        self.scope = ix;
+        self.set_add_secret(false, window, cx);
+        self.sync(window, cx);
+        true
     }
 
     /// Rebuild the rows when the collection or the scope changed. A row keeps
@@ -321,23 +348,30 @@ impl EnvEditor {
             && ![&self.add_name, &self.add_value]
                 .iter()
                 .any(|i| i.focus_handle(cx).is_focused(window));
-        if !(leaving || matches!(event, InputEvent::PressEnter { .. })) {
-            return;
+        let enter = matches!(event, InputEvent::PressEnter { .. });
+        if leaving || enter {
+            self.add_variable(enter, window, cx);
         }
+    }
+
+    /// Add the add row's variable to the scope shown, if a name is typed;
+    /// with `refocus`, put the focus back in the name field. False when the
+    /// name is taken.
+    fn add_variable(&mut self, refocus: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let name = self.add_name.read(cx).value().trim().to_string();
         if name.is_empty() {
-            return;
+            return true;
         }
         // Never silently overwrite: the row above is where it is edited.
         if self.data.iter().any(|r| r.name == name) {
             window.push_notification(error_note(format!("{name} already exists")), cx);
-            return;
+            return false;
         }
         let value = self.add_value.read(cx).value().to_string();
         for input in [&self.add_name, &self.add_value] {
             input.update(cx, |s, cx| s.set_value("", window, cx));
         }
-        if matches!(event, InputEvent::PressEnter { .. }) {
+        if refocus {
             self.add_name.focus_handle(cx).focus(window, cx);
         }
         let edit = match self.env() {
@@ -350,6 +384,7 @@ impl EnvEditor {
         };
         self.set_add_secret(false, window, cx);
         self.queue(edit, cx);
+        true
     }
 
     fn toggle_reveal(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -489,22 +524,6 @@ impl EnvEditor {
 
 impl Render for EnvEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let scopes = self
-            .scopes
-            .iter()
-            .enumerate()
-            .map(|(ix, scope)| {
-                let label = match scope {
-                    VarScope::Collection => "Collection".to_string(),
-                    VarScope::Environment(env) => env.clone(),
-                };
-                div().id(("env-scope", ix)).test_support().child(
-                    segment("scope", label, ix == self.scope, cx).on_click(
-                        cx.listener(move |this, _, window, cx| this.select_scope(ix, window, cx)),
-                    ),
-                )
-            })
-            .collect::<Vec<_>>();
         let rows: Vec<_> = (0..self.data.len())
             .map(|ix| self.render_row(ix, cx))
             .collect();
@@ -524,18 +543,19 @@ impl Render for EnvEditor {
                 ))
                 .child(div().text_xs().child("Secret"))
         });
-        v_flex()
-            .id("env-editor")
-            .test_support()
-            // Enter in a field applies it; it must not also close the dialog.
-            .on_action(|_: &Confirm, _, _| {})
+        let list = self.render_list(cx);
+        let vars = v_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
             .gap_3()
-            .child(h_flex().child(segmented("env-scopes", cx).children(scopes)))
+            .p_3()
             .child(
                 v_flex()
                     .id("env-rows")
+                    .flex_1()
+                    .min_h_0()
                     .gap_1()
-                    .max_h(px(420.))
                     .overflow_y_scroll()
                     .when(rows.is_empty(), |el| {
                         el.child(empty_state(
@@ -572,6 +592,18 @@ impl Render for EnvEditor {
                             })),
                     ),
                 ),
-            )
+            );
+        h_flex()
+            .id("env-editor")
+            .test_support()
+            // Enter in a field applies it; it must not also close the dialog.
+            .on_action(|_: &Confirm, _, _| {})
+            .h(px(480.))
+            .border_1()
+            .border_color(cx.theme().border)
+            .rounded(cx.theme().radius)
+            .overflow_hidden()
+            .child(list)
+            .child(vars)
     }
 }
