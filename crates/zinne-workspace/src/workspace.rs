@@ -153,6 +153,8 @@ pub enum WorkspaceError {
     #[error("the collection changed while editing variables; reloading it from disk")]
     StaleEnvEdit,
     #[error(transparent)]
+    EnvName(#[from] crate::env_edit::EnvNameError),
+    #[error(transparent)]
     OpenApi(#[from] zinne_openapi::OpenApiError),
     /// Apply's pre-check found files that differ from the preview; nothing
     /// was written. The app reloads the collection.

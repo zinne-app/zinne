@@ -6,7 +6,7 @@ use std::path::Path;
 use tempfile::TempDir;
 use zinne_core::collection::RelPath;
 use zinne_core::vars::VarSource;
-use zinne_workspace::env_edit::{EnvEdit, VarScope};
+use zinne_workspace::env_edit::{EnvEdit, EnvNameError, VarScope, duplicate_name};
 use zinne_workspace::settings::Settings;
 use zinne_workspace::workspace::{CollectionId, TabId, Workspace, WorkspaceError};
 
@@ -24,6 +24,18 @@ fn setup() -> (TempDir, Workspace, CollectionId) {
     let dir = TempDir::new().unwrap();
     common::copy_fixture(dir.path());
     fs::write(dir.path().join(".local/state.toml"), STATE).unwrap();
+    let mut ws = Workspace::new(Settings::default());
+    let c = ws.open_collection(dir.path()).unwrap();
+    ws.set_active_env(c, Some("local".to_string()));
+    (dir, ws, c)
+}
+
+/// `setup` with a runtime table for `qa`, an environment with no files.
+fn setup_with_qa_runtime() -> (TempDir, Workspace, CollectionId) {
+    let dir = TempDir::new().unwrap();
+    common::copy_fixture(dir.path());
+    let state = format!("{STATE}\n[runtime.env.qa]\nx = \"1\"\n");
+    fs::write(dir.path().join(".local/state.toml"), state).unwrap();
     let mut ws = Workspace::new(Settings::default());
     let c = ws.open_collection(dir.path()).unwrap();
     ws.set_active_env(c, Some("local".to_string()));
@@ -445,4 +457,254 @@ fn add_secret_never_writes_the_value_to_the_env_file() {
     let key = rows.iter().find(|r| r.name == "apiKey").unwrap();
     assert!(key.secret);
     assert_eq!(key.value, "s3cr3t-value");
+}
+
+fn add(name: &str) -> EnvEdit {
+    EnvEdit::AddEnvironment { name: name.into() }
+}
+
+fn order(ws: &Workspace, c: CollectionId) -> Vec<String> {
+    ws.collection(c).unwrap().collection.environment_order()
+}
+
+fn name_err(r: Result<(), WorkspaceError>) -> EnvNameError {
+    match r {
+        Err(WorkspaceError::EnvName(e)) => e,
+        other => panic!("expected an EnvName error, got {other:?}"),
+    }
+}
+
+fn fingerprint(
+    ws: &Workspace,
+    c: CollectionId,
+    rel: &str,
+) -> Option<zinne_core::collection::Fingerprint> {
+    ws.collection(c)
+        .unwrap()
+        .collection
+        .fingerprint(&RelPath::from(rel))
+}
+
+#[test]
+fn add_environment_writes_empty_file_and_order() {
+    let (dir, mut ws, c) = setup();
+    ws.apply_env_edit(c, add("qa")).unwrap();
+    assert!(dir.path().join("environments/qa.toml").is_file());
+    assert!(
+        read(dir.path(), "collection.toml")
+            .contains(r#"environments = ["local", "staging", "qa"]"#)
+    );
+    assert_eq!(order(&ws, c), ["local", "staging", "qa"]);
+    assert_eq!(
+        ws.collection(c).unwrap().active_env.as_deref(),
+        Some("local")
+    );
+}
+
+#[test]
+fn add_environment_trims_and_validates() {
+    let (dir, mut ws, c) = setup();
+    assert_eq!(
+        name_err(ws.apply_env_edit(c, add("  "))),
+        EnvNameError::Empty
+    );
+    assert_eq!(
+        name_err(ws.apply_env_edit(c, add(".x"))),
+        EnvNameError::Invalid
+    );
+    assert_eq!(
+        name_err(ws.apply_env_edit(c, add("a/b"))),
+        EnvNameError::Invalid
+    );
+    let taken = name_err(ws.apply_env_edit(c, add(" Local ")));
+    assert_eq!(taken, EnvNameError::Taken("Local".into()));
+    assert_eq!(
+        taken.to_string(),
+        "An environment named “Local” already exists."
+    );
+    assert_eq!(EnvNameError::Empty.to_string(), "Enter a name.");
+    assert_eq!(
+        EnvNameError::Invalid.to_string(),
+        "Names can't contain / or \\ or start with a dot."
+    );
+    assert!(!read(dir.path(), "collection.toml").contains("environments"));
+}
+
+#[test]
+fn add_over_orphan_secrets_is_leftovers_then_remove_clears_them() {
+    let (dir, mut ws, c) = setup_with_qa_runtime();
+    fs::write(dir.path().join(".local/secrets/qa.toml"), "k = \"v\"\n").unwrap();
+    ws.reload_collection(c).unwrap();
+    assert!(ws.collection(c).unwrap().runtime.env_vars("qa").is_some());
+
+    let err = name_err(ws.apply_env_edit(c, add("qa")));
+    assert_eq!(err, EnvNameError::Leftovers("qa".into()));
+    assert_eq!(
+        err.to_string(),
+        "Leftover files for “qa” exist from an earlier environment."
+    );
+
+    ws.apply_env_edit(c, EnvEdit::RemoveLeftovers { name: "qa".into() })
+        .unwrap();
+    assert!(!dir.path().join(".local/secrets/qa.toml").exists());
+    assert!(ws.collection(c).unwrap().runtime.env_vars("qa").is_none());
+    ws.apply_env_edit(c, add("qa")).unwrap();
+    assert!(dir.path().join("environments/qa.toml").is_file());
+}
+
+#[test]
+fn remove_leftovers_never_deletes_env_file() {
+    let (dir, mut ws, c) = setup();
+    let before = read(dir.path(), "environments/local.toml");
+    let err = name_err(ws.apply_env_edit(
+        c,
+        EnvEdit::RemoveLeftovers {
+            name: "local".into(),
+        },
+    ));
+    assert!(matches!(err, EnvNameError::Taken(_)));
+    assert_eq!(read(dir.path(), "environments/local.toml"), before);
+    assert!(dir.path().join(".local/secrets/local.toml").is_file());
+}
+
+#[test]
+fn add_over_broken_env_file_is_taken() {
+    let dir = TempDir::new().unwrap();
+    common::copy_fixture(dir.path());
+    fs::write(dir.path().join("environments/qa.toml"), "not = [toml").unwrap();
+    let mut ws = Workspace::new(Settings::default());
+    let c = ws.open_collection(dir.path()).unwrap();
+    assert!(matches!(
+        name_err(ws.apply_env_edit(c, add("QA"))),
+        EnvNameError::Taken(_)
+    ));
+    assert_eq!(read(dir.path(), "environments/qa.toml"), "not = [toml");
+}
+
+#[test]
+fn add_clears_stale_runtime_table() {
+    let (dir, mut ws, c) = setup_with_qa_runtime();
+    assert!(ws.collection(c).unwrap().runtime.env_vars("qa").is_some());
+    ws.apply_env_edit(c, add("qa")).unwrap();
+    assert!(ws.collection(c).unwrap().runtime.env_vars("qa").is_none());
+    assert!(!read(dir.path(), ".local/state.toml").contains("runtime.env.qa"));
+}
+
+#[test]
+fn duplicate_copies_vars_and_secrets_not_runtime() {
+    let (dir, mut ws, c) = setup();
+    let secrets = read(dir.path(), ".local/secrets/local.toml");
+    ws.apply_env_edit(
+        c,
+        EnvEdit::DuplicateEnvironment {
+            from: "local".into(),
+            to: "local copy".into(),
+        },
+    )
+    .unwrap();
+    let scope = VarScope::Environment("local copy".into());
+    let rows = |s: &VarScope| {
+        ws.env_rows(c, s)
+            .into_iter()
+            .map(|r| (r.name, r.value, r.secret))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(rows(&scope), rows(&local()));
+    assert_eq!(read(dir.path(), ".local/secrets/local copy.toml"), secrets);
+    assert!(
+        ws.collection(c)
+            .unwrap()
+            .runtime
+            .env_vars("local copy")
+            .is_none()
+    );
+    assert!(
+        ws.collection(c)
+            .unwrap()
+            .runtime
+            .env_vars("local")
+            .is_some()
+    );
+    assert_eq!(order(&ws, c), ["local", "local copy", "staging"]);
+    assert_eq!(
+        ws.collection(c).unwrap().active_env.as_deref(),
+        Some("local")
+    );
+}
+
+#[test]
+fn duplicate_name_skips_taken() {
+    let (_dir, mut ws, c) = setup();
+    let name = |ws: &Workspace| duplicate_name(&ws.collection(c).unwrap().collection, "local");
+    assert_eq!(name(&ws), "local copy");
+    ws.apply_env_edit(c, add("local copy")).unwrap();
+    assert_eq!(name(&ws), "local copy 2");
+    ws.apply_env_edit(c, add("Local Copy 2")).unwrap();
+    assert_eq!(name(&ws), "local copy 3");
+}
+
+#[test]
+fn move_environment_rewrites_order_only() {
+    let (dir, mut ws, c) = setup();
+    let local_fp = fingerprint(&ws, c, "environments/local.toml");
+    let staging_fp = fingerprint(&ws, c, "environments/staging.toml");
+    ws.apply_env_edit(
+        c,
+        EnvEdit::MoveEnvironment {
+            name: "staging".into(),
+            to_index: 0,
+        },
+    )
+    .unwrap();
+    assert_eq!(order(&ws, c), ["staging", "local"]);
+    assert!(read(dir.path(), "collection.toml").contains(r#"environments = ["staging", "local"]"#));
+    assert_eq!(fingerprint(&ws, c, "environments/local.toml"), local_fp);
+    assert_eq!(fingerprint(&ws, c, "environments/staging.toml"), staging_fp);
+    assert_eq!(
+        ws.collection(c).unwrap().active_env.as_deref(),
+        Some("local")
+    );
+}
+
+#[test]
+fn order_write_keeps_broken_env_in_place() {
+    let dir = TempDir::new().unwrap();
+    common::copy_fixture(dir.path());
+    fs::write(dir.path().join("environments/qa.toml"), "not = [toml").unwrap();
+    let meta = read(dir.path(), "collection.toml");
+    let meta = format!("environments = [\"local\", \"qa\", \"staging\"]\n{meta}");
+    fs::write(dir.path().join("collection.toml"), meta).unwrap();
+    let mut ws = Workspace::new(Settings::default());
+    let c = ws.open_collection(dir.path()).unwrap();
+    assert_eq!(order(&ws, c), ["local", "qa", "staging"]);
+    ws.apply_env_edit(
+        c,
+        EnvEdit::MoveEnvironment {
+            name: "staging".into(),
+            to_index: 0,
+        },
+    )
+    .unwrap();
+    assert!(
+        read(dir.path(), "collection.toml")
+            .contains(r#"environments = ["staging", "local", "qa"]"#)
+    );
+    assert_eq!(read(dir.path(), "environments/qa.toml"), "not = [toml");
+}
+
+#[test]
+fn add_over_external_change_is_refused() {
+    let (dir, mut ws, c) = setup();
+    let file = dir.path().join("collection.toml");
+    fs::write(
+        &file,
+        read(dir.path(), "collection.toml") + "# edited elsewhere\n",
+    )
+    .unwrap();
+    let err = ws.apply_env_edit(c, add("qa")).unwrap_err();
+    assert!(
+        matches!(&err, WorkspaceError::ChangedOnDisk(p) if p.as_str() == "collection.toml"),
+        "{err:?}"
+    );
+    assert!(!dir.path().join("environments/qa.toml").exists());
 }

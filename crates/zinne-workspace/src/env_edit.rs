@@ -5,7 +5,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use indexmap::IndexMap;
-use zinne_core::collection::{Collection, RelPath};
+use zinne_core::collection::{Collection, EnvNameTaken, RelPath};
 use zinne_core::format::meta::{CollectionMeta, Environment};
 use zinne_core::runtime::RuntimeVars;
 use zinne_core::vars::{VarContext, VarSource, var_refs};
@@ -38,6 +38,57 @@ pub struct VarChip {
     /// The active environment declares the name secret, so the UI masks its
     /// value whichever layer resolved it.
     pub secret: bool,
+}
+
+/// Why a proposed environment name is refused; `Display` is the copy the UI
+/// shows under the name field.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum EnvNameError {
+    #[error("Enter a name.")]
+    Empty,
+    #[error("Names can't contain / or \\ or start with a dot.")]
+    Invalid,
+    /// An environment already has the name, ignoring case.
+    #[error("An environment named “{0}” already exists.")]
+    Taken(String),
+    /// Only local secrets of an earlier environment have the name.
+    #[error("Leftover files for “{0}” exist from an earlier environment.")]
+    Leftovers(String),
+}
+
+/// `name` trimmed, once it is a usable name for an environment other than
+/// `ignoring`.
+fn checked_env_name(
+    col: &Collection,
+    name: &str,
+    ignoring: Option<&str>,
+) -> Result<String, EnvNameError> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(EnvNameError::Empty);
+    }
+    if Collection::environment_file(name).is_err() {
+        return Err(EnvNameError::Invalid);
+    }
+    match col.env_name_taken(name, ignoring) {
+        Some(EnvNameTaken::Environment) => Err(EnvNameError::Taken(name.to_string())),
+        Some(EnvNameTaken::Leftovers) => Err(EnvNameError::Leftovers(name.to_string())),
+        None => Ok(name.to_string()),
+    }
+}
+
+/// The default name for a copy of `source`: `<source> copy`, or the first
+/// free `<source> copy N` from 2.
+pub fn duplicate_name(col: &Collection, source: &str) -> String {
+    let free = |name: &str| col.env_name_taken(name, None).is_none();
+    let first = format!("{source} copy");
+    if free(&first) {
+        return first;
+    }
+    (2..)
+        .map(|n| format!("{source} copy {n}"))
+        .find(|name| free(name))
+        .expect("an unbounded range has a free name")
 }
 
 fn unknown_env(name: &str) -> WorkspaceError {
@@ -196,6 +247,10 @@ impl Workspace {
     }
 
     /// Run `edit` start to finish on the calling thread.
+    pub fn apply_env_edit(&mut self, c: CollectionId, edit: EnvEdit) -> Result<(), WorkspaceError> {
+        self.env_edit(c, edit)
+    }
+
     fn env_edit(&mut self, c: CollectionId, edit: EnvEdit) -> Result<(), WorkspaceError> {
         let done = self.begin_env_edit(c, edit)?.run();
         let (result, save) = self.finish_env_edit(done);
@@ -362,6 +417,26 @@ pub enum EnvEdit {
     ClearRuntime {
         env: Option<String>,
     },
+    /// Create an empty environment, last in the order.
+    AddEnvironment {
+        name: String,
+    },
+    /// Copy `from`'s variables and secrets (not its runtime values) to a new
+    /// environment `to`, placed right after `from`.
+    DuplicateEnvironment {
+        from: String,
+        to: String,
+    },
+    /// Move `name` to `to_index` of [`Collection::environment_order`].
+    MoveEnvironment {
+        name: String,
+        to_index: usize,
+    },
+    /// Delete the local secrets and runtime values of an environment that no
+    /// longer loads. Never touches an environment file.
+    RemoveLeftovers {
+        name: String,
+    },
 }
 
 /// One file an edit writes, in order.
@@ -370,6 +445,10 @@ enum EnvWrite {
     Meta(CollectionMeta),
     Env(Environment),
     Secrets(String, IndexMap<String, String>),
+    /// Planned by the delete edit.
+    #[allow(dead_code)]
+    RemoveEnv(String),
+    RemoveSecrets(String),
 }
 
 impl EnvWrite {
@@ -378,7 +457,10 @@ impl EnvWrite {
         match self {
             EnvWrite::Meta(_) => Ok(RelPath::from("collection.toml")),
             EnvWrite::Env(env) => Collection::environment_file(&env.name),
-            EnvWrite::Secrets(env, _) => Collection::secrets_file(env),
+            EnvWrite::RemoveEnv(env) => Collection::environment_file(env),
+            EnvWrite::Secrets(env, _) | EnvWrite::RemoveSecrets(env) => {
+                Collection::secrets_file(env)
+            }
         }
     }
 
@@ -387,6 +469,8 @@ impl EnvWrite {
             EnvWrite::Meta(meta) => col.save_collection_meta(meta),
             EnvWrite::Env(env) => col.save_environment(env),
             EnvWrite::Secrets(env, vars) => col.save_secrets(env, vars),
+            EnvWrite::RemoveEnv(env) => col.remove_environment(env),
+            EnvWrite::RemoveSecrets(env) => col.remove_secrets(env),
         }
     }
 }
@@ -468,6 +552,14 @@ impl EnvEditDone {
     }
 }
 
+/// `collection.toml`'s meta with the environment `order` replaced.
+fn meta_with_order(col: &Collection, order: Vec<String>) -> CollectionMeta {
+    CollectionMeta {
+        environments: order,
+        ..col.meta.clone()
+    }
+}
+
 /// The files `edit` writes and the runtime values it then drops, worked out
 /// from `col` as it is now.
 fn plan(
@@ -528,6 +620,64 @@ fn plan(
         }
         EnvEdit::ClearRuntime { env } => {
             return Ok((Vec::new(), Some(RuntimeClear::All { env })));
+        }
+        EnvEdit::AddEnvironment { name } => {
+            let name = checked_env_name(col, &name, None)?;
+            let mut order = col.environment_order();
+            order.push(name.clone());
+            let writes = vec![
+                EnvWrite::Env(Environment {
+                    name: name.clone(),
+                    vars: IndexMap::new(),
+                    secret_names: Vec::new(),
+                }),
+                EnvWrite::Meta(meta_with_order(col, order)),
+            ];
+            return Ok((writes, Some(RuntimeClear::All { env: Some(name) })));
+        }
+        EnvEdit::DuplicateEnvironment { from, to } => {
+            let source = environment(&from)?;
+            let to = checked_env_name(col, &to, None)?;
+            let mut order = col.environment_order();
+            let at = order
+                .iter()
+                .position(|n| *n == from)
+                .map_or(order.len(), |i| i + 1);
+            order.insert(at, to.clone());
+            let mut writes = vec![EnvWrite::Env(Environment {
+                name: to.clone(),
+                ..source
+            })];
+            if let Some(secrets) = col.secrets.get(&from) {
+                writes.push(EnvWrite::Secrets(to.clone(), secrets.clone()));
+            }
+            writes.push(EnvWrite::Meta(meta_with_order(col, order)));
+            return Ok((writes, Some(RuntimeClear::All { env: Some(to) })));
+        }
+        EnvEdit::MoveEnvironment { name, to_index } => {
+            let mut order = col.environment_order();
+            let from = order
+                .iter()
+                .position(|n| *n == name)
+                .ok_or_else(|| unknown_env(&name))?;
+            let moved = order.remove(from);
+            order.insert(to_index.min(order.len()), moved);
+            if order == col.environment_order() {
+                return Ok((Vec::new(), None));
+            }
+            return Ok((vec![EnvWrite::Meta(meta_with_order(col, order))], None));
+        }
+        EnvEdit::RemoveLeftovers { name } => {
+            let name = name.trim().to_string();
+            // Only secrets-only leftovers may go: an environment file never.
+            match checked_env_name(col, &name, None) {
+                Ok(_) | Err(EnvNameError::Leftovers(_)) => {}
+                Err(e) => return Err(e.into()),
+            }
+            let clear = RuntimeClear::All {
+                env: Some(name.clone()),
+            };
+            return Ok((vec![EnvWrite::RemoveSecrets(name)], Some(clear)));
         }
     };
     let (writes, env) = match scope {
