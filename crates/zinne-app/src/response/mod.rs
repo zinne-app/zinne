@@ -438,7 +438,7 @@ impl ResponseDock {
         let warning = cx.theme().warning;
         let muted = cx.theme().muted_foreground;
         let viewing = shown.viewing.as_ref().map(|(_, time)| {
-            let text = format!("Send from {time} · Back to latest");
+            let text = format!("Viewing send from {time} · Back to Latest");
             h_flex()
                 .id("history-viewing")
                 .aria_label(SharedString::from(text))
@@ -447,11 +447,11 @@ impl ResponseDock {
                 .px_2()
                 .text_sm()
                 .text_color(muted)
-                .child(format!("Send from {time} ·"))
+                .child(format!("Viewing send from {time} ·"))
                 .child(
                     div().id("history-back").test_support().child(
                         Button::new("history-back-button")
-                            .label("Back to latest")
+                            .label("Back to Latest")
                             .small()
                             .on_click(cx.listener(|this, _, _, cx| this.back_to_latest(cx))),
                     ),

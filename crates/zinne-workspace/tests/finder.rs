@@ -114,3 +114,25 @@ fn finder_no_duplicate_hits() {
     paths.dedup();
     assert_eq!(paths.len(), n, "{paths:?}");
 }
+
+#[test]
+fn palette_finds_renamed_commands() {
+    for (query, id) in [
+        ("cookies", CommandId::ShowCookies),
+        ("environments", CommandId::EditEnvironment),
+        ("back to latest", CommandId::BackToLatest),
+    ] {
+        assert_eq!(match_commands(query)[0].0, id, "{query}");
+    }
+    let titles: Vec<&str> = COMMANDS.iter().map(|c| c.title).collect();
+    for title in [
+        "Save As…",
+        "Open Collection…",
+        "Edit Environments…",
+        "Cookies…",
+        "Clear All History…",
+        "Back to Latest",
+    ] {
+        assert!(titles.contains(&title), "{title}");
+    }
+}

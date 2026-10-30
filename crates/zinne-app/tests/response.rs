@@ -235,7 +235,7 @@ fn status_line_shown_after_run(cx: &mut TestAppContext) {
     let status = label(s.vcx, "response-status").unwrap();
     assert!(status.starts_with("404 Not Found · "), "{status}");
     assert!(exists(s.vcx, "body-message"));
-    assert_eq!(label(s.vcx, "body-message").as_deref(), Some("Empty body"));
+    assert_eq!(label(s.vcx, "body-message").as_deref(), Some("No body"));
 
     // Colour by class.
     s.vcx.update(|_, cx| {

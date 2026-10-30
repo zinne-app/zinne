@@ -316,7 +316,7 @@ impl SubTab {
             SubTab::Headers => ("Headers", enabled(&request.headers)),
             SubTab::Body => ("Body", 0),
             SubTab::Auth => ("Auth", 0),
-            SubTab::Script => ("Script", 0),
+            SubTab::Script => ("Scripts", 0),
             SubTab::Asserts => (
                 "Asserts & Captures",
                 request.asserts.iter().filter(|a| a.enabled).count()
@@ -330,10 +330,10 @@ impl SubTab {
     }
 }
 
-/// The label of an inherited header's level: `inherited from <folder>` or
-/// `inherited from collection`.
+/// The label of an inherited header's level: `Inherited from <folder>` or
+/// `Inherited from collection`.
 pub fn inherited_label(header: &InheritedHeader) -> String {
-    format!("inherited from {}", header.level.label())
+    format!("Inherited from {}", header.level.label())
 }
 
 /// The active tab's request below the URL bar: Params, Headers, Body, Auth,

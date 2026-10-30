@@ -431,6 +431,10 @@ fn clear_runtime_values_command(cx: &mut TestAppContext) {
     // The editor's button clears the environment it shows.
     press(&mut s, CommandId::EditEnvironment);
     click(&mut s, ("env-scope", 2usize));
+    assert_eq!(
+        label(&mut s, "clear-runtime").as_deref(),
+        Some("Clear Runtime Values")
+    );
     click(&mut s, "env-clear-runtime");
     assert_eq!(runtime_env(&mut s, "staging"), None);
     assert!(!read(&s, ".local/state.toml").contains("token"));
@@ -453,8 +457,9 @@ fn palette_dispatches_env_commands(cx: &mut TestAppContext) {
     assert_eq!(active_env(&mut s).as_deref(), Some("staging"));
 
     focus_url(&mut s);
-    palette(&mut s, "Edit Environment");
+    palette(&mut s, "Edit Environments…");
     assert!(dialog_open(&mut s));
+    assert_eq!(label(&mut s, "env-title").as_deref(), Some("Environments"));
     let scope = {
         let editor = editor(&mut s);
         s.vcx.update(|_, cx| editor.read(cx).scope().clone())
@@ -502,7 +507,7 @@ fn cookies_dialog_lists_and_clears(cx: &mut TestAppContext) {
     assert_eq!(jar(&mut s).len(), 1);
 
     press(&mut s, CommandId::FocusUrl);
-    palette(&mut s, "Show Cookies");
+    palette(&mut s, "Cookies…");
     assert!(dialog_open(&mut s));
     let view = cookies_view(&mut s);
     let listed = s.vcx.update(|_, cx| view.read(cx).cookies().to_vec());

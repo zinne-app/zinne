@@ -660,7 +660,7 @@ fn palette_dispatches_file_commands(cx: &mut TestAppContext) {
     s.vcx.simulate_keystrokes("escape");
     s.vcx.run_until_parked();
     assert!(!dialog_open(&mut s));
-    palette(&mut s, "Save As");
+    palette(&mut s, "Save As…");
     assert!(dialog_open(&mut s));
     s.vcx.simulate_keystrokes("escape");
     s.vcx.run_until_parked();
@@ -672,7 +672,7 @@ fn palette_dispatches_file_commands(cx: &mut TestAppContext) {
     assert!(read(&s, "users/list.toml").contains("{{baseUrl}}/saved"));
 
     // Open Collection prompts for a directory.
-    palette(&mut s, "Open Collection");
+    palette(&mut s, "Open Collection…");
     assert!(s.vcx.did_prompt_for_paths());
     s.vcx.simulate_path_prompt_response(|_| None);
     s.vcx.run_until_parked();

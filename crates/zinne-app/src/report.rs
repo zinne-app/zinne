@@ -13,6 +13,7 @@ use zinne_core::report::ReportEntry;
 use zinne_workspace::workspace::CollectionId;
 
 use crate::model::WorkspaceModel;
+use crate::sidebar::message_element;
 
 /// The `Import report` dialog of the collection `c` just imported.
 pub struct ReportView {
@@ -37,7 +38,10 @@ impl ReportView {
         let dialog_view = view.clone();
         window.open_dialog(cx, move |dialog, _, _| {
             dialog
-                .title("Import report")
+                .title(message_element(
+                    "import-report-title",
+                    "Import Report".into(),
+                ))
                 .w(px(720.))
                 .child(dialog_view.clone())
                 .footer(DialogFooter::new().child(DialogClose::new().trigger(|b| b.label("Close"))))

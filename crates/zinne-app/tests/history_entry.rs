@@ -1,5 +1,5 @@
 //! The read-only history tab: the request as sent, the response in the
-//! dock, no Send or Save, and "Open as draft".
+//! dock, no Send or Save, and "Open as Draft".
 
 use std::cell::RefCell;
 use std::fs;
@@ -384,6 +384,10 @@ fn open_as_draft_button_and_command(cx: &mut TestAppContext) {
     let id = send_users(&mut s);
     let entry = open_entry(&mut s, id);
     let tabs = tab_count(&mut s);
+    assert_eq!(
+        label(&mut s, "entry-open-draft-button").as_deref(),
+        Some("Open as Draft")
+    );
     click(&mut s, "entry-open-draft");
     assert_eq!(tab_count(&mut s), tabs + 1);
     let draft = active_tab(&mut s);

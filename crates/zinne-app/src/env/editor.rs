@@ -25,6 +25,7 @@ use crate::dialogs::error_note;
 use crate::env::current_collection;
 use crate::model::WorkspaceModel;
 use crate::request::kv_table::{delete_button, enabled_box};
+use crate::sidebar::message_element;
 
 /// A variable row as shown.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -97,7 +98,10 @@ impl EnvEditor {
             if first.replace(false) {
                 view.read(cx).add_name.focus_handle(cx).focus(window, cx);
             }
-            dialog.title("Variables").w(px(760.)).child(view.clone())
+            dialog
+                .title(message_element("env-title", "Environments".into()))
+                .w(px(760.))
+                .child(view.clone())
         });
         Some(editor)
     }
@@ -556,7 +560,7 @@ impl Render for EnvEditor {
                 h_flex().justify_end().child(
                     div().id("env-clear-runtime").test_support().child(
                         Button::new("clear-runtime")
-                            .label("Clear runtime values")
+                            .label("Clear Runtime Values")
                             .small()
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.queue(EnvEdit::ClearRuntime { env: env.clone() }, cx);

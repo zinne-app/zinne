@@ -201,7 +201,10 @@ pub(crate) fn copy_as_curl(
     window.open_dialog(cx, move |dialog, _, _| {
         let (model, copy) = (model.clone(), copy.clone());
         dialog
-            .title("Copy secret values?")
+            .title(message_element(
+                "copy-secret-title",
+                "Copy Secret Values?".into(),
+            ))
             .child(message_element("copy-secret-message", message.clone()))
             .footer(
                 DialogFooter::new()

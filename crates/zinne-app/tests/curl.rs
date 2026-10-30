@@ -421,6 +421,10 @@ fn copy_with_secret_confirms_once(cx: &mut TestAppContext) {
     run_from_palette(&mut s, "Copy as cURL", CommandId::CopyAsCurl);
     assert!(dialog_open(&mut s));
     assert_eq!(
+        label(&mut s, "copy-secret-title").as_deref(),
+        Some("Copy Secret Values?")
+    );
+    assert_eq!(
         label(&mut s, "copy-secret-message").as_deref(),
         Some("This copies secret values in plain text.")
     );

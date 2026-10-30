@@ -332,7 +332,10 @@ fn history_tab_empty_state_is_reachable(cx: &mut TestAppContext) {
     );
     assert_eq!(s.dock.read_with(s.vcx, |d, _| d.active()), DockTab::History);
     assert_eq!(tab_labels(&mut s)[5], "History");
-    assert!(label(&mut s, "history-empty").is_some());
+    assert_eq!(
+        label(&mut s, "history-empty").as_deref(),
+        Some("No history yet")
+    );
 }
 
 #[gpui_kit::test]
@@ -347,7 +350,7 @@ fn opening_a_send_shows_it_in_every_tab(cx: &mut TestAppContext) {
     let line = label(&mut s, "history-viewing").expect("viewing line");
     assert_eq!(
         line,
-        format!("Send from {} · Back to latest", format_time(a_at))
+        format!("Viewing send from {} · Back to Latest", format_time(a_at))
     );
 
     select(&mut s, DockTab::Body);
@@ -444,7 +447,10 @@ fn clear_wipes_this_request_only(cx: &mut TestAppContext) {
     click(&mut s, "history-clear");
     assert_eq!(tab_labels(&mut s)[5], "History");
     assert!(label(&mut s, ("history-row", 0usize)).is_none());
-    assert!(label(&mut s, "history-empty").is_some());
+    assert_eq!(
+        label(&mut s, "history-empty").as_deref(),
+        Some("No history yet")
+    );
 
     s.model.update(s.vcx, |m, cx| {
         m.ws.activate_tab(second);
@@ -509,7 +515,7 @@ fn palette_dispatches_history_commands(cx: &mut TestAppContext) {
     for (id, title) in [
         (CommandId::ShowRequestHistory, "Show Request History"),
         (CommandId::ClearRequestHistory, "Clear Request History"),
-        (CommandId::BackToLatest, "Back to Latest Send"),
+        (CommandId::BackToLatest, "Back to Latest"),
     ] {
         let info = COMMANDS.iter().find(|c| c.id == id).unwrap();
         assert_eq!(info.title, title);
@@ -531,14 +537,14 @@ fn palette_dispatches_history_commands(cx: &mut TestAppContext) {
     assert_eq!(s.dock.read_with(s.vcx, |d, _| d.active()), DockTab::History);
     // Back to Latest is disabled until a send is open.
     press(&mut s, CommandId::CommandPalette);
-    s.vcx.simulate_input("Back to Latest Send");
+    s.vcx.simulate_input("Back to Latest");
     s.vcx.run_until_parked();
     assert!(!palette_rows(&mut s)[0].enabled);
     s.vcx.simulate_keystrokes("escape");
     s.vcx.run_until_parked();
     click(&mut s, ("history-row", 1usize));
     assert!(viewing(&mut s).is_some());
-    run_from_palette(&mut s, "Back to Latest Send", CommandId::BackToLatest);
+    run_from_palette(&mut s, "Back to Latest", CommandId::BackToLatest);
     assert_eq!(viewing(&mut s), None);
     // Clear.
     run_from_palette(

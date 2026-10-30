@@ -347,7 +347,7 @@ impl Render for HistoryPanel {
                 .child(
                     div().id("history-clear-all").test_support().child(
                         Button::new("history-clear-all-button")
-                            .label("Clear all history")
+                            .label("Clear All History…")
                             .small()
                             .on_click(cx.listener(|this, _, window, cx| {
                                 confirm_clear_all(this.model.clone(), window, cx)

@@ -163,12 +163,12 @@ impl HistoryList {
         let content = if self.rows.is_empty() {
             div()
                 .id("history-empty")
-                .aria_label("No sends yet for this request")
+                .aria_label("No history yet")
                 .test_support()
                 .p_2()
                 .text_sm()
                 .text_color(muted)
-                .child("No sends yet for this request")
+                .child("No history yet")
                 .into_any_element()
         } else {
             v_flex()

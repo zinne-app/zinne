@@ -267,8 +267,11 @@ impl BodyEditor {
     fn render_content(&self, cx: &mut Context<Self>) -> AnyElement {
         match &self.body {
             Body::None => div()
+                .id("body-none")
+                .aria_label("No body")
+                .test_support()
                 .text_color(cx.theme().muted_foreground)
-                .child("This request has no body.")
+                .child("No body")
                 .into_any_element(),
             Body::Json(_) | Body::Text(_) | Body::Xml(_) => div()
                 .id("body-editor")

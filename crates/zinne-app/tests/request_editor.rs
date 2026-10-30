@@ -200,6 +200,7 @@ fn kv_table_blank_row_appends(cx: &mut TestAppContext) {
     open_tab(&mut s, "users/get-by-id.toml");
     assert_eq!(params.read_with(s.vcx, |p, _| p.row_count()), 1);
     assert_eq!(subtabs(&mut s)[0], "Params");
+    assert_eq!(subtabs(&mut s)[4], "Scripts");
     s.model.update(s.vcx, |m, cx| {
         m.ws.activate_tab(t);
         cx.notify();
@@ -237,6 +238,14 @@ fn toggling_enabled_moves_to_disabled_table_on_save(cx: &mut TestAppContext) {
         "{file}"
     );
     assert!(!file.contains("[headers]"), "{file}");
+}
+
+#[gpui_kit::test]
+fn no_body_says_no_body(cx: &mut TestAppContext) {
+    let mut s = open(cx, |_| {});
+    open_tab(&mut s, "auth/me.toml");
+    select(&mut s, SubTab::Body);
+    assert_eq!(label(&mut s, "body-none").as_deref(), Some("No body"));
 }
 
 #[gpui_kit::test]
@@ -348,18 +357,18 @@ fn inherited_headers_listed_read_only(cx: &mut TestAppContext) {
             (
                 "Accept".to_string(),
                 "application/json".to_string(),
-                "inherited from collection".to_string()
+                "Inherited from collection".to_string()
             ),
             (
                 "X-Team".to_string(),
                 "core".to_string(),
-                "inherited from auth".to_string()
+                "Inherited from auth".to_string()
             ),
         ]
     );
     assert_eq!(
         label(&mut s, ("inherited-header", 1usize)).as_deref(),
-        Some("X-Team: core (inherited from auth)")
+        Some("X-Team: core (Inherited from auth)")
     );
     // They are not part of the request's own headers.
     let headers = s.vcx.update(|_, cx| s.editor.read(cx).headers().clone());
@@ -371,7 +380,7 @@ fn inherited_headers_listed_read_only(cx: &mut TestAppContext) {
     open_tab(&mut s, "users/list.toml");
     let rows = s.vcx.update(|_, cx| s.editor.read(cx).inherited_rows());
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].2, "inherited from collection");
+    assert_eq!(rows[0].2, "Inherited from collection");
 }
 
 #[gpui_kit::test]
@@ -729,11 +738,11 @@ fn script_tab_shows_inherited_scripts(cx: &mut TestAppContext) {
     select(&mut s, SubTab::Script);
     assert_eq!(
         label(&mut s, ("inherited-pre", 0usize)).as_deref(),
-        Some("From collection\nconsole.log('c')")
+        Some("Inherited from collection\nconsole.log('c')")
     );
     assert_eq!(
         label(&mut s, ("inherited-post", 0usize)).as_deref(),
-        Some("From auth\nconsole.log('f')")
+        Some("Inherited from auth\nconsole.log('f')")
     );
     assert!(label(&mut s, ("inherited-pre", 1usize)).is_none());
     assert!(label(&mut s, ("inherited-post", 1usize)).is_none());
@@ -780,7 +789,7 @@ fn inherited_toggle_by_keyboard(cx: &mut TestAppContext) {
     select(&mut s, SubTab::Script);
     assert_eq!(
         label(&mut s, ("inherited-pre", 0usize)).as_deref(),
-        Some("From collection\na();\nb();\nc();")
+        Some("Inherited from collection\na();\nb();\nc();")
     );
     assert_eq!(
         label(&mut s, "inherited-pre-0-toggle").as_deref(),
@@ -812,7 +821,7 @@ fn inherited_toggle_by_keyboard(cx: &mut TestAppContext) {
     press_key(&mut s, "enter");
     assert_eq!(
         label(&mut s, ("inherited-pre", 0usize)).as_deref(),
-        Some("From collection\na();\nb();\nc();\nd();\ne();")
+        Some("Inherited from collection\na();\nb();\nc();\nd();\ne();")
     );
     assert_eq!(
         label(&mut s, "inherited-pre-0-toggle").as_deref(),
@@ -827,7 +836,7 @@ fn inherited_script_follows_a_reload(cx: &mut TestAppContext) {
     select(&mut s, SubTab::Script);
     assert_eq!(
         label(&mut s, ("inherited-post", 0usize)).as_deref(),
-        Some("From auth\nconsole.log('f')")
+        Some("Inherited from auth\nconsole.log('f')")
     );
     rewrite(
         s.dir.path(),
@@ -843,7 +852,7 @@ fn inherited_script_follows_a_reload(cx: &mut TestAppContext) {
     s.vcx.run_until_parked();
     assert_eq!(
         label(&mut s, ("inherited-post", 0usize)).as_deref(),
-        Some("From auth\nconsole.log('g')")
+        Some("Inherited from auth\nconsole.log('g')")
     );
 }
 
@@ -859,7 +868,7 @@ fn draft_inherits_only_the_collection_scripts(cx: &mut TestAppContext) {
     select(&mut s, SubTab::Script);
     assert_eq!(
         label(&mut s, ("inherited-pre", 0usize)).as_deref(),
-        Some("From collection\nconsole.log('c')")
+        Some("Inherited from collection\nconsole.log('c')")
     );
     // The folder's post script is not inherited.
     assert!(label(&mut s, ("inherited-post", 0usize)).is_none());

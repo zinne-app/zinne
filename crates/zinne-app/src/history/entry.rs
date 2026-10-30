@@ -154,7 +154,7 @@ impl Render for HistoryEntryView {
         };
         let draft: AnyElement = {
             let button = Button::new("entry-open-draft-button")
-                .label("Open as draft")
+                .label("Open as Draft")
                 .small()
                 .disabled(!exists)
                 .on_click(cx.listener(move |this, _, _, cx| {

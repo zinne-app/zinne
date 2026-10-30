@@ -28,7 +28,7 @@ use zinne_workspace::runs::Runner;
 use zinne_workspace::settings::{ProxyPref, Settings};
 use zinne_workspace::workspace::{CollectionId, FileOp, RunState, TabId, Workspace};
 
-const CLEAR_ALL_TITLE: &str = "Clear All History";
+const CLEAR_ALL_TITLE: &str = "Clear All History…";
 
 struct Setup<'a> {
     _dir: TempDir,
@@ -625,6 +625,10 @@ fn corrupt_file_shows_error_and_clear_all_recovers(cx: &mut TestAppContext) {
         b"this is not a database, not even close"
     );
 
+    assert_eq!(
+        label(&mut s, "history-clear-all-button").as_deref(),
+        Some("Clear All History…")
+    );
     click(&mut s, "history-clear-all");
     assert_eq!(
         label(&mut s, "clear-all-message").as_deref(),

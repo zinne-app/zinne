@@ -127,7 +127,7 @@ impl ScriptsEditor {
             } else {
                 script.to_string()
             };
-            let header = format!("From {}", level.level.label());
+            let header = format!("Inherited from {}", level.level.label());
             let mut block = v_flex()
                 .gap_1()
                 .child(div().text_xs().text_color(muted).child(header.clone()))

@@ -60,11 +60,11 @@ On Linux, Ctrl replaces ⌘. Every command, including those without a key, is in
 | Send Request | `cmd-enter` | `ctrl-enter` |
 | Cancel Request (request tab, while a request is running) | `escape` | `escape` |
 | Save | `cmd-s` | `ctrl-s` |
-| Save As | `cmd-shift-s` | `ctrl-shift-s` |
+| Save As… | `cmd-shift-s` | `ctrl-shift-s` |
 | New Request | `cmd-n` | `ctrl-n` |
 | Close Tab | `cmd-w` | `ctrl-w` |
 | Next / Previous Tab | `ctrl-tab` / `ctrl-shift-tab` | `ctrl-tab` / `ctrl-shift-tab` |
-| Open Collection | `cmd-o` | `ctrl-o` |
+| Open Collection… | `cmd-o` | `ctrl-o` |
 | Find in Response Body (response body focused) | `cmd-f` | `ctrl-f` |
 | Find Request | `cmd-p` | `ctrl-p` |
 | Command Palette | `cmd-shift-p` | `ctrl-shift-p` |
@@ -72,7 +72,7 @@ On Linux, Ctrl replaces ⌘. Every command, including those without a key, is in
 | Toggle Response Dock Side | `cmd-shift-d` | `ctrl-shift-d` |
 | Toggle History (sidebar panel) | `cmd-shift-h` | `ctrl-shift-h` |
 | Switch Environment | `cmd-e` | `ctrl-e` |
-| Edit Environment | `cmd-shift-e` | `ctrl-shift-e` |
+| Edit Environments… | `cmd-shift-e` | `ctrl-shift-e` |
 | Focus URL | `cmd-l` | `ctrl-l` |
 | Quit | `cmd-q` | `ctrl-q` |
 | Move Up / Down (sidebar focused) | `alt-up` / `alt-down` | `alt-up` / `alt-down` |
@@ -133,9 +133,9 @@ QuickJS cannot interrupt a single long native call (a huge `'x'.repeat(n)`, for 
 
 **Per-request History tab.** The **History** tab of the response dock lists the sends of the current request in this session, newest first. It is kept in memory and gone when the app quits. Closing and reopening the request, renaming it or moving it keeps its list. *Clear* (or the palette command *Clear Request History*) wipes the request's sends, in the tab and in the saved history.
 
-**Global History panel.** The **History** panel in the sidebar, under the collection tree, lists every send of every collection, newest first, saved across restarts. Toggle it with `cmd-shift-h` (`ctrl-shift-h` on Linux) or *Toggle History*; whether it is open is remembered. Opening a row shows the request as sent and the response in read-only tabs. *Open as draft* turns the request as you wrote it into an unsaved draft in that collection, which can be sent or saved like any other. *Clear Request History* on a focused row wipes that request's sends. *Clear All History* (palette, or the panel's error state) asks first, then wipes the saved history and every History tab. Deleting a request in the app keeps its rows, shown as "deleted request". The newest 1,000 sends are kept.
+**Global History panel.** The **History** panel in the sidebar, under the collection tree, lists every send of every collection, newest first, saved across restarts. Toggle it with `cmd-shift-h` (`ctrl-shift-h` on Linux) or *Toggle History*; whether it is open is remembered. Opening a row shows the request as sent and the response in read-only tabs. *Open as Draft* turns the request as you wrote it into an unsaved draft in that collection, which can be sent or saved like any other. *Clear Request History* on a focused row wipes that request's sends. *Clear All History…* (palette, or the panel's error state) asks first, then wipes the saved history and every History tab. Deleting a request in the app keeps its rows, shown as "deleted request". The newest 1,000 sends are kept.
 
-**Where it is stored.** One SQLite file, `~/.local/share/zinne/history.sqlite` on every platform, or under `$XDG_DATA_HOME/zinne/` when that is an absolute path. It is never inside a collection, so it is never committed. The file is created on the first send or the first time the panel lists it, not at startup, and recording never delays a send. A failed write is reported once per session and the History tab keeps working. A corrupt file is never deleted silently: the panel shows the error and *Clear all history*.
+**Where it is stored.** One SQLite file, `~/.local/share/zinne/history.sqlite` on every platform, or under `$XDG_DATA_HOME/zinne/` when that is an absolute path. It is never inside a collection, so it is never committed. The file is created on the first send or the first time the panel lists it, not at startup, and recording never delays a send. A failed write is reported once per session and the History tab keeps working. A corrupt file is never deleted silently: the panel shows the error and *Clear All History…*.
 
 **What is masked.** Before anything is written, the value of every variable declared secret in any environment of the collection that is loaded (not only the active one), and the forms the Timeline masks (URL-encoded, JSON-escaped and the like), is replaced in the sent request, the response headers and body, errors, script output, asserts and captures, whether the request references the variable as `{{var}}` or the value was typed in literally or sent back by the server. That includes a secret a script set and a token this run captured into a secret variable. The as-written copy keeps `{{var}}` references; a secret value typed literally in it is masked too.
 

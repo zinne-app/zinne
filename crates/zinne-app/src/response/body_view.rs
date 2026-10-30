@@ -157,7 +157,7 @@ impl BodyView {
                     let size = self.raw.as_ref().map_or(0, Bytes::len);
                     Some(format!("Binary body · {}", format_size(size)))
                 }
-                BodyKind::Empty => Some("Empty body".to_string()),
+                BodyKind::Empty => Some("No body".to_string()),
                 BodyKind::Json | BodyKind::Text => None,
             },
         }

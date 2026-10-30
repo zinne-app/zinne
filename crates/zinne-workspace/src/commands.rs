@@ -154,7 +154,7 @@ pub const COMMANDS: &[CommandInfo] = &[
     cmd(CommandId::Save, "Save", Some("cmd-s"), Some("ctrl-s"), None),
     cmd(
         CommandId::SaveAs,
-        "Save As",
+        "Save As…",
         Some("cmd-shift-s"),
         Some("ctrl-shift-s"),
         None,
@@ -225,17 +225,17 @@ pub const COMMANDS: &[CommandInfo] = &[
     ),
     cmd(
         CommandId::EditEnvironment,
-        "Edit Environment",
+        "Edit Environments…",
         Some("cmd-shift-e"),
         Some("ctrl-shift-e"),
         None,
     ),
     plain(CommandId::ClearRuntimeValues, "Clear Runtime Values"),
-    plain(CommandId::ShowCookies, "Show Cookies"),
+    plain(CommandId::ShowCookies, "Cookies…"),
     plain(CommandId::ClearCookies, "Clear Cookies"),
     cmd(
         CommandId::OpenCollection,
-        "Open Collection",
+        "Open Collection…",
         Some("cmd-o"),
         Some("ctrl-o"),
         None,
@@ -293,7 +293,7 @@ pub const COMMANDS: &[CommandInfo] = &[
     plain(CommandId::ShowConsole, "Show Console"),
     plain(CommandId::ShowRequestHistory, "Show Request History"),
     plain(CommandId::ClearRequestHistory, "Clear Request History"),
-    plain(CommandId::BackToLatest, "Back to Latest Send"),
+    plain(CommandId::BackToLatest, "Back to Latest"),
     plain(CommandId::OpenAsDraft, "Open as Draft"),
     cmd(
         CommandId::ToggleHistory,
@@ -302,7 +302,7 @@ pub const COMMANDS: &[CommandInfo] = &[
         Some("ctrl-shift-h"),
         None,
     ),
-    plain(CommandId::ClearAllHistory, "Clear All History"),
+    plain(CommandId::ClearAllHistory, "Clear All History…"),
     cmd(CommandId::Quit, "Quit", Some("cmd-q"), Some("ctrl-q"), None),
 ];
 

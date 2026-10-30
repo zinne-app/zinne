@@ -331,6 +331,10 @@ fn import_flow_writes_and_opens_collection(cx: &mut TestAppContext) {
 
     // The report lists every entry.
     let view = report_view(&mut s).expect("report shown");
+    assert_eq!(
+        label(&mut s, "import-report-title").as_deref(),
+        Some("Import Report")
+    );
     assert!(dialog_open(&mut s));
     let entries = s.vcx.update(|_, cx| view.read(cx).entries().len());
     assert_eq!(entries, 8);
