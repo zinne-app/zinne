@@ -388,7 +388,7 @@ const ZINNE_TABLE: [(ThemeChoice, [&str; 10]); 4] = [
     (
         ThemeChoice::Latte,
         [
-            "#40a02b", "#fe640b", "#209fb5", "#8839ef", "#d20f39", "#6c6f85", "#40a02b", "#179299",
+            "#40a02b", "#fe640b", "#209fb5", "#8839ef", "#d20f39", "#5c5f77", "#40a02b", "#179299",
             "#df8e1d", "#d20f39",
         ],
     ),
@@ -474,6 +474,28 @@ fn accent_highlight_is_readable_in_every_flavour(cx: &mut TestAppContext) {
             ] {
                 let ratio = contrast(text, theme.accent);
                 assert!(ratio >= 4.0, "{choice:?} {what}: {ratio:.2}:1");
+            }
+        }
+    });
+}
+
+/// Secondary text (menu shortcuts, hints, inactive tabs) is small, so it
+/// needs the full 4.5:1 on every surface it is drawn on.
+#[gpui_kit::test]
+fn secondary_text_is_readable_in_every_flavour(cx: &mut TestAppContext) {
+    init(cx);
+    cx.update(|cx| {
+        for (choice, _) in ZINNE_TABLE {
+            apply_theme_for(choice, WindowAppearance::Light, cx);
+            let theme = cx.theme();
+            for (what, text, surface) in [
+                ("muted on background", theme.muted_foreground, theme.background),
+                ("muted on popover", theme.muted_foreground, theme.popover),
+                ("muted on sidebar", theme.muted_foreground, theme.sidebar),
+                ("tab on tab bar", theme.tab_foreground, theme.tab_bar),
+            ] {
+                let ratio = contrast(text, surface);
+                assert!(ratio >= 4.5, "{choice:?} {what}: {ratio:.2}:1");
             }
         }
     });
