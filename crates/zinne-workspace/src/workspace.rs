@@ -23,6 +23,7 @@ use uuid::Uuid;
 use zinne_history::{HistoryHandle, Owner, StoredSend};
 
 use crate::history::{HistoryKey, SessionHistory};
+use crate::runner::{RunOptions, RunnerState, RunnerTab};
 use crate::runs::RuntimeSave;
 use crate::sent_mask::SentMask;
 use crate::settings::Settings;
@@ -90,6 +91,8 @@ pub struct Tab {
     pub folder: Option<RelPath>,
     /// The saved send a read-only history tab shows.
     pub history_entry: Option<(i64, Arc<StoredSend>)>,
+    /// Set for a collection-runner tab; its draft only carries the name.
+    pub runner: Option<RunnerTab>,
 }
 
 /// The file behind a tab changed on disk while the tab had unsaved edits.
@@ -233,7 +236,9 @@ impl Tab {
     }
 
     pub fn title(&self) -> String {
-        if self.draft.name.is_empty() {
+        if self.runner.is_some() {
+            format!("Run: {}", self.draft.name)
+        } else if self.draft.name.is_empty() {
             "Untitled".to_string()
         } else {
             self.draft.name.clone()
@@ -243,7 +248,7 @@ impl Tab {
     /// Whose sends this tab's runs belong to: its file, else its draft id;
     /// `None` for a history tab.
     pub fn history_owner(&self) -> Option<Owner> {
-        if self.history_entry.is_some() {
+        if self.history_entry.is_some() || self.runner.is_some() {
             return None;
         }
         match (&self.location, self.draft_id) {
@@ -682,6 +687,7 @@ impl Workspace {
             draft_id,
             folder: None,
             history_entry: None,
+            runner: None,
             location,
             saved,
             draft,
@@ -707,6 +713,65 @@ impl Workspace {
         }
         let req = self.collection(c)?.collection.request(path)?.clone();
         Some(self.push_tab(c, Some(path.clone()), Some(req.clone()), req))
+    }
+
+    /// Focus the runner tab open on `folder` of collection `c`, else open one
+    /// and make it active. `folder` is `RelPath::root()` for the whole collection.
+    pub fn open_runner(&mut self, c: CollectionId, folder: RelPath) -> TabId {
+        if let Some(t) = self
+            .tabs
+            .iter()
+            .find(|t| t.collection == c && t.runner.as_ref().is_some_and(|r| r.folder == folder))
+        {
+            let id = t.id;
+            self.active_tab = Some(id);
+            return id;
+        }
+        let name = self.runner_name(c, &folder);
+        let draft = Request {
+            name,
+            ..Request::default()
+        };
+        let tab = self.push_tab(c, None, Some(draft.clone()), draft);
+        if let Some(t) = self.tab_mut(tab) {
+            t.draft_id = None;
+            t.runner = Some(RunnerTab {
+                folder,
+                options: RunOptions::default(),
+                state: RunnerState::Idle,
+            });
+        }
+        tab
+    }
+
+    pub fn runner(&self, tab: TabId) -> Option<&RunnerTab> {
+        self.tab(tab)?.runner.as_ref()
+    }
+
+    pub fn runner_mut(&mut self, tab: TabId) -> Option<&mut RunnerTab> {
+        self.tab_mut(tab)?.runner.as_mut()
+    }
+
+    pub fn set_run_options(&mut self, tab: TabId, options: RunOptions) {
+        if let Some(r) = self.runner_mut(tab) {
+            r.options = options;
+        }
+    }
+
+    /// A runner tab's label: its folder's name, or the collection's for the root.
+    fn runner_name(&self, c: CollectionId, folder: &RelPath) -> String {
+        if folder.is_root() {
+            self.collection(c)
+                .map(|o| o.collection.meta.name.clone())
+                .unwrap_or_default()
+        } else {
+            folder
+                .as_str()
+                .rsplit('/')
+                .next()
+                .unwrap_or_default()
+                .to_string()
+        }
     }
 
     /// Open the saved send `id` in a read-only tab (reusing the one already
@@ -986,6 +1051,13 @@ impl Workspace {
         if let RunState::Running { cancel, .. } = &closed.run {
             cancel.cancel();
         }
+        if let Some(RunnerTab {
+            state: RunnerState::Running { cancel, .. },
+            ..
+        }) = &closed.runner
+        {
+            cancel.cancel();
+        }
         if self.active_tab == Some(tab) {
             self.active_tab = self
                 .tabs
@@ -1111,7 +1183,18 @@ impl Workspace {
                             t.folder = None;
                         }
                     }
-                    let doomed: Vec<TabId> = self.tabs_under(c, &path).map(|t| t.id).collect();
+                    let doomed: Vec<TabId> = self
+                        .tabs
+                        .iter()
+                        .filter(|t| {
+                            t.collection == c
+                                && (t.location.as_ref().is_some_and(|l| is_within(l, &path))
+                                    || t.runner
+                                        .as_ref()
+                                        .is_some_and(|r| is_within(&r.folder, &path)))
+                        })
+                        .map(|t| t.id)
+                        .collect();
                     for tab in doomed {
                         self.force_close_tab(tab);
                     }
@@ -1142,6 +1225,14 @@ impl Workspace {
     /// Point tabs of collection `c` at or under `old` to the same place under `new`.
     fn retarget(&mut self, c: CollectionId, old: &RelPath, new: &RelPath) {
         for t in self.tabs.iter_mut().filter(|t| t.collection == c) {
+            if let Some(r) = &mut t.runner
+                && is_within(&r.folder, old)
+            {
+                r.folder = reroot(&r.folder, old, new);
+                let name = r.folder.as_str().rsplit('/').next().unwrap_or_default();
+                t.draft.name = name.to_string();
+                t.saved = Some(t.draft.clone());
+            }
             if let Some(loc) = &mut t.location
                 && is_within(loc, old)
             {

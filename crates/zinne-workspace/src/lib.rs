@@ -9,6 +9,7 @@ pub mod finder;
 pub mod history;
 pub mod openapi;
 pub mod postman;
+pub mod runner;
 pub mod runs;
 pub mod sent_mask;
 pub mod settings;
