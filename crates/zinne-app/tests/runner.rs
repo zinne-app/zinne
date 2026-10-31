@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::base::Root;
+use gpui_kit::test::{ElementSnapshot, TestWindowExt as _};
 use gpui_kit::{AppContext as _, Entity, Focusable as _, TestAppContext, VisualTestContext};
 use tempfile::TempDir;
 use zinne_app::actions::{Cancel, RunFolder, default_key, keymap};
@@ -68,6 +69,11 @@ fn init(cx: &mut TestAppContext) {
 /// The shell over a copy of `sample-api` with `local` active, its
 /// `baseUrl`s pointing at a test server on an installed HTTP runtime.
 fn open(cx: &mut TestAppContext) -> Setup<'_> {
+    open_with(cx, |_| {})
+}
+
+/// As [`open`], with `prepare` changing the fixture copy before it opens.
+fn open_with(cx: &mut TestAppContext, prepare: impl FnOnce(&Path)) -> Setup<'_> {
     init(cx);
     let dir = TempDir::new().unwrap();
     let fixture =
@@ -88,6 +94,7 @@ fn open(cx: &mut TestAppContext) -> Setup<'_> {
         "name = \"Wait\"\nurl = \"{{baseUrl}}/slow/2000\"\n",
     )
     .unwrap();
+    prepare(dir.path());
     cx.executor().allow_parking();
     cx.update(|cx| cx.set_global(RunnerGlobal(Arc::clone(&runner))));
     let mut settings = Settings::default();
@@ -311,4 +318,359 @@ fn collection_root_selection_runs_the_active_tabs_folder(cx: &mut TestAppContext
     run_from_palette(&mut s, "Run Folder", CommandId::RunFolder);
     let t = active(&mut s);
     assert_eq!(runner_folder(&mut s, t), Some(p("users")));
+}
+
+// ---- The runner tab's view ----
+
+fn label(s: &mut Setup, id: impl Into<gpui_kit::ElementId>) -> Option<String> {
+    let id = id.into();
+    s.vcx.update(|window, cx| {
+        window.render_frame(cx);
+        window
+            .try_find(id)
+            .and_then(|e| e.label().map(str::to_string))
+    })
+}
+
+fn find(s: &mut Setup, id: impl Into<gpui_kit::ElementId>) -> Option<ElementSnapshot> {
+    let id = id.into();
+    s.vcx.update(|window, cx| {
+        window.render_frame(cx);
+        window.try_find(id)
+    })
+}
+
+fn click(s: &mut Setup, id: impl Into<gpui_kit::ElementId>) {
+    let id = id.into();
+    s.vcx.update(|window, cx| window.click(id, cx));
+    s.vcx.run_until_parked();
+}
+
+/// The labels of the result rows, in order.
+fn row_labels(s: &mut Setup) -> Vec<String> {
+    (0..)
+        .map_while(|ix: usize| label(s, ("runner-row", ix)))
+        .collect()
+}
+
+fn open_runner(s: &mut Setup, folder: &str) -> TabId {
+    let (c, folder) = (s.c, p(folder));
+    let t = s.model.update(s.vcx, |m, cx| m.open_runner(c, folder, cx));
+    s.vcx.run_until_parked();
+    t
+}
+
+/// The steps the runner tab holds so far.
+fn step_count(s: &mut Setup, t: TabId) -> usize {
+    s.model
+        .read_with(s.vcx, |m, _| match &m.ws.runner(t).unwrap().state {
+            RunnerState::Idle => 0,
+            RunnerState::Running { steps, .. } | RunnerState::Done { steps, .. } => {
+                steps.steps().len()
+            }
+        })
+}
+
+/// Poll until `cond` holds (5 s cap).
+fn wait_until(s: &mut Setup, what: &str, mut cond: impl FnMut(&mut Setup) -> bool) {
+    let start = Instant::now();
+    loop {
+        s.vcx.run_until_parked();
+        if cond(s) {
+            return;
+        }
+        assert!(start.elapsed() < Duration::from_secs(5), "{what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn is_running(s: &mut Setup, t: TabId) -> bool {
+    s.model.read_with(s.vcx, |m, _| {
+        matches!(m.ws.runner(t).unwrap().state, RunnerState::Running { .. })
+    })
+}
+
+/// Whether Run and Cancel are enabled, as the runner view renders them.
+fn buttons(s: &mut Setup) -> (bool, bool) {
+    let view = s.vcx.update(|_, cx| s.shell.read(cx).runner_view().clone());
+    view.read_with(s.vcx, |v, cx| v.buttons_enabled(cx))
+        .expect("a runner tab is active")
+}
+
+fn focus_runner(s: &mut Setup) {
+    let view = s.vcx.update(|_, cx| s.shell.read(cx).runner_view().clone());
+    s.vcx
+        .update(|window, cx| view.focus_handle(cx).focus(window, cx));
+    s.vcx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn runner_header_and_empty_state(cx: &mut TestAppContext) {
+    let mut s = open_with(cx, |root| fs::create_dir_all(root.join("empty")).unwrap());
+    open_runner(&mut s, "empty");
+    assert_eq!(
+        label(&mut s, "runner-header").as_deref(),
+        Some("empty · 0 requests · env: local")
+    );
+    assert_eq!(
+        label(&mut s, "runner-empty").as_deref(),
+        Some("No requests in this folder")
+    );
+    assert_eq!(buttons(&mut s), (false, false), "Run and Cancel disabled");
+}
+
+#[gpui_kit::test]
+fn runner_header_without_environment(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    let c = s.c;
+    s.model.update(s.vcx, |m, cx| {
+        m.ws.set_active_env(c, None);
+        cx.notify();
+    });
+    open_runner(&mut s, "users");
+    assert_eq!(
+        label(&mut s, "runner-header").as_deref(),
+        Some("users · 2 requests · env: No environment")
+    );
+}
+
+#[gpui_kit::test]
+fn runner_shows_rows_and_summary(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    let t = open_runner(&mut s, "users");
+    assert_eq!(buttons(&mut s), (true, false), "Run enabled, Cancel not");
+    click(&mut s, "runner-run");
+    wait_done(&mut s, t);
+    let rows = row_labels(&mut s);
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    // In sidebar order.
+    assert!(rows[0].contains("Get user"), "{rows:?}");
+    assert!(rows[1].contains("List users"), "{rows:?}");
+    let summary = label(&mut s, "runner-summary").unwrap();
+    assert!(
+        summary.starts_with("0 failed · 2 passed · 0 tests · "),
+        "{summary}"
+    );
+    assert!(summary.ends_with(" ms"), "{summary}");
+}
+
+#[gpui_kit::test]
+fn runner_buttons_follow_the_run(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    let t = open_runner(&mut s, "slow");
+    click(&mut s, "runner-run");
+    wait_until(&mut s, "run never started", |s| is_running(s, t));
+    assert_eq!(buttons(&mut s), (false, true), "Cancel enabled, Run not");
+    // A click on the disabled Run starts nothing new.
+    let run_id = |s: &mut Setup| {
+        s.model
+            .read_with(s.vcx, |m, _| match &m.ws.runner(t).unwrap().state {
+                RunnerState::Running { run_id, .. } => Some(*run_id),
+                _ => None,
+            })
+    };
+    let before = run_id(&mut s);
+    click(&mut s, "runner-run");
+    assert_eq!(run_id(&mut s), before);
+    assert_eq!(
+        label(&mut s, "runner-summary").as_deref(),
+        Some("Running 1 of 1…")
+    );
+    click(&mut s, "runner-cancel");
+    let (steps, reason) = wait_done(&mut s, t);
+    assert_eq!(reason, RunEndReason::Cancelled);
+    let summary = label(&mut s, "runner-summary").unwrap();
+    assert!(
+        summary.ends_with(&format!("\nCancelled after {steps} requests")),
+        "{summary}"
+    );
+}
+
+#[gpui_kit::test]
+fn failed_row_expands_message(cx: &mut TestAppContext) {
+    let mut s = open_with(cx, |root| {
+        fs::create_dir_all(root.join("checks")).unwrap();
+        fs::write(
+            root.join("checks/fail.toml"),
+            "name = \"Fail\"\nurl = \"{{baseUrl}}/status/500\"\n\n\
+             [[assert]]\nexpr = \"res.status\"\nop = \"eq\"\nvalue = 200\n",
+        )
+        .unwrap();
+    });
+    let t = open_runner(&mut s, "checks");
+    click(&mut s, "runner-run");
+    wait_done(&mut s, t);
+    let message = s.model.read_with(s.vcx, |m, _| {
+        let RunnerState::Done { steps, .. } = &m.ws.runner(t).unwrap().state else {
+            unreachable!()
+        };
+        steps.steps()[0].result.asserts[0].message.clone()
+    });
+    assert!(!message.is_empty());
+    let row = label(&mut s, ("runner-row", 0usize)).unwrap();
+    assert!(row.starts_with("Failed"), "{row}");
+    assert!(row.contains("500"), "{row}");
+    assert!(row.contains("0/1 tests"), "{row}");
+    let detail = label(&mut s, "runner-detail-0-0").unwrap();
+    assert!(detail.contains(&message), "{detail}");
+    // The row's chevron folds it away and back.
+    click(&mut s, ("runner-row-toggle", 0usize));
+    assert!(label(&mut s, "runner-detail-0-0").is_none());
+    click(&mut s, ("runner-row-toggle", 0usize));
+    assert!(label(&mut s, "runner-detail-0-0").is_some());
+    let summary = label(&mut s, "runner-summary").unwrap();
+    assert!(
+        summary.starts_with("1 failed · 0 passed · 1 tests"),
+        "{summary}"
+    );
+}
+
+#[gpui_kit::test]
+fn detail_follows_newest_then_pins(cx: &mut TestAppContext) {
+    let mut s = open_with(cx, |root| {
+        fs::create_dir_all(root.join("three")).unwrap();
+        for (file, name, path) in [
+            ("a.toml", "A", "/status/201"),
+            ("b.toml", "B", "/status/202"),
+            ("c.toml", "C", "/slow/1500"),
+        ] {
+            fs::write(
+                root.join("three").join(file),
+                format!("name = \"{name}\"\nurl = \"{{{{baseUrl}}}}{path}\"\n"),
+            )
+            .unwrap();
+        }
+    });
+    let t = open_runner(&mut s, "three");
+    assert!(label(&mut s, "response-empty").is_some());
+    click(&mut s, "runner-run");
+    wait_until(&mut s, "two steps never landed", |s| step_count(s, t) >= 2);
+    assert_eq!(step_count(&mut s, t), 2, "the slow step finished too soon");
+    let status = label(&mut s, "response-status").unwrap();
+    assert!(status.starts_with("202"), "follows the newest: {status}");
+    click(&mut s, ("runner-row", 0usize));
+    let status = label(&mut s, "response-status").unwrap();
+    assert!(status.starts_with("201"), "{status}");
+    wait_done(&mut s, t);
+    assert_eq!(step_count(&mut s, t), 3);
+    let status = label(&mut s, "response-status").unwrap();
+    assert!(status.starts_with("201"), "stays pinned: {status}");
+    // A new run follows the newest again.
+    click(&mut s, "runner-run");
+    wait_done(&mut s, t);
+    let status = label(&mut s, "response-status").unwrap();
+    assert!(status.starts_with("200"), "{status}");
+}
+
+#[gpui_kit::test]
+fn problems_line_lists_skipped(cx: &mut TestAppContext) {
+    let mut s = open_with(cx, |root| fs::remove_dir_all(root.join("slow")).unwrap());
+    let t = open_runner(&mut s, "");
+    assert_eq!(
+        label(&mut s, "runner-problems").as_deref(),
+        Some("Skipped 1 files with errors")
+    );
+    assert!(label(&mut s, ("runner-problem", 0usize)).is_none());
+    click(&mut s, "runner-problems");
+    let problem = label(&mut s, ("runner-problem", 0usize)).unwrap();
+    assert!(problem.starts_with("broken/bad.toml"), "{problem}");
+    click(&mut s, "runner-run");
+    wait_done(&mut s, t);
+    assert_eq!(
+        label(&mut s, "runner-problems").as_deref(),
+        Some("Skipped 1 files with errors")
+    );
+}
+
+#[gpui_kit::test]
+fn no_problems_line_without_problems(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    open_runner(&mut s, "users");
+    assert!(label(&mut s, "runner-problems").is_none());
+}
+
+#[gpui_kit::test]
+fn keep_toggle_persists_in_tab(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    let t = open_runner(&mut s, "users");
+    assert_eq!(find(&mut s, "runner-keep").unwrap().checked(), Some(true));
+    assert_eq!(
+        find(&mut s, "runner-stop-on-failure").unwrap().checked(),
+        Some(false)
+    );
+    click(&mut s, "runner-keep");
+    click(&mut s, "runner-stop-on-failure");
+    assert_eq!(find(&mut s, "runner-keep").unwrap().checked(), Some(false));
+    open_list_tab(&mut s);
+    assert!(find(&mut s, "runner-keep").is_none());
+    s.model.update(s.vcx, |m, cx| {
+        m.ws.activate_tab(t);
+        cx.notify();
+    });
+    s.vcx.run_until_parked();
+    assert_eq!(find(&mut s, "runner-keep").unwrap().checked(), Some(false));
+    assert_eq!(
+        find(&mut s, "runner-stop-on-failure").unwrap().checked(),
+        Some(true)
+    );
+    let options = s
+        .model
+        .read_with(s.vcx, |m, _| m.ws.runner(t).unwrap().options);
+    assert!(!options.keep_values && options.stop_on_failure);
+}
+
+#[gpui_kit::test]
+fn tab_bar_shows_runner_title(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    let t = open_runner(&mut s, "users");
+    assert_eq!(label(&mut s, ("tab", t.0)).as_deref(), Some("Run: users"));
+    let (badge, glyph) = s.vcx.update(|window, cx| {
+        window.render_frame(cx);
+        let tab = window.within(("tab", t.0));
+        (
+            tab.try_find("method-badge").is_some(),
+            tab.try_find("runner-glyph")
+                .and_then(|e| e.label().map(str::to_string)),
+        )
+    });
+    assert!(!badge, "a runner tab has no method badge");
+    assert_eq!(glyph.as_deref(), Some("▶"));
+}
+
+#[gpui_kit::test]
+fn row_shows_subfolder_and_unresolved(cx: &mut TestAppContext) {
+    let mut s = open_with(cx, |root| {
+        fs::remove_dir_all(root.join("slow")).unwrap();
+        fs::write(
+            root.join("nope.toml"),
+            "name = \"Nope\"\nurl = \"{{baseUrl}}/status/200?x={{nope}}\"\n",
+        )
+        .unwrap();
+    });
+    let t = open_runner(&mut s, "");
+    click(&mut s, "runner-run");
+    wait_done(&mut s, t);
+    let rows = row_labels(&mut s);
+    let list = rows.iter().find(|r| r.contains("List users")).unwrap();
+    assert!(list.contains("users/"), "{list}");
+    let nope = rows.iter().find(|r| r.contains("Nope")).unwrap();
+    assert!(nope.contains("Unresolved: nope"), "{nope}");
+    assert!(!nope.contains('/'), "a request in the run folder: {nope}");
+}
+
+#[gpui_kit::test]
+fn runner_keys_work_when_focused(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    let t = open_runner(&mut s, "slow");
+    focus_runner(&mut s);
+    let run = if cfg!(target_os = "macos") {
+        "cmd-enter"
+    } else {
+        "ctrl-enter"
+    };
+    s.vcx.simulate_keystrokes(run);
+    wait_until(&mut s, "run never started", |s| is_running(s, t));
+    s.vcx.simulate_keystrokes("escape");
+    let (_, reason) = wait_done(&mut s, t);
+    assert_eq!(reason, RunEndReason::Cancelled);
 }

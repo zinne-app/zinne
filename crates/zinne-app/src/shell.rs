@@ -1,6 +1,7 @@
 //! Layout C: a top bar (tab strip, environment slot), a hideable sidebar next
 //! to the main area, and the request editor with the response dock on the
-//! right or at the bottom. It also handles saving, opening collections and
+//! right or at the bottom, or for a runner tab the runner view (with its own
+//! detached dock). It also handles saving, opening collections and
 //! quitting (see `dialogs.rs`), and shows the conflict banner of a tab whose
 //! file changed on disk.
 
@@ -57,6 +58,7 @@ use crate::report::ReportView;
 use crate::request::url_bar::UrlBar;
 use crate::request::{RequestEditor, TabBar, cycle_tab};
 use crate::response::ResponseDock;
+use crate::runner::RunnerView;
 use crate::sidebar::Sidebar;
 use crate::theme::apply_theme;
 use crate::ui::dialog::{error_note, info_note};
@@ -78,6 +80,8 @@ pub struct Shell {
     history_entry: Entity<HistoryEntryView>,
     history_panel: Entity<HistoryPanel>,
     response_dock: Entity<ResponseDock>,
+    /// Shown in place of the editor and dock for any runner tab.
+    runner_view: Entity<RunnerView>,
     env_switcher: Entity<EnvSwitcher>,
     finder: Option<WeakEntity<Finder>>,
     palette: Option<WeakEntity<Palette>>,
@@ -120,6 +124,7 @@ impl Shell {
             });
         }
         let response_dock = cx.new(|cx| ResponseDock::new(model.clone(), window, cx));
+        let runner_view = cx.new(|cx| RunnerView::new(model.clone(), window, cx));
         let env_switcher = cx.new(|cx| EnvSwitcher::new(model.clone(), window, cx));
         let subscriptions = vec![
             cx.observe(&model, |_, _, cx| cx.notify()),
@@ -174,6 +179,7 @@ impl Shell {
             history_entry,
             history_panel,
             response_dock,
+            runner_view,
             env_switcher,
             finder: None,
             palette: None,
@@ -215,6 +221,10 @@ impl Shell {
 
     pub fn response_dock(&self) -> &Entity<ResponseDock> {
         &self.response_dock
+    }
+
+    pub fn runner_view(&self) -> &Entity<RunnerView> {
+        &self.runner_view
     }
 
     pub fn env_switcher(&self) -> &Entity<EnvSwitcher> {
@@ -378,11 +388,15 @@ impl Shell {
     }
 
     fn show_console(&mut self, _: &ShowConsole, window: &mut Window, cx: &mut Context<Self>) {
-        if self.model.read(cx).ws.active_tab().is_none() {
+        let Some(tab) = self.active_tab(cx) else {
             return;
-        }
-        self.response_dock
-            .update(cx, |dock, cx| dock.show_console(window, cx));
+        };
+        let dock = if self.is_runner(tab, cx) {
+            self.runner_view.read(cx).dock().clone()
+        } else {
+            self.response_dock.clone()
+        };
+        dock.update(cx, |dock, cx| dock.show_console(window, cx));
     }
 
     fn show_request_history(
@@ -490,7 +504,7 @@ impl Shell {
     /// session before copying secret values.
     fn copy_as_curl(&mut self, _: &CopyAsCurl, window: &mut Window, cx: &mut Context<Self>) {
         match self.active_tab(cx) {
-            Some(tab) if self.is_read_only(tab, cx) => {}
+            Some(tab) if self.is_read_only(tab, cx) || self.is_runner(tab, cx) => {}
             Some(tab) => copy_as_curl(&self.model, tab, window, cx),
             None => cx.propagate(),
         }
@@ -1063,7 +1077,7 @@ impl Shell {
     fn focus_url(&mut self, _: &FocusUrl, window: &mut Window, cx: &mut Context<Self>) {
         if self
             .active_tab(cx)
-            .is_some_and(|t| !self.is_read_only(t, cx))
+            .is_some_and(|t| !self.is_read_only(t, cx) && !self.is_runner(t, cx))
         {
             self.url_bar.update(cx, |bar, cx| bar.focus_url(window, cx));
         }
@@ -1116,6 +1130,9 @@ impl Shell {
             self.history_panel.focus_handle(cx).focus(window, cx);
         } else if self.history_panel.read(cx).is_focused(window, cx) {
             match self.active_tab(cx).filter(|&t| !self.is_read_only(t, cx)) {
+                Some(t) if self.is_runner(t, cx) => {
+                    self.runner_view.focus_handle(cx).focus(window, cx)
+                }
                 Some(_) => self.url_bar.update(cx, |bar, cx| bar.focus_url(window, cx)),
                 None => self.focus.focus(window, cx),
             }
@@ -1179,6 +1196,10 @@ impl Shell {
         let Some(active) = ws.active_tab() else {
             return self.render_empty(cx);
         };
+        if ws.runner(active).is_some() {
+            // The runner view has its own detached dock.
+            return self.runner_view.clone().into_any_element();
+        }
         let deleted = ws
             .tab(active)
             .and_then(|t| t.conflict.as_ref())

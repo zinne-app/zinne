@@ -14,6 +14,7 @@ pub mod postman;
 pub mod report;
 pub mod request;
 pub mod response;
+pub mod runner;
 pub mod shell;
 pub mod sidebar;
 pub mod startup;

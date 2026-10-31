@@ -49,11 +49,16 @@ use kv_table::KvTable;
 use path_params::PathParamsTable;
 use scripts::ScriptsEditor;
 
+/// Whether the tab shows as having unsaved edits; a runner tab never does.
+fn shows_dirty(tab: &Tab) -> bool {
+    tab.runner.is_none() && tab.is_dirty()
+}
+
 /// The tab's strip label: its title, `●` when it has unsaved edits, `⚠` when
 /// its file changed on disk under them.
 pub fn tab_label(tab: &Tab) -> String {
     let mut label = tab.title();
-    if tab.is_dirty() {
+    if shows_dirty(tab) {
         label.push_str(" ●");
     }
     if tab.conflict.is_some() {
@@ -257,7 +262,8 @@ impl Render for TabBar {
                 let id = t.id;
                 let label: SharedString = tab_label(t).into();
                 let selected = active == Some(id);
-                let dirty = t.is_dirty();
+                let dirty = shows_dirty(t);
+                let runner = t.runner.is_some();
                 let hovered = self.hovered == Some(id);
                 // The close slot: ● while dirty, ✕ under the pointer or on
                 // the active tab, empty otherwise. It always closes.
@@ -327,7 +333,19 @@ impl Render for TabBar {
                             cx.notify();
                         }
                     }))
-                    .child(method_badge(t.draft.method.as_str().to_string(), cx))
+                    .child(if runner {
+                        div()
+                            .id("runner-glyph")
+                            .aria_label("▶")
+                            .test_support()
+                            .flex_none()
+                            .text_xs()
+                            .text_color(theme.primary)
+                            .child("▶")
+                            .into_any_element()
+                    } else {
+                        method_badge(t.draft.method.as_str().to_string(), cx).into_any_element()
+                    })
                     .child(
                         div()
                             .min_w_0()
@@ -376,9 +394,12 @@ impl Render for TabBar {
                     )
                     .context_menu({
                         let focus = self.action_context.clone();
+                        // A runner tab has no request to copy.
                         move |menu, _, _| {
                             menu.action_context(focus.clone())
-                                .menu("Copy as cURL", Box::new(CopyAsCurl))
+                                .when(!runner, |menu| {
+                                    menu.menu("Copy as cURL", Box::new(CopyAsCurl))
+                                })
                                 .menu("Close Tab", Box::new(CloseTab))
                         }
                     })
