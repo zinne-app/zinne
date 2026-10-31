@@ -20,12 +20,14 @@ fn heading(
         .justify_between()
         .gap_2()
         .text_xs()
-        .font_weight(FontWeight::SEMIBOLD)
         .text_color(cx.theme().muted_foreground)
+        // On the title only: a menu opened from the header's buttons would
+        // take the weight too.
         .child(
             div()
                 .flex_1()
                 .min_w_0()
+                .font_weight(FontWeight::SEMIBOLD)
                 .child(SharedString::from(title.to_uppercase())),
         )
 }
@@ -41,7 +43,7 @@ pub fn section_header(
     heading(id, title.into(), cx)
         .pt_2()
         .pb_1()
-        .children(meta.map(|m| div().font_weight(FontWeight::NORMAL).child(m)))
+        .children(meta.map(|m| div().child(m)))
 }
 
 /// A panel's 28px title bar. Callers add their icon buttons as children; they
