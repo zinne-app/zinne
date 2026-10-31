@@ -56,12 +56,12 @@ Legend: ✅ supported · ⚠️ partial · ❌ not supported
 | Feature | Zinne | Postman | Bruno |
 |---|---|---|---|
 | Pre- and post-request scripts | ✅ Collection, folder and request level | ✅ | ✅ |
-| Script API | ⚠️ A subset of `pm.*` (test, expect, variables, request, response), sandboxed in QuickJS | ✅ Full `pm.*` | ✅ `bru`/`req`/`res`, with `pm` translated on import |
+| Script API | ⚠️ A subset of `pm.*` (test, expect, variables, request, response, `setNextRequest` in runs), sandboxed in QuickJS | ✅ Full `pm.*` | ✅ `bru`/`req`/`res`, with `pm` translated on import |
 | `pm.sendRequest`, `require` / npm, timers, CryptoJS | ❌ | ✅ | ✅ |
 | Asserts without code | ✅ eq, neq, gt, lt, contains, matches, exists, isType | ❌ Scripts only | ✅ |
 | Save a response value into a variable | ✅ Captures | ⚠️ Via scripts | ⚠️ Via scripts or vars |
 | Console panel | ✅ Masked, filterable | ✅ | ✅ |
-| Collection or folder runner | ❌ | ✅ | ✅ |
+| Collection or folder runner | ✅ In order, variables carried between requests, `pm.setNextRequest`, live results (no data files or CLI yet) | ✅ | ✅ |
 | Data-driven runs (CSV/JSON) | ❌ | ✅ | ✅ |
 | CLI for CI | ❌ | ✅ Newman / Postman CLI | ✅ `bru` CLI |
 
@@ -101,7 +101,7 @@ Legend: ✅ supported · ⚠️ partial · ❌ not supported
 ## Where things stand
 
 - **Where Zinne is ahead:** native speed, strong secret handling (masking everywhere, `.local/` kept out of git, no keychain), the OpenAPI three-way sync, asserts and captures you set up without code, and a Postman import that reviews secrets.
-- **Main gaps compared with Bruno:** no collection runner or CLI, no GraphQL, WebSocket or gRPC, no OAuth2 or Digest auth, a limited script API, no code generation, and no response preview.
+- **Main gaps compared with Bruno:** no CLI or data-driven runs, no GraphQL, WebSocket or gRPC, no OAuth2 or Digest auth, a limited script API, no code generation, and no response preview.
 - **Compared with Postman,** the gap is mostly its cloud platform (mocks, monitors, docs, team workspaces). Zinne leaves that out on purpose.
 
 ## Top 5 features to add

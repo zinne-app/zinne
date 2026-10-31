@@ -53,7 +53,7 @@ Keep the `.dmg` the cask points to in `dist/` until you've installed or upgraded
 
 ## Default keys
 
-On Linux, Ctrl replaces ⌘. Every command, including those without a key, is in the command palette.
+On Linux, Ctrl replaces ⌘. Every command, including those without a key, is in the command palette. **Run Collection…** and **Run Folder…** have no key; see [Collection runner](#collection-runner).
 
 | Command | macOS | Linux |
 |---|---|---|
@@ -96,6 +96,22 @@ On Linux, Ctrl replaces ⌘. Every command, including those without a key, is in
 ## Path params
 
 **Path params.** A `:name` that starts a URL path segment is a path param: `{{baseUrl}}/users/:id`. The name is `[A-Za-z_][A-Za-z0-9_]*`, so `/x:batchGet` has no param, and neither do ports, the query or the fragment. To send a literal `:name` segment, write `%3Aname`. The **Params** tab shows a **Path** section above **Query** with one row per name in the URL. The name is read-only and the value is saved in the request's `[path_params]` table. Values may use `{{var}}`. A value is always percent-encoded as one segment (`/` becomes `%2F`, a space `%20`, and a typed `%20` is sent as `%2520`). An empty value is sent as an empty segment and flagged, but the send is not blocked. Renaming `:id` by typing over it keeps its value; deleting the whole name first drops it. OpenAPI import writes `:name` and fills in each parameter's example; collections imported earlier keep their `{{name}}` URLs.
+
+## Collection runner
+
+**Starting a run.** Right-click a collection root or a folder in the sidebar and choose **Run…**, or use the palette's **Run Collection…** or **Run Folder…** (the folder of the focused sidebar row, or of the active request). A tab titled `▶ Run: <folder>` opens, or is focused if that folder already has one. Nothing runs until you press **▶ Run** (`cmd-enter` / `ctrl-enter`). **Cancel** (`escape`, with the runner view focused: click inside it first) stops the run. Closing the tab mid-run cancels it without asking, and results are gone when the tab closes.
+
+**What runs.** Every saved request under the folder, depth-first, in sidebar order. Only the saved file runs: unsaved edits and new drafts are ignored. Files listed under the sidebar's Problems are skipped, and so is a whole subfolder whose `_folder.toml` is broken. Both are reported on a `Skipped N files with errors` line. Each step is a normal Send: inheritance, scripts, asserts, captures, masking and history all behave the same.
+
+**Pass and fail.** A step fails if a test or assert fails, the request can't be prepared, the send fails (timeout, connect, TLS, redirects) or a script fails. Otherwise it passes, including a 4xx or 5xx with no tests, as in Postman. Unresolved `{{vars}}` show a warning badge but don't fail a step. **Stop on first failure** (off by default) ends the run at the first failed step. Click a row to see that step's Body, Headers, Tests, Timeline and Console in the panel on the right; until you click, it follows the newest step.
+
+**Keep variable values** (on by default). Variable changes from one step are visible to the next. When the run ends (finished, stopped or cancelled), the net changes are saved: a name whose final value differs from its start is set, one removed is unset, and one set and then put back is left alone. Names the run didn't change keep whatever you did elsewhere. Switched off, all changes are discarded. `pm.variables.set` values last for one step only.
+
+**`pm.setNextRequest(name)`.** In a pre or post script, the last call in a step wins. A name jumps to the first request in run order with exactly that name, `null` stops the run, and an unknown name stops it with `setNextRequest: no request named "X" in this run`. There is no loop guard: Cancel ends an endless loop. A normal Send ignores the call. Matching by Postman request ID isn't supported.
+
+**History and memory.** Every step that reached the network is recorded in the global History panel, with the same masking as a Send, but not in the per-request session History tabs, so a long run can't push your own sends out of their budget. A runner tab keeps every row, and the response bodies of the newest 200 MB of steps; an older step shows `Body not kept` in place of its body.
+
+**Not supported yet:** data files and iterations (CSV/JSON, `pm.iterationData`), delays between requests, exporting results, and a headless CLI.
 
 ## Scripts and Postman
 
