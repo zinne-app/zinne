@@ -57,6 +57,9 @@ pub struct Situation {
     pub viewing_send: bool,
     /// The active tab is a read-only history tab.
     pub read_only: bool,
+    /// The active tab is a collection-runner tab: it has no request to
+    /// save, copy, edit or keep history for.
+    pub runner_tab: bool,
     /// Focus was in the History panel's list when the palette opened.
     pub history_row: bool,
     /// The active read-only history tab's collection folder was found gone
@@ -106,6 +109,7 @@ impl Situation {
             has_openapi: current_collection(ws).is_some_and(|c| !ws.openapi_sources(c).is_empty()),
             viewing_send,
             read_only: active.is_some_and(|t| t.history_entry.is_some()),
+            runner_tab: active.is_some_and(|t| t.runner.is_some()),
             history_row: false,
             folder_gone: false,
             env_target: env_target(ws, editor),
@@ -118,11 +122,14 @@ impl Situation {
 pub fn applies(id: CommandId, s: &Situation) -> bool {
     use CommandId::*;
     match id {
-        Send | Save | SaveAs | CopyAsCurl | FocusUrl | ShowRequestHistory => {
-            s.has_tab && !s.read_only
+        // On a runner tab Send runs its folder.
+        Send => s.has_tab && !s.read_only,
+        // A request tab's, saved or draft; not a runner tab's.
+        Save | SaveAs | CopyAsCurl | FocusUrl | ShowRequestHistory => {
+            s.has_tab && !s.read_only && !s.runner_tab
         }
         // On a History panel row it clears that row's request.
-        ClearRequestHistory => (s.has_tab && !s.read_only) || s.history_row,
+        ClearRequestHistory => (s.has_tab && !s.read_only && !s.runner_tab) || s.history_row,
         CloseTab | NextTab | PrevTab | FindInBody | ShowConsole => s.has_tab,
         OpenAsDraft => s.has_tab && s.read_only && !s.folder_gone,
         BackToLatest => s.has_tab && s.viewing_send,

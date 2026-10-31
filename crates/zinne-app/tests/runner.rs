@@ -287,6 +287,59 @@ fn run_collection_disabled_without_collection(_cx: &mut TestAppContext) {
     assert!(applies(CommandId::RunFolder, &tab));
 }
 
+#[gpui_kit::test]
+fn request_only_commands_off_on_runner_tab(_cx: &mut TestAppContext) {
+    let request_only = [
+        CommandId::Save,
+        CommandId::SaveAs,
+        CommandId::CopyAsCurl,
+        CommandId::FocusUrl,
+        CommandId::ShowRequestHistory,
+        CommandId::ClearRequestHistory,
+    ];
+    let base = Situation {
+        has_collection: true,
+        has_tab: true,
+        ..Situation::default()
+    };
+    let saved = Situation {
+        request_tab: true,
+        ..base.clone()
+    };
+    // A draft: a tab, but not a saved request's.
+    let draft = base.clone();
+    let runner = Situation {
+        runner_tab: true,
+        ..base.clone()
+    };
+    for id in request_only {
+        assert!(applies(id, &saved), "{id:?} on a saved request tab");
+        assert!(applies(id, &draft), "{id:?} on a draft");
+        assert!(!applies(id, &runner), "{id:?} on a runner tab");
+    }
+    // Send runs the runner tab's folder; Close Tab still closes it.
+    assert!(applies(CommandId::Send, &runner));
+    assert!(applies(CommandId::CloseTab, &runner));
+    // A History panel row still clears its own request.
+    let row = Situation {
+        history_row: true,
+        ..runner
+    };
+    assert!(applies(CommandId::ClearRequestHistory, &row));
+}
+
+#[gpui_kit::test]
+fn palette_situation_marks_runner_tab(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    open_runner(&mut s, "users");
+    press(&mut s, CommandId::CommandPalette);
+    let rows = palette_rows(&mut s);
+    let save = rows.iter().find(|r| r.id == CommandId::Save).unwrap();
+    assert!(!save.enabled, "Save is listed disabled on a runner tab");
+    let send = rows.iter().find(|r| r.id == CommandId::Send).unwrap();
+    assert!(send.enabled);
+}
+
 fn open_list_tab(s: &mut Setup) {
     let c = s.c;
     s.model.update(s.vcx, |m, cx| {

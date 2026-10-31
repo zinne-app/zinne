@@ -300,3 +300,103 @@ impl RunnerView {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use zinne_core::collection::RelPath;
+    use zinne_core::model::Method;
+    use zinne_http::HttpError;
+    use zinne_runner::{RunError, RunResult};
+    use zinne_workspace::runner::{RunStep, RunSummary};
+    use zinne_workspace::sent_mask::SentMask;
+
+    use super::*;
+
+    fn failed_step(index: usize) -> RunStep {
+        RunStep {
+            index,
+            location: RelPath::from("a.toml"),
+            name: "A".to_string(),
+            method: Method::default(),
+            result: Arc::new(RunResult {
+                unresolved: Vec::new(),
+                sent: None,
+                response: Err(RunError::Http(HttpError::Timeout)),
+                asserts: Vec::new(),
+                captures: Vec::new(),
+                scripts: Default::default(),
+                runtime_ops: Vec::new(),
+                secret_values: Vec::new(),
+                next_request: None,
+            }),
+            mask: Arc::new(SentMask::default()),
+            passed: false,
+            body_dropped: false,
+        }
+    }
+
+    fn done(reason: RunEndReason, steps: usize, env_dropped: Option<&str>) -> Vec<String> {
+        let mut run_steps = RunSteps::default();
+        for ix in 0..steps {
+            run_steps.push(failed_step(ix));
+        }
+        summary_lines(&RunnerState::Done {
+            steps: run_steps,
+            skipped: Vec::new(),
+            end: RunSummary {
+                reason,
+                elapsed: Duration::from_millis(42),
+                env_dropped: env_dropped.map(str::to_string),
+            },
+        })
+    }
+
+    #[test]
+    fn finished_has_only_the_counts() {
+        assert_eq!(
+            done(RunEndReason::Finished, 2, None),
+            ["2 failed · 0 passed · 0 tests · 42 ms"]
+        );
+    }
+
+    #[test]
+    fn reason_lines_are_verbatim() {
+        let reason = |r| done(r, 3, None).pop().unwrap();
+        assert_eq!(
+            reason(RunEndReason::Cancelled),
+            "Cancelled after 3 requests"
+        );
+        assert_eq!(
+            reason(RunEndReason::StoppedByScript),
+            "Stopped by pm.setNextRequest(null)"
+        );
+        assert_eq!(
+            reason(RunEndReason::StoppedOnFailure),
+            "Stopped on first failure"
+        );
+        assert_eq!(
+            reason(RunEndReason::UnknownNext("Login".to_string())),
+            "setNextRequest: no request named \"Login\" in this run"
+        );
+    }
+
+    #[test]
+    fn env_dropped_line_comes_last() {
+        assert_eq!(
+            done(RunEndReason::StoppedOnFailure, 1, Some("staging")),
+            [
+                "1 failed · 0 passed · 0 tests · 42 ms",
+                "Stopped on first failure",
+                "Variable changes for \"staging\" were not kept: the environment no longer exists",
+            ]
+        );
+    }
+
+    #[test]
+    fn idle_has_no_summary() {
+        assert!(summary_lines(&RunnerState::Idle).is_empty());
+    }
+}

@@ -265,6 +265,7 @@ fn applicability_rule() {
         has_openapi: false,
         viewing_send: false,
         read_only: false,
+        runner_tab: false,
         history_row: false,
         folder_gone: false,
         env_target: None,
