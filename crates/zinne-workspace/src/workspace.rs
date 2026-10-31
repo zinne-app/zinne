@@ -231,8 +231,9 @@ pub enum FileOp {
 }
 
 impl Tab {
+    /// A runner tab never is: its draft is a placeholder, not an edit.
     pub fn is_dirty(&self) -> bool {
-        self.saved.as_ref() != Some(&self.draft)
+        self.runner.is_none() && self.saved.as_ref() != Some(&self.draft)
     }
 
     pub fn title(&self) -> String {

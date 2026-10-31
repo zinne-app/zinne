@@ -257,14 +257,17 @@ async fn captured_secret_masked_in_later_step() {
     assert!(!printed[0].contains(CAPTURED), "{printed:?}");
 
     s.h.flush().recv().unwrap();
+    let mut matched = 0;
     for row in s.h.list(10).recv().unwrap().unwrap() {
         let stored = s.h.load(row.id).recv().unwrap().unwrap().unwrap();
         if row.meta.location == "flow/b.toml" {
+            matched += 1;
             assert!(!stored.written.contains(CAPTURED), "{}", stored.written);
             let body = &stored.result.response.as_ref().unwrap().body;
             assert!(!String::from_utf8_lossy(body).contains(CAPTURED));
         }
     }
+    assert_eq!(matched, 1, "step 2's history row");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -478,6 +481,32 @@ fn budget_drops_oldest_bodies() {
     assert_eq!(steps.tests(), 3);
     assert_eq!(steps.passed(), 3);
     assert_eq!(steps.failed(), 0);
+}
+
+#[test]
+fn budget_counts_and_drops_sent_bodies() {
+    let sent_step = |index: usize| {
+        let mut step = big_step(index, Bytes::new());
+        Arc::make_mut(&mut step.result).sent.as_mut().unwrap().body =
+            PreparedBody::Bytes(vec![b'x'; 120 * MB]);
+        step
+    };
+    let mut steps = RunSteps::default();
+    for i in 0..3 {
+        steps.push(sent_step(i));
+    }
+    let sent_len = |s: &RunStep| match &s.result.sent.as_ref().unwrap().body {
+        PreparedBody::Bytes(b) => b.len(),
+        other => panic!("{other:?}"),
+    };
+    let all = steps.steps();
+    for step in &all[..2] {
+        assert!(step.body_dropped, "step {} kept its sent body", step.index);
+        assert_eq!(sent_len(step), 0);
+        assert_eq!(step.result.sent.as_ref().unwrap().method, "GET");
+    }
+    assert!(!all[2].body_dropped);
+    assert_eq!(sent_len(&all[2]), 120 * MB);
 }
 
 #[tokio::test(flavor = "multi_thread")]

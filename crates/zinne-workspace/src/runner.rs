@@ -14,6 +14,7 @@ use zinne_core::model::Method;
 use zinne_core::run_plan::plan;
 use zinne_core::runtime::{RuntimeScope, RuntimeVars};
 use zinne_history::Owner;
+use zinne_http::PreparedBody;
 use zinne_runner::{
     CollectionRunEnd, CollectionRunInput, RunEndReason, RunResult, StepDone, run_collection,
 };
@@ -61,7 +62,7 @@ pub struct RunStep {
 }
 
 impl RunStep {
-    /// Bytes of response body and console output the step holds.
+    /// Bytes of response body, console output and sent request body the step holds.
     fn held(&self) -> usize {
         let body = self.result.response.as_ref().map_or(0, |r| r.body.len());
         let console: usize = self
@@ -71,7 +72,11 @@ impl RunStep {
             .iter()
             .map(|e| e.text.len())
             .sum();
-        body + console
+        let sent = match self.result.sent.as_ref().map(|s| &s.body) {
+            Some(PreparedBody::Bytes(b)) => b.len(),
+            _ => 0,
+        };
+        body + console + sent
     }
 
     fn drop_body(&mut self) {
@@ -80,6 +85,9 @@ impl RunStep {
             r.body = Default::default();
         }
         result.scripts.console.clear();
+        if let Some(PreparedBody::Bytes(b)) = result.sent.as_mut().map(|s| &mut s.body) {
+            *b = Vec::new();
+        }
         self.result = Arc::new(result);
         self.body_dropped = true;
     }

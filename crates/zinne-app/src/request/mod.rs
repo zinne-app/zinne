@@ -49,16 +49,11 @@ use kv_table::KvTable;
 use path_params::PathParamsTable;
 use scripts::ScriptsEditor;
 
-/// Whether the tab shows as having unsaved edits; a runner tab never does.
-fn shows_dirty(tab: &Tab) -> bool {
-    tab.runner.is_none() && tab.is_dirty()
-}
-
 /// The tab's strip label: its title, `●` when it has unsaved edits, `⚠` when
 /// its file changed on disk under them.
 pub fn tab_label(tab: &Tab) -> String {
     let mut label = tab.title();
-    if shows_dirty(tab) {
+    if tab.is_dirty() {
         label.push_str(" ●");
     }
     if tab.conflict.is_some() {
@@ -262,7 +257,7 @@ impl Render for TabBar {
                 let id = t.id;
                 let label: SharedString = tab_label(t).into();
                 let selected = active == Some(id);
-                let dirty = shows_dirty(t);
+                let dirty = t.is_dirty();
                 let runner = t.runner.is_some();
                 let hovered = self.hovered == Some(id);
                 // The close slot: ● while dirty, ✕ under the pointer or on

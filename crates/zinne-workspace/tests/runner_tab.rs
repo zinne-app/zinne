@@ -46,6 +46,17 @@ fn open_runner_activates() {
 }
 
 #[test]
+fn runner_tab_never_dirty() {
+    let (dir, mut ws) = setup();
+    let c = ws.open_collection(dir.path()).unwrap();
+    let t = ws.open_runner(c, p("users"));
+    ws.update_draft(t, |r| r.name = "edited".into());
+    assert_ne!(ws.tab(t).unwrap().draft.name, "");
+    assert!(!ws.tab(t).unwrap().is_dirty());
+    assert!(!ws.dirty_tabs().contains(&t));
+}
+
+#[test]
 fn open_runner_twice_focuses() {
     let (dir, mut ws) = setup();
     let c = ws.open_collection(dir.path()).unwrap();
