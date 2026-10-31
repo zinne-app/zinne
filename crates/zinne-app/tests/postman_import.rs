@@ -809,7 +809,7 @@ fn palette_lists_import_postman_env_disabled_without_collection(cx: &mut TestApp
         .find(|c| c.id == CommandId::ImportPostmanEnvironment)
         .unwrap();
     assert_eq!(default_key(info), None);
-    assert_eq!(CommandId::ALL.len(), 51);
+    assert_eq!(CommandId::ALL.len(), 53);
 }
 
 #[gpui_kit::test]

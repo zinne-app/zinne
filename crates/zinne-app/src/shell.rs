@@ -18,11 +18,13 @@ use gpui_kit::{
     SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _,
     WeakEntity, Window, div, px,
 };
+use zinne_core::collection::RelPath;
 use zinne_openapi::ApplySummary;
 use zinne_postman::EnvImportSummary;
 use zinne_workspace::commands::CommandId;
 use zinne_workspace::disk::Resolution;
 use zinne_workspace::env_edit::EnvEdit;
+use zinne_workspace::runner::RunnerState;
 use zinne_workspace::settings::{DockSide, Settings, ThemeChoice};
 use zinne_workspace::workspace::{CollectionId, Conflict, RunState, TabId, WorkspaceError};
 
@@ -31,9 +33,10 @@ use crate::actions::{
     CloseTab, CommandPalette, CopyAsCurl, DeleteEnvironment, DuplicateEnvironment, EditEnvironment,
     FindRequest, FocusUrl, ImportOpenApi, ImportPostmanCollection, ImportPostmanEnvironment,
     NewEnvironment, NewRequest, NewRequestFromCurl, NextTab, OpenAsDraft, OpenCollection, PrevTab,
-    Quit, ReloadFromDisk, RenameEnvironment, Save, SaveAs, Send, ShowConsole, ShowCookies,
-    ShowRequestHistory, SwitchEnvironment, ThemeFrappe, ThemeLatte, ThemeMacchiato, ThemeMocha,
-    ThemeSystem, ToggleDockSide, ToggleHistory, ToggleSidebar, UpdateFromOpenApi,
+    Quit, ReloadFromDisk, RenameEnvironment, RunCollection, RunFolder, Save, SaveAs, Send,
+    ShowConsole, ShowCookies, ShowRequestHistory, SwitchEnvironment, ThemeFrappe, ThemeLatte,
+    ThemeMacchiato, ThemeMocha, ThemeSystem, ToggleDockSide, ToggleHistory, ToggleSidebar,
+    UpdateFromOpenApi,
 };
 use crate::cookies::{CookiesView, clear_cookies};
 use crate::curl::{CurlDialog, copy_as_curl};
@@ -44,7 +47,7 @@ use crate::env::{current_collection, env_target};
 use crate::finder::Finder;
 use crate::history::entry::HistoryEntryView;
 use crate::history::panel::{HistoryPanel, confirm_clear_all};
-use crate::model::{ModelEvent, WorkspaceModel};
+use crate::model::{ModelEvent, WorkspaceModel, parent_of};
 use crate::openapi::{ImportDialog, ReadingSpec, SyncView, prepare, updated_message};
 use crate::palette::{Palette, PaletteSources};
 use crate::postman::{
@@ -975,28 +978,70 @@ impl Shell {
         }
     }
 
+    /// Sends the active request, or runs the active runner tab's folder.
     fn send(&mut self, _: &Send, _: &mut Window, cx: &mut Context<Self>) {
         match self.active_tab(cx) {
             Some(tab) if self.is_read_only(tab, cx) => {}
+            Some(tab) if self.model.read(cx).ws.runner(tab).is_some() => {
+                self.model.update(cx, |m, cx| m.run_collection(tab, cx))
+            }
             Some(tab) => self.model.update(cx, |m, cx| m.send(tab, cx)),
             None => cx.propagate(),
         }
     }
 
-    /// Cancels the active tab's run; with nothing running, Escape goes on.
+    /// Cancels the active tab's run (a runner tab's collection run, else a
+    /// request's); with nothing running, Escape goes on.
     fn cancel(&mut self, _: &Cancel, _: &mut Window, cx: &mut Context<Self>) {
         let ws = &self.model.read(cx).ws;
-        let running = self.active_tab(cx).filter(|t| {
-            ws.tab(*t)
-                .is_some_and(|t| matches!(t.run, RunState::Running { .. }))
-        });
-        match running {
-            Some(tab) => self.model.update(cx, |m, cx| {
+        let Some(tab) = self.active_tab(cx) else {
+            return cx.propagate();
+        };
+        if let Some(runner) = ws.runner(tab) {
+            if matches!(runner.state, RunnerState::Running { .. }) {
+                self.model
+                    .update(cx, |m, cx| m.cancel_collection_run(tab, cx));
+            } else {
+                cx.propagate();
+            }
+            return;
+        }
+        if ws
+            .tab(tab)
+            .is_some_and(|t| matches!(t.run, RunState::Running { .. }))
+        {
+            self.model.update(cx, |m, cx| {
                 m.ws.cancel_run(tab);
                 cx.notify();
-            }),
-            None => cx.propagate(),
+            });
+        } else {
+            cx.propagate();
         }
+    }
+
+    /// Run Collection outside the sidebar's selection: the current
+    /// collection's root.
+    fn run_collection(&mut self, _: &RunCollection, _: &mut Window, cx: &mut Context<Self>) {
+        self.model.update(cx, |m, cx| {
+            if let Some(c) = current_collection(&m.ws) {
+                m.open_runner(c, RelPath::root(), cx);
+            }
+        });
+    }
+
+    /// Run Folder outside the sidebar's selection: the folder of the active
+    /// request tab's file.
+    fn run_folder(&mut self, _: &RunFolder, _: &mut Window, cx: &mut Context<Self>) {
+        self.model.update(cx, |m, cx| {
+            let target =
+                m.ws.active_tab()
+                    .and_then(|t| m.ws.tab(t))
+                    .filter(|t| t.runner.is_none())
+                    .and_then(|t| Some((t.collection, parent_of(t.location.as_ref()?))));
+            if let Some((c, folder)) = target {
+                m.open_runner(c, folder, cx);
+            }
+        });
     }
 
     fn close_tab(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
@@ -1327,6 +1372,8 @@ impl Render for Shell {
             .on_action(cx.listener(Self::toggle_dock_side))
             .on_action(cx.listener(Self::send))
             .on_action(cx.listener(Self::cancel))
+            .on_action(cx.listener(Self::run_collection))
+            .on_action(cx.listener(Self::run_folder))
             .on_action(cx.listener(Self::close_tab))
             .on_action(cx.listener(|this, _: &NextTab, _, cx| this.step_tab(1, cx)))
             .on_action(cx.listener(|this, _: &PrevTab, _, cx| this.step_tab(-1, cx)))

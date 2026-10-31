@@ -17,6 +17,7 @@ use zinne_postman::{EnvImport, EnvImportSummary};
 use zinne_workspace::disk::DiskSnapshot;
 use zinne_workspace::env_edit::EnvEdit;
 use zinne_workspace::history::HistoryKey;
+use zinne_workspace::runner::{CollectionRunTicket, RunnerEvent};
 use zinne_workspace::runs::{RunTicket, Runner, RuntimeSave};
 use zinne_workspace::settings::Settings;
 use zinne_workspace::workspace::{
@@ -130,6 +131,9 @@ pub enum ModelEvent {
     /// A run could not start (no HTTP runtime), or its task died without a
     /// result; the tab is idle.
     RunFailed { tab: TabId, message: String },
+    /// A collection run could not start (no HTTP runtime), or its task died
+    /// without ending; the runner tab is Done as Cancelled, or still idle.
+    RunnerFailed { tab: TabId, message: String },
     /// A queued OpenAPI Apply finished. Every result but `Ok` reloads the
     /// collection (T15a); `Err(StaleApply)` carries the summary of writes
     /// that did land (R14).
@@ -910,6 +914,98 @@ impl WorkspaceModel {
             .ok();
         })
         .detach();
+    }
+
+    /// Focus the runner tab for `folder` of `c`, opening one when needed.
+    pub fn open_runner(
+        &mut self,
+        c: CollectionId,
+        folder: RelPath,
+        cx: &mut Context<Self>,
+    ) -> TabId {
+        let tab = self.ws.open_runner(c, folder);
+        cx.notify();
+        tab
+    }
+
+    /// Run the runner tab's folder on the [`RunnerGlobal`] runtime. Each
+    /// step lands in the tab on the UI thread as it arrives; at the end the
+    /// kept values are written to `.local/state.toml` off it. A missing
+    /// runtime, or a run task that dies without ending, emits
+    /// [`ModelEvent::RunnerFailed`] (the latter leaves the tab Done as
+    /// Cancelled, saving nothing).
+    pub fn run_collection(&mut self, tab: TabId, cx: &mut Context<Self>) {
+        let Some(rt) = cx.try_global::<RunnerGlobal>().map(|r| r.0.handle()) else {
+            cx.emit(ModelEvent::RunnerFailed {
+                tab,
+                message: "the HTTP runtime is not running".to_string(),
+            });
+            return;
+        };
+        let Some(CollectionRunTicket {
+            tab,
+            run_id,
+            mut events,
+            join,
+        }) = self.ws.start_collection_run(tab, &rt)
+        else {
+            return;
+        };
+        let Some(c) = self.ws.tab(tab).map(|t| t.collection) else {
+            return;
+        };
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let mut ended = false;
+            while let Some(event) = events.recv().await {
+                let last = matches!(event, RunnerEvent::Ended(_));
+                let alive = this.update(cx, |m, cx| {
+                    match event {
+                        RunnerEvent::Step(step) => {
+                            m.ws.apply_runner_step(tab, run_id, step);
+                            if m.ws.history().is_some() {
+                                m.wait_for_history(cx);
+                            }
+                        }
+                        RunnerEvent::Ended(end) => {
+                            if let Some(save) = m.ws.finish_collection_run(tab, run_id, end) {
+                                m.save_runtime(c, save, cx);
+                            }
+                        }
+                    }
+                    cx.notify();
+                });
+                if alive.is_err() {
+                    return;
+                }
+                if last {
+                    ended = true;
+                    break;
+                }
+            }
+            let joined = join.await;
+            if ended && joined.is_ok() {
+                return;
+            }
+            let message = match joined {
+                Err(e) => e.to_string(),
+                Ok(()) => "the run stopped without finishing".to_string(),
+            };
+            this.update(cx, |m, cx| {
+                if m.ws.abandon_collection_run(tab, run_id) {
+                    cx.notify();
+                    cx.emit(ModelEvent::RunnerFailed { tab, message });
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Cancel the runner tab's run; it still ends through its `Ended` event.
+    pub fn cancel_collection_run(&mut self, tab: TabId, cx: &mut Context<Self>) {
+        self.ws.cancel_collection_run(tab);
+        cx.notify();
     }
 
     /// Note that a send queued a history insert, and start the waiter if it

@@ -135,6 +135,7 @@ impl TabBar {
                 }
             }
             ModelEvent::RunFailed { message, .. } => format!("The request failed: {message}"),
+            ModelEvent::RunnerFailed { message, .. } => format!("The run failed: {message}"),
             ModelEvent::EnvEditFinished {
                 collection,
                 edit,

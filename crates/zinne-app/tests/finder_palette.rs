@@ -261,6 +261,7 @@ fn applicability_rule() {
         has_tab: true,
         running: false,
         selected: Selected::Nothing,
+        request_tab: false,
         has_openapi: false,
         viewing_send: false,
         read_only: false,

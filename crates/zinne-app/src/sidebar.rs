@@ -30,7 +30,7 @@ use zinne_workspace::workspace::{CloseOutcome, CollectionId, FileOp, Workspace};
 
 use crate::actions::{
     CloseCollection, DeleteItem, DuplicateItem, MoveItemDown, MoveItemUp, NewFolder, NewRequest,
-    OpenCollection, ReloadFromDisk, RenameItem,
+    OpenCollection, ReloadFromDisk, RenameItem, RunCollection, RunFolder,
 };
 use crate::model::{ModelEvent, WorkspaceModel, order_key, parent_of, sibling_keys};
 use crate::ui::empty::{EmptyHint, empty_state};
@@ -494,6 +494,24 @@ impl Sidebar {
         }
     }
 
+    /// Opens the runner for the selected collection's root.
+    fn run_collection(&mut self, _: &RunCollection, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(c) = self.selected.as_ref().and_then(RowKey::collection) else {
+            return cx.propagate();
+        };
+        self.model
+            .update(cx, |m, cx| m.open_runner(c, RelPath::root(), cx));
+    }
+
+    /// Opens the runner for the selected folder, or the selected request's
+    /// folder. With nothing selected, the action goes on to the shell.
+    fn run_folder(&mut self, _: &RunFolder, _: &mut Window, cx: &mut Context<Self>) {
+        let Some((c, folder)) = self.target_folder() else {
+            return cx.propagate();
+        };
+        self.model.update(cx, |m, cx| m.open_runner(c, folder, cx));
+    }
+
     fn rename(&mut self, _: &RenameItem, window: &mut Window, cx: &mut Context<Self>) {
         let Some((c, path, _)) = self.selected_node().filter(|(_, p, _)| !p.is_root()) else {
             return;
@@ -890,11 +908,15 @@ impl Sidebar {
             ),
             _ => (false, false, false),
         };
+        let is_folder = is_node && !is_root && !is_request;
         el.context_menu(move |menu, _, _| {
             menu.action_context(focus.clone())
                 .menu("New Request", Box::new(NewRequest))
                 .menu("New Folder", Box::new(NewFolder))
                 .separator()
+                .when(is_root, |menu| menu.menu("Run…", Box::new(RunCollection)))
+                .when(is_folder, |menu| menu.menu("Run…", Box::new(RunFolder)))
+                .when(is_root || is_folder, |menu| menu.separator())
                 .menu_with_disabled("Rename", Box::new(RenameItem), !is_node || is_root)
                 .menu_with_disabled("Duplicate", Box::new(DuplicateItem), !is_request)
                 .menu_with_disabled("Delete", Box::new(DeleteItem), !is_node || is_root)
@@ -997,6 +1019,8 @@ impl Render for Sidebar {
             .on_action(cx.listener(Self::rename))
             .on_action(cx.listener(Self::duplicate))
             .on_action(cx.listener(Self::delete))
+            .on_action(cx.listener(Self::run_collection))
+            .on_action(cx.listener(Self::run_folder))
             .on_action(cx.listener(Self::close_collection))
             .on_action(cx.listener(Self::move_up))
             .on_action(cx.listener(Self::move_down))

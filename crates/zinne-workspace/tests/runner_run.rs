@@ -590,3 +590,29 @@ async fn empty_plan_returns_none() {
     assert!(s.ws.start_collection_run(t, &Handle::current()).is_none());
     assert!(matches!(s.ws.runner(t).unwrap().state, RunnerState::Idle));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn abandon_ends_a_running_tab_as_cancelled_without_a_save() {
+    let mut s = setup(&[
+        ("flow/a.toml", &req("A", "GET", "/echo", "", "")),
+        ("flow/b.toml", &req("B", "GET", "/slow/2000", "", "")),
+        ("flow/folder.toml", &order(&["a", "b"])),
+    ])
+    .await;
+    let t = s.ws.open_runner(s.c, p("flow"));
+    let mut ticket = start(&mut s.ws, t);
+    next_step(&mut s.ws, &mut ticket).await;
+    // A run id that is not the current one changes nothing.
+    assert!(!s.ws.abandon_collection_run(t, ticket.run_id + 1));
+    assert!(matches!(
+        s.ws.runner(t).unwrap().state,
+        RunnerState::Running { .. }
+    ));
+    assert!(s.ws.abandon_collection_run(t, ticket.run_id));
+    let (steps, end) = done(&s.ws, t);
+    assert_eq!(steps.steps().len(), 1);
+    assert_eq!(end.reason, RunEndReason::Cancelled);
+    // The run is over for the tab: nothing more lands or is saved.
+    assert!(!s.ws.abandon_collection_run(t, ticket.run_id));
+    ticket.join.abort();
+}

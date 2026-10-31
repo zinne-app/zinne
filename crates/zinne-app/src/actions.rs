@@ -56,6 +56,8 @@ actions!(
         OpenAsDraft,
         ToggleHistory,
         ClearAllHistory,
+        RunCollection,
+        RunFolder,
         Quit,
     ]
 );
@@ -128,6 +130,8 @@ pub fn action_for(id: CommandId) -> Box<dyn Action> {
         CommandId::OpenAsDraft => Box::new(OpenAsDraft),
         CommandId::ToggleHistory => Box::new(ToggleHistory),
         CommandId::ClearAllHistory => Box::new(ClearAllHistory),
+        CommandId::RunCollection => Box::new(RunCollection),
+        CommandId::RunFolder => Box::new(RunFolder),
         CommandId::Quit => Box::new(Quit),
     }
 }

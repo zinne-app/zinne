@@ -14,6 +14,7 @@ use gpui_kit::{
     Window, div,
 };
 use zinne_workspace::commands::{COMMANDS, CommandId, CommandInfo, match_commands};
+use zinne_workspace::runner::RunnerState;
 use zinne_workspace::workspace::{RunState, Workspace};
 
 use crate::actions::{action_for, default_key};
@@ -46,6 +47,9 @@ pub struct Situation {
     /// The active tab's request is running.
     pub running: bool,
     pub selected: Selected,
+    /// The active tab is a saved request's (not a draft, a runner or a
+    /// history entry).
+    pub request_tab: bool,
     /// The current collection (the active tab's, else the first open one)
     /// has an `[[openapi]]` source.
     pub has_openapi: bool,
@@ -89,8 +93,16 @@ impl Situation {
         Situation {
             has_collection: !ws.collections().is_empty(),
             has_tab: active.is_some(),
-            running: active.is_some_and(|t| matches!(t.run, RunState::Running { .. })),
+            running: active.is_some_and(|t| {
+                matches!(t.run, RunState::Running { .. })
+                    || t.runner
+                        .as_ref()
+                        .is_some_and(|r| matches!(r.state, RunnerState::Running { .. }))
+            }),
             selected,
+            request_tab: active.is_some_and(|t| {
+                t.runner.is_none() && t.location.is_some() && t.history_entry.is_none()
+            }),
             has_openapi: current_collection(ws).is_some_and(|c| !ws.openapi_sources(c).is_empty()),
             viewing_send,
             read_only: active.is_some_and(|t| t.history_entry.is_some()),
@@ -134,6 +146,10 @@ pub fn applies(id: CommandId, s: &Situation) -> bool {
         DuplicateItem => s.selected == Selected::Request,
         RenameEnvironment | DuplicateEnvironment | DeleteEnvironment => s.env_target.is_some(),
         UpdateFromOpenApi => s.has_openapi,
+        RunCollection => s.has_collection,
+        // The selected folder or request's folder, else the active request
+        // tab's.
+        RunFolder => matches!(s.selected, Selected::Folder | Selected::Request) || s.request_tab,
         FindRequest
         | CommandPalette
         | ToggleSidebar
@@ -164,6 +180,8 @@ pub fn routes_to_sidebar(id: CommandId) -> bool {
             | DeleteItem
             | MoveItemUp
             | MoveItemDown
+            | RunCollection
+            | RunFolder
     )
 }
 

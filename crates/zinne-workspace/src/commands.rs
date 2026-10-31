@@ -55,11 +55,13 @@ pub enum CommandId {
     OpenAsDraft,
     ToggleHistory,
     ClearAllHistory,
+    RunCollection,
+    RunFolder,
     Quit,
 }
 
 impl CommandId {
-    pub const ALL: [CommandId; 51] = [
+    pub const ALL: [CommandId; 53] = [
         CommandId::Send,
         CommandId::Cancel,
         CommandId::Save,
@@ -110,6 +112,8 @@ impl CommandId {
         CommandId::OpenAsDraft,
         CommandId::ToggleHistory,
         CommandId::ClearAllHistory,
+        CommandId::RunCollection,
+        CommandId::RunFolder,
         CommandId::Quit,
     ];
 }
@@ -317,6 +321,8 @@ pub const COMMANDS: &[CommandInfo] = &[
         None,
     ),
     plain(CommandId::ClearAllHistory, "Clear All History…"),
+    plain(CommandId::RunCollection, "Run Collection…"),
+    plain(CommandId::RunFolder, "Run Folder…"),
     cmd(CommandId::Quit, "Quit", Some("cmd-q"), Some("ctrl-q"), None),
 ];
 

@@ -392,6 +392,38 @@ impl Workspace {
         save
     }
 
+    /// Give up on run `run_id` of the tab (its task died without an `Ended`),
+    /// so the tab is not left Running: it goes Done as Cancelled with the
+    /// steps it has. Nothing is kept and no runtime save results. `false`
+    /// when that run is not the tab's current one.
+    pub fn abandon_collection_run(&mut self, tab: TabId, run_id: u64) -> bool {
+        let Some(r) = self.runner_mut(tab) else {
+            return false;
+        };
+        if !matches!(r.state, RunnerState::Running { run_id: current, .. } if current == run_id) {
+            return false;
+        }
+        let RunnerState::Running {
+            steps,
+            skipped,
+            snapshot,
+            ..
+        } = std::mem::replace(&mut r.state, RunnerState::Idle)
+        else {
+            unreachable!("checked above");
+        };
+        r.state = RunnerState::Done {
+            steps,
+            skipped,
+            end: RunSummary {
+                reason: RunEndReason::Cancelled,
+                elapsed: snapshot.started.elapsed(),
+                env_dropped: None,
+            },
+        };
+        true
+    }
+
     /// Cancel the tab's run if one is in flight. The run still ends through
     /// its `Ended` event and [`Workspace::finish_collection_run`].
     pub fn cancel_collection_run(&mut self, tab: TabId) {
