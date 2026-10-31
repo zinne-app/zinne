@@ -53,6 +53,8 @@ tempfile = "3.27.0"
 pretty_assertions = "1.4.1"
 
 # gpui-base with `InputState::set_text_decorations`, so the URL bar can colour
-# its `{{vars}}` and `:params` (see vendor/gpui-base, "Zinne patch").
+# its `{{vars}}` and `:params`; gpui-component with menu shortcuts in the row's
+# text colour while it is highlighted (see vendor/*, "Zinne patch").
 [patch.crates-io]
 gpui-base = { path = "vendor/gpui-base" }
+gpui-component = { path = "vendor/gpui-component" }
