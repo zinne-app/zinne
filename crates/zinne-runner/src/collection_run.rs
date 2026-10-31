@@ -116,7 +116,10 @@ where
         .await;
         steps += 1;
 
-        if cancelled {
+        // A cancel during the post phase keeps the response `Ok`, so also
+        // consult the token: a cancelled run takes no further step and its
+        // reason is `Cancelled`, whatever `setNextRequest` asked for.
+        if cancelled || cancel.is_cancelled() {
             return finish(RunEndReason::Cancelled, steps, working);
         }
         if !passed && input.stop_on_failure {

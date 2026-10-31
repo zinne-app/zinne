@@ -336,7 +336,12 @@ async fn start_unchanged_end_changed() {
 #[tokio::test]
 async fn postman_flow_all_pass() {
     let srv = zinne_testserver::spawn().await;
-    let script = |lines: &[&str]| json!([{ "listen": "test", "script": { "type": "text/javascript", "exec": lines } }]);
+    let script = |lines: &[&str]| {
+        json!([{
+            "listen": "test",
+            "script": { "type": "text/javascript", "exec": lines }
+        }])
+    };
     let item = |name: &str, method: &str, path: &str, headers: Value, lines: &[&str]| {
         json!({
             "name": name,
@@ -398,4 +403,41 @@ async fn postman_flow_all_pass() {
         assert!(s.passed, "{}: {:?}", s.request.name, s.result);
     }
     assert_eq!(out.end.reason, RunEndReason::Finished);
+}
+
+/// A cancel during a post script keeps the response `Ok`, but the run still
+/// ends `Cancelled` and takes no further step, even though the script asked
+/// to stop, to jump on, or the step was the last one.
+#[tokio::test]
+async fn cancel_during_post_script_ends_cancelled() {
+    for post in [
+        "pm.setNextRequest(null); while(true){}",
+        "pm.setNextRequest('B'); while(true){}",
+        "while(true){}",
+    ] {
+        let srv = zinne_testserver::spawn().await;
+        let (_d, c) = make_collection(
+            &srv.base_url,
+            &[
+                ("a.toml", &req("A", "/echo", post, "")),
+                ("b.toml", &req("B", "/echo", "", "")),
+            ],
+        );
+        let cancel = CancellationToken::new();
+        let c2 = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            c2.cancel();
+        });
+        let out = run_all(
+            &c,
+            &order(&["a.toml", "b.toml"]),
+            RuntimeVars::default(),
+            false,
+            cancel,
+        )
+        .await;
+        assert_eq!(out.end.reason, RunEndReason::Cancelled, "{post}");
+        assert_eq!(out.names(), ["A"], "{post}");
+    }
 }
