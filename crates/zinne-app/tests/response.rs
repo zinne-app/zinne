@@ -22,10 +22,12 @@ use zinne_app::theme::{load_themes, zinne_colors};
 use zinne_app::ui::badge::{method_color, status_color};
 use zinne_core::collection::RelPath;
 use zinne_core::model::{ApiKeyLocation, Assert, AssertOp, Auth, KeyValue, Request};
+use zinne_http::HttpResponse;
 use zinne_runner::RunResult;
 use zinne_testserver::TestServer;
 use zinne_workspace::body::{Tok, status_line};
 use zinne_workspace::runs::Runner;
+use zinne_workspace::sent_mask::SentMask;
 use zinne_workspace::settings::{ProxyPref, Settings};
 use zinne_workspace::workspace::{CollectionId, RunState, TabId, Workspace};
 
@@ -941,4 +943,178 @@ fn method_badge_grows_for_long_methods(cx: &mut TestAppContext) {
             "OPTIONS needs more than 42px, got {options:?}"
         );
     });
+}
+
+/// A response result with `body` and no checks.
+fn result_with_body(body: &str) -> Arc<RunResult> {
+    Arc::new(RunResult {
+        unresolved: Vec::new(),
+        sent: None,
+        response: Ok(HttpResponse {
+            status: 200,
+            reason: "OK".to_string(),
+            headers: vec![("Content-Type".to_string(), "application/json".to_string())],
+            body: Bytes::from(body.to_string()),
+            elapsed: Duration::from_millis(42),
+            final_url: "http://localhost/".to_string(),
+            redirects: Vec::new(),
+        }),
+        asserts: Vec::new(),
+        captures: Vec::new(),
+        scripts: Default::default(),
+        runtime_ops: Vec::new(),
+        secret_values: Vec::new(),
+        next_request: None,
+    })
+}
+
+/// A window holding only a detached dock over a workspace with the sample
+/// collection and a test server.
+#[allow(clippy::type_complexity)]
+fn detached_open(
+    cx: &mut TestAppContext,
+) -> (
+    TempDir,
+    Entity<WorkspaceModel>,
+    Entity<ResponseDock>,
+    &mut VisualTestContext,
+    (TestServer, Arc<Runner>),
+    CollectionId,
+) {
+    init(cx);
+    let dir = TempDir::new().unwrap();
+    let fixture =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../zinne-core/tests/fixtures/sample-api");
+    copy_dir(&fixture, dir.path());
+    let runner = Arc::new(Runner::new().unwrap());
+    let server = runner.handle().block_on(zinne_testserver::spawn());
+    for (rel, url) in [
+        ("collection.toml", "https://api.example.com"),
+        ("environments/local.toml", "http://localhost:8080"),
+    ] {
+        rewrite(dir.path(), rel, url, &server.base_url);
+    }
+    rewrite(dir.path(), "auth/login.toml", "/auth/login", "/login");
+    cx.executor().allow_parking();
+    cx.update(|cx| cx.set_global(RunnerGlobal(Arc::clone(&runner))));
+    let mut settings = Settings::default();
+    settings.http.proxy = ProxyPref::Off;
+    let mut ws = Workspace::new(settings);
+    let c = ws.open_collection(dir.path()).unwrap();
+    ws.set_active_env(c, Some("local".to_string()));
+    let model = cx.new(|_| WorkspaceModel::new(ws, None));
+    let dock_model = model.clone();
+    let (root, vcx) = cx.add_window_view(move |window, cx| {
+        let dock = cx.new(|cx| ResponseDock::detached(dock_model, window, cx));
+        Root::new(dock, window, cx)
+    });
+    let dock = vcx.update(|_, cx| {
+        root.read(cx)
+            .view()
+            .clone()
+            .downcast::<ResponseDock>()
+            .unwrap()
+    });
+    vcx.run_until_parked();
+    (dir, model, dock, vcx, (server, runner), c)
+}
+
+fn show(
+    vcx: &mut VisualTestContext,
+    dock: &Entity<ResponseDock>,
+    shown: Option<(Arc<RunResult>, bool)>,
+) {
+    let shown = shown.map(|(r, d)| (r, Arc::new(SentMask::default()), d));
+    dock.update(vcx, |d, cx| d.show(shown, cx));
+    vcx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn detached_shows_given_result(cx: &mut TestAppContext) {
+    let (_dir, _model, dock, vcx, _keep, _c) = detached_open(cx);
+    assert!(exists(vcx, "response-empty"));
+    show(vcx, &dock, Some((result_with_body("{\"a\":1}"), false)));
+    assert_eq!(
+        label(vcx, "response-status").as_deref(),
+        Some("200 OK · 42 ms · 7 B")
+    );
+    let rows = labels(vcx, "body-row").join("\n");
+    assert!(rows.contains("\"a\""), "{rows}");
+    show(vcx, &dock, None);
+    assert!(exists(vcx, "response-empty"));
+}
+
+#[gpui_kit::test]
+fn detached_has_no_history_tab(cx: &mut TestAppContext) {
+    let (_dir, _model, dock, vcx, _keep, _c) = detached_open(cx);
+    show(vcx, &dock, Some((result_with_body("{}"), false)));
+    assert_eq!(
+        dock.read_with(vcx, |d, cx| d.tab_labels(cx)),
+        ["Body", "Headers", "Tests", "Timeline", "Console"]
+    );
+    assert!(!exists(vcx, "history-list"));
+    dock.update(vcx, |d, cx| d.select(DockTab::History, cx));
+    assert_eq!(dock.read_with(vcx, |d, _| d.active()), DockTab::Body);
+}
+
+#[gpui_kit::test]
+fn detached_body_dropped_note(cx: &mut TestAppContext) {
+    let (_dir, _model, dock, vcx, _keep, _c) = detached_open(cx);
+    show(vcx, &dock, Some((result_with_body("{\"a\":1}"), true)));
+    assert_eq!(
+        label(vcx, "response-body-dropped").as_deref(),
+        Some(
+            "Body not kept: this run keeps the newest 200 MB of responses. The global History panel has a copy (up to 1 MB)."
+        )
+    );
+    assert!(!exists(vcx, ("body-row", 0usize)));
+    // Status and headers still show.
+    assert_eq!(
+        label(vcx, "response-status").as_deref(),
+        Some("200 OK · 42 ms · 7 B")
+    );
+    dock.update(vcx, |d, cx| d.select(DockTab::Headers, cx));
+    assert!(!exists(vcx, "response-body-dropped"));
+}
+
+#[gpui_kit::test]
+fn detached_ignores_active_tab(cx: &mut TestAppContext) {
+    let (_dir, model, dock, vcx, _keep, c) = detached_open(cx);
+    show(vcx, &dock, Some((result_with_body("{\"a\":1}"), false)));
+    let t = model.update(vcx, |m, cx| {
+        let t = m.ws.open_request(c, &p("auth/login.toml")).unwrap();
+        m.send(t, cx);
+        t
+    });
+    let start = Instant::now();
+    loop {
+        vcx.run_until_parked();
+        let done = model.read_with(vcx, |m, _| {
+            matches!(m.ws.tab(t).unwrap().run, RunState::Done(_))
+        });
+        if done {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    vcx.run_until_parked();
+    assert_eq!(
+        label(vcx, "response-status").as_deref(),
+        Some("200 OK · 42 ms · 7 B")
+    );
+    let rows = labels(vcx, "body-row").join("\n");
+    assert!(rows.contains("\"a\""), "{rows}");
+}
+
+#[gpui_kit::test]
+fn docked_runner_tab_shows_empty_state(cx: &mut TestAppContext) {
+    let s = open(cx);
+    let c = s.c;
+    s.model.update(s.vcx, |m, cx| {
+        m.ws.open_runner(c, p(""));
+        cx.notify();
+    });
+    s.vcx.run_until_parked();
+    assert!(exists(s.vcx, "response-empty"));
 }
