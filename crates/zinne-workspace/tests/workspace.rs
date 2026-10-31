@@ -46,7 +46,7 @@ fn same_root_through_a_symlink_is_one_collection() {
     // The load resolves the root off the UI thread.
     let loaded = LoadedCollection::load(&link, ws.settings().http_settings()).unwrap();
     assert_eq!(loaded.canonical_root, fs::canonicalize(dir.path()).unwrap());
-    assert_eq!(ws.open_loaded(loaded), a);
+    assert_eq!(ws.open_loaded(loaded).0, a);
     assert_eq!(ws.open_collection(&link).unwrap(), a);
     assert_eq!(ws.collections().len(), 1);
 }
@@ -381,7 +381,7 @@ fn open_loaded_matches_open_collection() {
         .join()
         .unwrap()
         .unwrap();
-    let id = ws.open_loaded(loaded);
+    let (id, _) = ws.open_loaded(loaded);
     let open = ws.collection(id).unwrap();
     assert!(
         open.collection
@@ -400,7 +400,7 @@ fn open_loaded_matches_open_collection() {
 
     // A second load of an already-open root keeps the first.
     let again = LoadedCollection::load(dir.path(), ws.settings().http_settings()).unwrap();
-    assert_eq!(ws.open_loaded(again), id);
+    assert_eq!(ws.open_loaded(again).0, id);
     assert_eq!(ws.open_collection(dir.path()).unwrap(), id);
     assert_eq!(ws.collections().len(), 1);
 }
@@ -1002,6 +1002,41 @@ fn gone_pref_is_forgotten_so_a_later_namesake_is_not_activated() {
         ws.collection(c).unwrap().active_env.as_deref(),
         Some("local")
     );
+}
+
+#[test]
+fn a_load_writes_nothing_and_only_a_new_open_forgets_a_gone_pref() {
+    let (dir, mut ws) = setup();
+    let c = ws.open_collection(dir.path()).unwrap();
+    // A gone pref on disk while open, as after its file was deleted outside.
+    fs::create_dir_all(dir.path().join(".local")).unwrap();
+    fs::write(
+        dir.path().join(".local/state.toml"),
+        "active_env = \"prod\"\n",
+    )
+    .unwrap();
+    // The load runs off the UI thread, so a runtime save of the open
+    // collection can land meanwhile: it must not write over that.
+    let loaded = LoadedCollection::load(dir.path(), ws.settings().http_settings()).unwrap();
+    assert_eq!(
+        read(dir.path(), ".local/state.toml"),
+        "active_env = \"prod\"\n"
+    );
+    // Already open: its own runtime saves are the newer, so none here.
+    let (id, save) = ws.open_loaded(loaded);
+    assert_eq!(id, c);
+    assert!(save.is_none());
+
+    // A new open forgets it, in a save written like any other.
+    let mut fresh = Workspace::new(Settings::default());
+    let loaded = LoadedCollection::load(dir.path(), fresh.settings().http_settings()).unwrap();
+    let (c, save) = fresh.open_loaded(loaded);
+    assert_eq!(
+        fresh.collection(c).unwrap().active_env.as_deref(),
+        Some("local")
+    );
+    save.expect("a gone pref is forgotten").run().unwrap();
+    assert!(!read(dir.path(), ".local/state.toml").contains("prod"));
 }
 
 #[test]

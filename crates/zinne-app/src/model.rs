@@ -1145,7 +1145,10 @@ impl WorkspaceModel {
             };
             let id = this
                 .update(cx, |m, cx| {
-                    let id = m.ws.open_loaded(loaded);
+                    let (id, save) = m.ws.open_loaded(loaded);
+                    if let Some(save) = save {
+                        m.save_runtime(id, save, cx);
+                    }
                     m.watch_loaded(id, snapshot, cx);
                     m.save_settings_reporting(cx);
                     cx.notify();

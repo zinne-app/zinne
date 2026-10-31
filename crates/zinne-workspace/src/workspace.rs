@@ -274,6 +274,9 @@ pub struct LoadedCollection {
     pub engine: HttpEngine,
     /// `collection.root` with symlinks resolved (as given when that fails).
     pub canonical_root: PathBuf,
+    /// The remembered environment had no file left and was dropped from
+    /// `runtime`, but not yet from disk.
+    forgot_env: bool,
 }
 
 impl LoadedCollection {
@@ -288,13 +291,12 @@ impl LoadedCollection {
             RuntimeVars::default()
         });
         // A remembered environment with no file left is forgotten, so one
-        // made later under its name is never activated by it. Should the
-        // write fail, the next runtime save drops it.
-        if let Some(ActiveEnvPref::Named(name)) = &runtime.active_env
-            && collection.env_name_taken(name, None) != Some(EnvNameTaken::Environment)
-        {
+        // made later under its name is never activated by it. Not written
+        // here: the root may already be open, with newer runtime saves.
+        let forgot_env = matches!(&runtime.active_env, Some(ActiveEnvPref::Named(name))
+            if collection.env_name_taken(name, None) != Some(EnvNameTaken::Environment));
+        if forgot_env {
             runtime.active_env = None;
-            runtime.save(root).ok();
         }
         let engine = HttpEngine::new(http)?;
         Ok(LoadedCollection {
@@ -302,6 +304,7 @@ impl LoadedCollection {
             runtime,
             engine,
             canonical_root: canonical(root),
+            forgot_env,
         })
     }
 }
@@ -508,16 +511,30 @@ impl Workspace {
             return Ok(id);
         }
         let loaded = LoadedCollection::load(root, self.settings.http_settings())?;
-        Ok(self.open_loaded(loaded))
+        let (id, save) = self.open_loaded(loaded);
+        // Best effort: should the write fail, the next runtime save does it.
+        if let Some(save) = save {
+            save.run().ok();
+        }
+        Ok(id)
     }
 
     /// Add a collection loaded off-thread, or return the id its root is
-    /// already open under (the load is then dropped).
-    pub fn open_loaded(&mut self, loaded: LoadedCollection) -> CollectionId {
+    /// already open under (the load is then dropped). The save, when there
+    /// is one, forgets a remembered environment with no file left; write
+    /// it in order with the collection's other runtime saves.
+    pub fn open_loaded(&mut self, loaded: LoadedCollection) -> (CollectionId, Option<RuntimeSave>) {
         let root = loaded.collection.root.clone();
+        let mut save = None;
         let id = match self.find_open(&loaded.canonical_root) {
             Some(id) => id,
             None => {
+                if loaded.forgot_env {
+                    save = Some(RuntimeSave {
+                        root: root.clone(),
+                        runtime: loaded.runtime.clone(),
+                    });
+                }
                 let id = CollectionId(self.next_collection);
                 self.next_collection += 1;
                 self.collections_revision += 1;
@@ -535,7 +552,7 @@ impl Workspace {
             }
         };
         self.settings.push_recent(root);
-        id
+        (id, save)
     }
 
     /// The collection open at `canonical_root` (symlinks resolved). Touches
