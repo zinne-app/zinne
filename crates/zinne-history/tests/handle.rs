@@ -31,6 +31,7 @@ fn send(owner: &str, at_ms: i64) -> StoredSend {
             scripts: Default::default(),
             runtime_ops: vec![],
             secret_values: vec![],
+            next_request: None,
         },
     }
 }

@@ -303,6 +303,7 @@ fn hand_result(body: Vec<u8>) -> RunResult {
         scripts: Default::default(),
         runtime_ops: vec![],
         secret_values: vec![],
+        next_request: None,
     }
 }
 

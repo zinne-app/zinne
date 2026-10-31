@@ -36,6 +36,7 @@ fn send_at(root: &Path, owner: Owner, at_ms: i64, location: &str) -> StoredSend 
             scripts: Default::default(),
             runtime_ops: vec![],
             secret_values: vec![],
+            next_request: None,
         },
     }
 }

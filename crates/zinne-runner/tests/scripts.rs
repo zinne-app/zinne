@@ -10,7 +10,8 @@ use zinne_core::collection::{Collection, RelPath};
 use zinne_core::runtime::{RuntimeOp, RuntimeScope, RuntimeVars};
 use zinne_http::{HttpEngine, HttpError, HttpSettings, ProxySetting};
 use zinne_runner::{
-    FailureKind, Limits, Phase, RunError, RunInput, RunResult, TestOutcome, apply_captures, run,
+    FailureKind, Limits, NextRequest, Phase, RunError, RunInput, RunResult, TestOutcome,
+    apply_captures, run, step_passed,
 };
 
 fn write(root: &Path, rel: &str, text: &str) {
@@ -788,4 +789,192 @@ async fn imported_edge_cases_inherit_folder_auth() {
     let headers = &echoed(&public)["headers"];
     assert!(headers.get("authorization").is_none(), "{headers}");
     assert!(headers.get("x-api-key").is_none(), "{headers}");
+}
+
+fn named(n: &str) -> Option<NextRequest> {
+    Some(NextRequest::Name(n.into()))
+}
+
+#[tokio::test]
+async fn next_request_from_post() {
+    let srv = zinne_testserver::spawn().await;
+    let post = "pm.setNextRequest('B')";
+    let (_d, c) = make_collection(
+        &srv.base_url,
+        &[("r.toml", &request_toml("/echo", "", post, ""))],
+    );
+    let r = run_req(&c, "r.toml", Some("local"), &RuntimeVars::default()).await;
+    assert_eq!(r.next_request, named("B"));
+}
+
+#[tokio::test]
+async fn post_overrides_pre() {
+    let srv = zinne_testserver::spawn().await;
+    let (_d, c) = make_collection(
+        &srv.base_url,
+        &[(
+            "r.toml",
+            &request_toml(
+                "/echo",
+                "pm.setNextRequest('A')",
+                "pm.setNextRequest('B')",
+                "",
+            ),
+        )],
+    );
+    let r = run_req(&c, "r.toml", Some("local"), &RuntimeVars::default()).await;
+    assert_eq!(r.next_request, named("B"));
+}
+
+#[tokio::test]
+async fn pre_kept_when_post_silent() {
+    let srv = zinne_testserver::spawn().await;
+    let (_d, c) = make_collection(
+        &srv.base_url,
+        &[(
+            "r.toml",
+            &request_toml("/echo", "pm.setNextRequest('A')", "console.log('x')", ""),
+        )],
+    );
+    let r = run_req(&c, "r.toml", Some("local"), &RuntimeVars::default()).await;
+    assert_eq!(r.next_request, named("A"));
+}
+
+#[tokio::test]
+async fn cancelled_pre_drops_next() {
+    let srv = zinne_testserver::spawn().await;
+    let pre = "pm.setNextRequest('A'); while(true){}";
+    let (_d, c) = make_collection(
+        &srv.base_url,
+        &[("r.toml", &request_toml("/echo", pre, "", ""))],
+    );
+    let r = run_cancelled_after(&c, "r.toml", Duration::from_millis(100)).await;
+    assert_eq!(r.response, Err(RunError::Http(HttpError::Cancelled)));
+    assert_eq!(r.next_request, None);
+}
+
+#[tokio::test]
+async fn cancelled_post_drops_next() {
+    let (base, served) = serve_once();
+    let post = "pm.setNextRequest('A'); while(true){}";
+    let (_d, c) = make_collection(&base, &[("r.toml", &request_toml("/echo", "", post, ""))]);
+    let cancel = CancellationToken::new();
+    let trigger = cancel.clone();
+    tokio::spawn(async move {
+        served.await.expect("the request was served");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        trigger.cancel();
+    });
+    let limits = Limits {
+        timeout: Duration::from_secs(30),
+        ..Limits::default()
+    };
+    let r = run_with(
+        &c,
+        "r.toml",
+        Some("local"),
+        &RuntimeVars::default(),
+        limits,
+        cancel,
+    )
+    .await;
+    assert!(r.response.is_ok(), "{:?}", r.response);
+    assert_eq!(r.next_request, None);
+}
+
+#[tokio::test]
+async fn step_passed_404_without_tests() {
+    let srv = zinne_testserver::spawn().await;
+    let (_d, c) = make_collection(
+        &srv.base_url,
+        &[("r.toml", &request_toml("/status/404", "", "", ""))],
+    );
+    let r = run_req(&c, "r.toml", Some("local"), &RuntimeVars::default()).await;
+    assert_eq!(r.response.as_ref().unwrap().status, 404);
+    assert!(step_passed(&r));
+}
+
+#[tokio::test]
+async fn step_fails_on_failed_test() {
+    let srv = zinne_testserver::spawn().await;
+    let post = "pm.test('t', function(){ throw new Error('no') })";
+    let (_d, c) = make_collection(
+        &srv.base_url,
+        &[("r.toml", &request_toml("/echo", "", post, ""))],
+    );
+    let r = run_req(&c, "r.toml", Some("local"), &RuntimeVars::default()).await;
+    assert!(!step_passed(&r));
+}
+
+#[tokio::test]
+async fn step_fails_on_failed_assert() {
+    let srv = zinne_testserver::spawn().await;
+    let extra = "\n[[assert]]\nexpr = \"res.status\"\nop = \"eq\"\nvalue = 201\n";
+    let (_d, c) = make_collection(
+        &srv.base_url,
+        &[("r.toml", &request_toml("/echo", "", "", extra))],
+    );
+    let r = run_req(&c, "r.toml", Some("local"), &RuntimeVars::default()).await;
+    assert!(!r.asserts[0].passed);
+    assert!(!step_passed(&r));
+}
+
+#[tokio::test]
+async fn step_fails_on_script_failure() {
+    let srv = zinne_testserver::spawn().await;
+    let (_d, c) = make_collection(
+        &srv.base_url,
+        &[(
+            "r.toml",
+            &request_toml("/echo", "throw new Error('x')", "", ""),
+        )],
+    );
+    let r = run_req(&c, "r.toml", Some("local"), &RuntimeVars::default()).await;
+    assert!(r.response.is_ok());
+    assert!(!step_passed(&r));
+}
+
+#[tokio::test]
+async fn step_fails_on_prepare_error() {
+    let srv = zinne_testserver::spawn().await;
+    let toml = "name = \"R\"\nurl = \"{{baseUrl}}/echo\"\n\n[body]\ntype = \"file\"\npath = \"missing.bin\"\n";
+    let (_d, c) = make_collection(&srv.base_url, &[("r.toml", toml)]);
+    let r = run_req(&c, "r.toml", Some("local"), &RuntimeVars::default()).await;
+    assert!(matches!(r.response, Err(RunError::Prepare(_))));
+    assert!(!step_passed(&r));
+}
+
+#[tokio::test]
+async fn step_fails_on_connection_refused() {
+    let port = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+    let (_d, c) = make_collection(
+        &format!("http://127.0.0.1:{port}"),
+        &[("r.toml", &request_toml("/echo", "", "", ""))],
+    );
+    let r = run_req(&c, "r.toml", Some("local"), &RuntimeVars::default()).await;
+    assert!(matches!(r.response, Err(RunError::Http(_))));
+    assert!(!step_passed(&r));
+}
+
+#[tokio::test]
+async fn step_passes_with_skipped_test() {
+    let srv = zinne_testserver::spawn().await;
+    let post = "pm.test('a', function(){});\npm.test.skip('b', function(){});";
+    let (_d, c) = make_collection(
+        &srv.base_url,
+        &[("r.toml", &request_toml("/echo", "", post, ""))],
+    );
+    let r = run_req(&c, "r.toml", Some("local"), &RuntimeVars::default()).await;
+    assert!(
+        r.scripts
+            .tests
+            .iter()
+            .any(|t| t.outcome == TestOutcome::Skipped),
+        "{:?}",
+        r.scripts.tests
+    );
+    assert!(step_passed(&r));
 }

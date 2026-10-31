@@ -460,6 +460,7 @@ fn fake_result(body_len: usize) -> RunResult {
         scripts: Default::default(),
         runtime_ops: vec![],
         secret_values: vec![],
+        next_request: None,
     }
 }
 

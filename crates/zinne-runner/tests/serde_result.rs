@@ -77,6 +77,7 @@ fn full_result() -> RunResult {
         },
         runtime_ops: vec![],
         secret_values: vec![],
+        next_request: None,
     }
 }
 
@@ -111,4 +112,12 @@ fn error_result_round_trips() {
     r.response = Err(RunError::Http(HttpError::Cancelled));
     let json = serde_json::to_string(&r).unwrap();
     assert_eq!(serde_json::from_str::<RunResult>(&json).unwrap(), r);
+}
+
+#[test]
+fn json_without_next_request_still_deserializes() {
+    let mut v = serde_json::to_value(full_result()).unwrap();
+    v.as_object_mut().unwrap().remove("next_request");
+    let back: RunResult = serde_json::from_value(v).unwrap();
+    assert_eq!(back.next_request, None);
 }

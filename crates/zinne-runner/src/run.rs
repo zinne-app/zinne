@@ -13,8 +13,8 @@ use zinne_core::runtime::{RuntimeOp, RuntimeScope, RuntimeVars};
 use zinne_core::vars::VarContext;
 use zinne_http::{HttpEngine, HttpError, HttpResponse, HttpSettings, PreparedRequest};
 use zinne_script::{
-    CancelCheck, FailureKind, Limits, Phase, PhaseInput, PhaseOutput, Script, ScriptFailure,
-    ScriptReport, ScriptResponse, VarOp, VarTarget, Vars, run_phase,
+    CancelCheck, FailureKind, Limits, NextRequest, Phase, PhaseInput, PhaseOutput, Script,
+    ScriptFailure, ScriptReport, ScriptResponse, TestOutcome, VarOp, VarTarget, Vars, run_phase,
 };
 
 use crate::assert::{AssertResult, check};
@@ -54,6 +54,22 @@ pub struct RunResult {
     /// a mask from them, never render them.
     #[serde(skip)]
     pub secret_values: Vec<String>,
+    /// The last `setNextRequest` call of the step, across both phases; a
+    /// cancelled phase drops its call like its other writes.
+    #[serde(default)]
+    pub next_request: Option<NextRequest>,
+}
+
+/// A step passes when it got a response, every test passed or was skipped,
+/// every assert passed, and no script failed (§5.2).
+pub fn step_passed(r: &RunResult) -> bool {
+    r.response.is_ok()
+        && r.scripts.failures.is_empty()
+        && r.scripts
+            .tests
+            .iter()
+            .all(|t| !matches!(t.outcome, TestOutcome::Failed(_)))
+        && r.asserts.iter().all(|a| a.passed)
 }
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error, serde::Serialize, serde::Deserialize)]
@@ -73,6 +89,7 @@ struct ScriptState<'r> {
     report: ScriptReport,
     runtime_ops: Vec<RuntimeOp>,
     secret_values: Vec<String>,
+    next: Option<NextRequest>,
 }
 
 impl ScriptState<'_> {
@@ -101,6 +118,7 @@ impl ScriptState<'_> {
             report: ScriptReport::default(),
             runtime_ops: Vec::new(),
             secret_values: std::mem::take(&mut self.secret_values),
+            next: None,
         };
         scratch.apply(ops, env);
         scratch.note_secrets(c, env);
@@ -155,6 +173,7 @@ impl ScriptState<'_> {
             scripts: self.report,
             runtime_ops: self.runtime_ops,
             secret_values: self.secret_values,
+            next_request: self.next,
         }
     }
 }
@@ -250,6 +269,7 @@ pub async fn run(
         report: ScriptReport::default(),
         runtime_ops: Vec::new(),
         secret_values: Vec::new(),
+        next: None,
     };
     // T7a: a run without scripts is covered by `SentMask` alone.
     if !pre.is_empty() || !post.is_empty() {
@@ -277,6 +297,7 @@ pub async fn run(
                     return st.finish(Vec::new(), None, err, Vec::new(), Vec::new());
                 }
                 eff.request = out.request;
+                st.next = out.next_request.or(st.next);
                 st.apply(out.ops, env);
                 st.note_secrets(c, env);
             }
@@ -329,6 +350,7 @@ pub async fn run(
             }
             Ok(out) => {
                 st.report.absorb(&out);
+                st.next = out.next_request.or(st.next);
                 st.apply(out.ops, env);
                 st.note_secrets(c, env);
             }
