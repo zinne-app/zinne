@@ -79,6 +79,9 @@ pub struct EnvEditor {
     pub(super) scope: usize,
     /// The list row under the mouse.
     pub(super) hovered: Option<usize>,
+    /// The list row pressed since the mouse last entered it. Its name
+    /// tooltip stays hidden, or it would show over the row's open menu.
+    pub(super) pressed: Option<usize>,
     pub(super) list_focus: FocusHandle,
     /// The inline name field, while adding, renaming or duplicating.
     pub(super) name_edit: Option<NameEdit>,
@@ -182,6 +185,7 @@ impl EnvEditor {
             scopes,
             scope,
             hovered: None,
+            pressed: None,
             list_focus: cx.focus_handle(),
             name_edit: None,
             op_error: None,

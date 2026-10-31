@@ -896,6 +896,10 @@ impl EnvEditor {
 
     /// Select row `ix` and focus the list, unless the selection can't move.
     fn click_row(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pressed != Some(ix) {
+            self.pressed = Some(ix);
+            cx.notify();
+        }
         if let Some(scope) = self.scopes.get(ix).cloned()
             && self.select(&scope, window, cx)
         {
@@ -981,13 +985,13 @@ impl EnvEditor {
         let el = list_row(("env-row", ix), row.selected, cx)
             .aria_label(label)
             .w_full()
-            .when(is_env, |el| {
-                let name = name.clone();
-                el.tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
-            })
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                 if *hovered || this.hovered == Some(ix) {
                     this.hovered = hovered.then_some(ix);
+                    cx.notify();
+                }
+                if !*hovered && this.pressed == Some(ix) {
+                    this.pressed = None;
                     cx.notify();
                 }
             }))
@@ -1006,13 +1010,20 @@ impl EnvEditor {
             .children(line)
             .children(key_menu)
             .child(dot)
+            // On the name, not the row, and not once the row is pressed:
+            // either way it would show on top of the row's open menu.
             .child(
                 div()
+                    .id(("env-row-name", ix))
                     .flex_1()
                     .min_w_0()
                     .text_sm()
                     .text_color(label_color)
                     .text_ellipsis()
+                    .when(is_env && self.pressed != Some(ix), |el| {
+                        let name = name.clone();
+                        el.tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
+                    })
                     .child(name.clone()),
             )
             .children(more);
