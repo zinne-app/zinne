@@ -6,5 +6,6 @@ pub mod inherit;
 pub mod model;
 pub mod path_params;
 pub mod report;
+pub mod run_plan;
 pub mod runtime;
 pub mod vars;

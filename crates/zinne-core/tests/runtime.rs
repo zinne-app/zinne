@@ -236,3 +236,66 @@ fn missing_active_env_is_none() {
     fs::write(state_path(&dir), "[runtime.collection]\nx = \"1\"\n").unwrap();
     assert_eq!(RuntimeVars::load(dir.path()).unwrap().active_env, None);
 }
+
+fn env_op(env: &str, name: &str, value: Option<&str>) -> RuntimeOp {
+    op(RuntimeScope::Env(env.into()), name, value)
+}
+
+#[test]
+fn net_changes_env_changed_added_removed() {
+    let mut start = RuntimeVars::default();
+    start.set_env("local", "a", "1".into());
+    start.set_env("local", "gone", "x".into());
+    let mut end = RuntimeVars::default();
+    end.set_env("local", "a", "2".into());
+    end.set_env("local", "new", "n".into());
+    let ops = RuntimeVars::net_changes(&start, &end, Some("local"));
+    assert_eq!(ops.len(), 3);
+    assert!(ops.contains(&env_op("local", "a", Some("2"))));
+    assert!(ops.contains(&env_op("local", "new", Some("n"))));
+    assert!(ops.contains(&env_op("local", "gone", None)));
+}
+
+#[test]
+fn net_changes_restored_value_is_no_op() {
+    let mut start = RuntimeVars::default();
+    start.set_env("local", "a", "1".into());
+    let mut end = start.clone();
+    end.set_env("local", "a", "2".into());
+    end.set_env("local", "a", "1".into());
+    assert!(RuntimeVars::net_changes(&start, &end, Some("local")).is_empty());
+}
+
+#[test]
+fn net_changes_collection_scope() {
+    let mut start = RuntimeVars::default();
+    start.collection.insert("k".into(), "1".into());
+    let mut end = start.clone();
+    end.collection.insert("k".into(), "2".into());
+    let expected = vec![op(RuntimeScope::Collection, "k", Some("2"))];
+    assert_eq!(RuntimeVars::net_changes(&start, &end, None), expected);
+    assert_eq!(
+        RuntimeVars::net_changes(&start, &end, Some("local")),
+        expected
+    );
+}
+
+#[test]
+fn net_changes_env_none_only_collection_and_other_envs_ignored() {
+    let start = RuntimeVars::default();
+    let mut end = RuntimeVars::default();
+    end.set_env("local", "a", "1".into());
+    end.set_env("staging", "b", "2".into());
+    end.collection.insert("c".into(), "3".into());
+    assert_eq!(
+        RuntimeVars::net_changes(&start, &end, None),
+        vec![op(RuntimeScope::Collection, "c", Some("3"))]
+    );
+    assert_eq!(
+        RuntimeVars::net_changes(&start, &end, Some("local")),
+        vec![
+            op(RuntimeScope::Collection, "c", Some("3")),
+            env_op("local", "a", Some("1"))
+        ]
+    );
+}

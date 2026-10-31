@@ -200,9 +200,56 @@ impl RuntimeVars {
         changed
     }
 
+    /// The ops that turn `start` into `end` for the collection scope and,
+    /// when `env` is Some, that env's scope: changed or added names → set,
+    /// names missing from `end` → unset. Equal values produce no op.
+    pub fn net_changes(
+        start: &RuntimeVars,
+        end: &RuntimeVars,
+        env: Option<&str>,
+    ) -> Vec<RuntimeOp> {
+        let mut ops = scope_diff(
+            &RuntimeScope::Collection,
+            &start.collection,
+            &end.collection,
+        );
+        if let Some(env) = env {
+            let empty = IndexMap::new();
+            ops.extend(scope_diff(
+                &RuntimeScope::Env(env.to_string()),
+                start.env.get(env).unwrap_or(&empty),
+                end.env.get(env).unwrap_or(&empty),
+            ));
+        }
+        ops
+    }
+
     pub fn clear_env(&mut self, env: &str) {
         self.env.shift_remove(env);
     }
+}
+
+/// Set ops for names that are new or differ in `end`, then unset ops for
+/// names `end` lacks.
+fn scope_diff(
+    scope: &RuntimeScope,
+    start: &IndexMap<String, String>,
+    end: &IndexMap<String, String>,
+) -> Vec<RuntimeOp> {
+    let op = |name: &String, value: Option<String>| RuntimeOp {
+        scope: scope.clone(),
+        name: name.clone(),
+        value,
+    };
+    let sets = end
+        .iter()
+        .filter(|(k, v)| start.get(*k) != Some(*v))
+        .map(|(k, v)| op(k, Some(v.clone())));
+    let unsets = start
+        .keys()
+        .filter(|k| !end.contains_key(*k))
+        .map(|k| op(k, None));
+    sets.chain(unsets).collect()
 }
 
 /// Owns `active_env` and `runtime` with its whole subtree; any other top-level table is kept.
