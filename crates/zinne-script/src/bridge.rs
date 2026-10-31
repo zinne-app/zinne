@@ -21,6 +21,7 @@ pub(crate) struct Bridge {
     pub(crate) origin: RefCell<String>,
     tests: RefCell<Vec<TestResult>>,
     ops: RefCell<Vec<VarOp>>,
+    next: RefCell<Option<NextRequest>>,
     /// Crosses into JS only on the first `__rc_body()` call (lazy body).
     body: bytes::Bytes,
     /// The request as the bootstrap received it, and the one it started from.
@@ -35,6 +36,7 @@ impl Bridge {
             origin: RefCell::new(String::new()),
             tests: RefCell::new(Vec::new()),
             ops: RefCell::new(Vec::new()),
+            next: RefCell::new(None),
             body: input
                 .response
                 .as_ref()
@@ -95,12 +97,12 @@ impl Bridge {
         Some(apply_request(&self.request, request))
     }
 
-    pub(crate) fn finish(&self) -> (Vec<TestResult>, Vec<VarOp>) {
-        (self.tests.take(), self.ops.take())
+    pub(crate) fn finish(&self) -> (Vec<TestResult>, Vec<VarOp>, Option<NextRequest>) {
+        (self.tests.take(), self.ops.take(), self.next.take())
     }
 }
 
-/// Install `__rc_test`, `__rc_var`, `__rc_dynamic` and `__rc_body`.
+/// Install `__rc_test`, `__rc_var`, `__rc_next`, `__rc_dynamic` and `__rc_body`.
 pub(crate) fn install<'js>(ctx: &Ctx<'js>, bridge: &Rc<Bridge>) -> rquickjs::Result<()> {
     let globals = ctx.globals();
     let b = bridge.clone();
@@ -138,6 +140,16 @@ pub(crate) fn install<'js>(ctx: &Ctx<'js>, bridge: &Rc<Bridge>) -> rquickjs::Res
                 });
             },
         )?,
+    )?;
+    let b = bridge.clone();
+    globals.set(
+        "__rc_next",
+        Function::new(ctx.clone(), move |name: Option<String>| {
+            *b.next.borrow_mut() = Some(match name {
+                Some(n) => NextRequest::Name(n),
+                None => NextRequest::Stop,
+            });
+        })?,
     )?;
     globals.set(
         "__rc_dynamic",

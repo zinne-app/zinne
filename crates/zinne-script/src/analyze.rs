@@ -12,6 +12,7 @@ pub const SUPPORTED: &[&str] = &[
     "pm.response.*",
     "pm.request.*",
     "pm.info.*",
+    "pm.setNextRequest",
     "pm.environment.get",
     "pm.environment.set",
     "pm.environment.unset",
@@ -43,6 +44,7 @@ pub const SUPPORTED: &[&str] = &[
     "postman.setGlobalVariable",
     "postman.getGlobalVariable",
     "postman.clearGlobalVariable",
+    "postman.setNextRequest",
 ];
 
 /// Bare names that are always flagged (`require` and the timers only as calls).

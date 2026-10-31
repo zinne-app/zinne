@@ -4,6 +4,7 @@
 //   __rc_console(level, text)  level: "log" | "info" | "warn" | "error" | "debug"
 //   __rc_test(name, passed, message | null, skipped)
 //   __rc_var(target, name, value | null)  target: "env" | "collection" | "local"
+//   __rc_next(name | null)  pm.setNextRequest; null stops the run
 //   __rc_dynamic(name)  a dynamic built-in's value (`$guid`, ...), else undefined
 //   __rc_body()  the response body as text (lossy UTF-8), read once on demand
 // Input: `__rc_input`, one JSON string {phase, requestName, request, response, vars}.
@@ -584,12 +585,17 @@
   };
 
   // ------------------------------------------------------------------- pm
+  const hostNext = globalThis.__rc_next;
+  function setNextRequest(name) {
+    hostNext(name === null || name === undefined ? null : String(name));
+  }
   const pm = {
     test,
     info: {
       eventName: isPre ? "prerequest" : "test",
       requestName: input.requestName,
       iteration: 0,
+      iterationCount: 1,
     },
     environment,
     collectionVariables,
@@ -597,6 +603,7 @@
     variables,
     request,
     response,
+    setNextRequest,
     sendRequest() {
       throw new Error("pm.sendRequest is not supported (no network access from scripts)");
     },
@@ -614,6 +621,7 @@
     setGlobalVariable: (name, value) => globals.set(name, value),
     getGlobalVariable: (name) => globals.get(name),
     clearGlobalVariable: (name) => globals.unset(name),
+    setNextRequest,
   };
   // Snapshots, taken again before each script.
   function snapshots() {

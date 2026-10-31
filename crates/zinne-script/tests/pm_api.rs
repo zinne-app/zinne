@@ -6,8 +6,8 @@ use std::time::Duration;
 use indexmap::IndexMap;
 use zinne_core::model::{Body, KeyValue, Method, Part, PartValue, Request};
 use zinne_script::{
-    FailureKind, Limits, Phase, PhaseInput, PhaseOutput, Script, ScriptResponse, TestOutcome,
-    VarOp, VarTarget, Vars, run_phase,
+    FailureKind, Limits, NextRequest, Phase, PhaseInput, PhaseOutput, Script, ScriptResponse,
+    TestOutcome, VarOp, VarTarget, Vars, run_phase,
 };
 
 fn map(pairs: &[(&str, &str)]) -> IndexMap<String, String> {
@@ -862,4 +862,73 @@ fn newman_disabled_duplicates_script_passes() {
             ("Duplicate variable", &TestOutcome::Passed),
         ]
     );
+}
+
+fn next_request_of(phase: Phase, scripts: &[&str]) -> (Option<NextRequest>, PhaseOutput) {
+    let mut inp = input(phase, scripts[0], base_request(), base_vars());
+    if phase == Phase::Post {
+        inp.response = Some(base_response());
+    }
+    for (i, code) in scripts.iter().enumerate().skip(1) {
+        inp.scripts.push(Script {
+            origin: format!("then{i}"),
+            code: (*code).into(),
+        });
+    }
+    let out = run_phase(inp);
+    (out.next_request.clone(), out)
+}
+
+#[test]
+fn set_next_request_name() {
+    let (next, _) = next_request_of(Phase::Post, &[r#"pm.setNextRequest("Login")"#]);
+    assert_eq!(next, Some(NextRequest::Name("Login".into())));
+}
+
+#[test]
+fn set_next_request_null_stops() {
+    let (next, _) = next_request_of(Phase::Post, &["pm.setNextRequest(null)"]);
+    assert_eq!(next, Some(NextRequest::Stop));
+}
+
+#[test]
+fn set_next_request_last_call_wins() {
+    let (next, _) = next_request_of(
+        Phase::Post,
+        &[r#"pm.setNextRequest("A")"#, r#"pm.setNextRequest("B")"#],
+    );
+    assert_eq!(next, Some(NextRequest::Name("B".into())));
+}
+
+#[test]
+fn set_next_request_counts_when_script_throws_after() {
+    let (next, out) = next_request_of(
+        Phase::Post,
+        &[r#"pm.setNextRequest("A"); throw new Error("x")"#],
+    );
+    assert_eq!(out.failures.len(), 1);
+    assert_eq!(next, Some(NextRequest::Name("A".into())));
+}
+
+#[test]
+fn legacy_postman_set_next_request() {
+    let (next, _) = next_request_of(Phase::Post, &[r#"postman.setNextRequest("A")"#]);
+    assert_eq!(next, Some(NextRequest::Name("A".into())));
+}
+
+#[test]
+fn not_called_is_none() {
+    let (next, _) = next_request_of(Phase::Post, &["pm.test('t', () => {})"]);
+    assert_eq!(next, None);
+    let empty = run_phase(input(Phase::Pre, "", base_request(), base_vars()));
+    assert_eq!(empty.next_request, None);
+}
+
+#[test]
+fn info_iteration_count_is_one() {
+    let (_, out) = next_request_of(
+        Phase::Post,
+        &["pm.test(String(pm.info.iterationCount), () => {})"],
+    );
+    assert_eq!(out.tests[0].name, "1");
 }

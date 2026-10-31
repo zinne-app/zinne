@@ -171,6 +171,13 @@ pub struct PhaseInput {
     pub cancelled: CancelCheck,
 }
 
+/// What `pm.setNextRequest` asked for: a request by name, or `null` to stop.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum NextRequest {
+    Name(String),
+    Stop,
+}
+
 #[derive(Clone, Debug)]
 pub struct PhaseOutput {
     pub request: Request,
@@ -182,6 +189,8 @@ pub struct PhaseOutput {
     /// the last `console` entry is the `Warn` that says so.
     pub console_dropped: usize,
     pub cancelled: bool,
+    /// The last `pm.setNextRequest` call this phase; `None` when not called.
+    pub next_request: Option<NextRequest>,
 }
 
 /// The `Warn` entry text after `n` console messages were dropped (R8).

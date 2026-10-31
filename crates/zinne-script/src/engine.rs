@@ -533,6 +533,7 @@ pub fn run_phase(input: PhaseInput) -> PhaseOutput {
             console: Vec::new(),
             console_dropped: 0,
             cancelled: false,
+            next_request: None,
         };
     }
     let bridge = Rc::new(Bridge::new(&input));
@@ -553,6 +554,7 @@ pub fn run_phase(input: PhaseInput) -> PhaseOutput {
         console: Vec::new(),
         console_dropped: 0,
         cancelled: false,
+        next_request: None,
     };
     let failure = |origin: &str, kind, message: String| ScriptFailure {
         phase,
@@ -623,7 +625,7 @@ pub fn run_phase(input: PhaseInput) -> PhaseOutput {
     drop(sandbox);
     out.cancelled = matches!(stopped, Some(Stop::Cancelled));
     (out.console, out.console_dropped) = host.console.borrow_mut().finish();
-    (out.tests, out.ops) = bridge.finish();
+    (out.tests, out.ops, out.next_request) = bridge.finish();
     out
 }
 

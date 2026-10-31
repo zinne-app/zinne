@@ -1040,3 +1040,21 @@ fn variables_scripts_settings_and_reports() {
     // The URL keeps the unknown variable as written.
     assert_eq!(r.request.url, "https://a.test/{{$randomFirstName}}");
 }
+
+#[test]
+fn set_next_request_not_reported() {
+    let c = map_json(serde_json::json!({
+        "info": {"name": "next"},
+        "item": [
+            {"name": "A", "request": "https://a.test",
+             "event": [{"listen": "test", "script": {"exec": ["pm.setNextRequest(\"x\");"]}}]}
+        ]
+    }));
+    assert!(
+        c.report
+            .iter()
+            .all(|i| !i.message.contains("setNextRequest")),
+        "{:?}",
+        c.report
+    );
+}
