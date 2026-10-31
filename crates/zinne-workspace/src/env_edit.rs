@@ -495,8 +495,14 @@ impl EnvWrite {
     fn ensure_unchanged(&self, col: &Collection) -> io::Result<()> {
         let file = self.file()?;
         match self {
-            EnvWrite::RemoveEnv(_) | EnvWrite::RemoveSecrets(_) | EnvWrite::MoveSecrets { .. } => {
+            EnvWrite::RemoveEnv(_) | EnvWrite::RemoveSecrets(_) => {
                 col.ensure_unchanged_to_remove(&file)
+            }
+            // The destination too: one made since the plan would refuse
+            // the move only once the files before it were written.
+            EnvWrite::MoveSecrets { to, .. } => {
+                col.ensure_unchanged_to_remove(&file)?;
+                col.ensure_unchanged_to_remove(&Collection::secrets_file(to)?)
             }
             _ => col.ensure_unchanged(&file),
         }

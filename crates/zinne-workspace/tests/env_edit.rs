@@ -998,3 +998,38 @@ fn rename_moves_secrets_that_failed_to_load() {
         }
     }
 }
+
+#[test]
+fn rename_refuses_secrets_that_failed_to_load_when_their_new_name_appeared_since() {
+    let (dir, mut ws, c) = setup();
+    fs::write(
+        dir.path().join(".local/secrets/staging.toml"),
+        "not = [toml",
+    )
+    .unwrap();
+    ws.reload_collection(c).unwrap();
+    let job = ws.begin_env_edit(c, rename("staging", "dev")).unwrap();
+    // A leftover made between the plan and the run.
+    fs::write(
+        dir.path().join(".local/secrets/dev.toml"),
+        "made = \"since\"\n",
+    )
+    .unwrap();
+    let (result, _) = ws.finish_env_edit(job.run());
+    let err = result.unwrap_err();
+    assert!(
+        matches!(&err, WorkspaceError::ChangedOnDisk(p) if p.as_str() == ".local/secrets/dev.toml"),
+        "{err:?}"
+    );
+    // Refused before anything was written: no half-renamed environment.
+    assert!(!dir.path().join("environments/dev.toml").exists());
+    assert!(dir.path().join("environments/staging.toml").is_file());
+    assert_eq!(
+        read(dir.path(), ".local/secrets/staging.toml"),
+        "not = [toml"
+    );
+    assert_eq!(
+        read(dir.path(), ".local/secrets/dev.toml"),
+        "made = \"since\"\n"
+    );
+}
