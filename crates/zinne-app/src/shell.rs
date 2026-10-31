@@ -419,6 +419,15 @@ impl Shell {
         }
     }
 
+    /// Whether `tab` is a collection-runner tab, which has nothing to save.
+    fn is_runner(&self, tab: TabId, cx: &App) -> bool {
+        self.model
+            .read(cx)
+            .ws
+            .tab(tab)
+            .is_some_and(|t| t.runner.is_some())
+    }
+
     /// Whether `tab` is a read-only history tab.
     fn is_read_only(&self, tab: TabId, cx: &App) -> bool {
         self.model
@@ -489,7 +498,7 @@ impl Shell {
         let Some(tab) = self.active_tab(cx) else {
             return cx.propagate();
         };
-        if self.is_read_only(tab, cx) {
+        if self.is_read_only(tab, cx) || self.is_runner(tab, cx) {
             return;
         }
         let ws = &self.model.read(cx).ws;
@@ -501,7 +510,7 @@ impl Shell {
 
     fn save_as(&mut self, _: &SaveAs, window: &mut Window, cx: &mut Context<Self>) {
         match self.active_tab(cx) {
-            Some(tab) if self.is_read_only(tab, cx) => {}
+            Some(tab) if self.is_read_only(tab, cx) || self.is_runner(tab, cx) => {}
             Some(tab) => self.open_save_as(tab, window, cx),
             None => cx.propagate(),
         }

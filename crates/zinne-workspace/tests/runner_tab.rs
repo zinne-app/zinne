@@ -163,3 +163,14 @@ fn close_tab_on_running_runner_cancels() {
     assert_eq!(ws.close_tab(t), CloseOutcome::Closed);
     assert!(token.is_cancelled());
 }
+
+#[test]
+fn runner_tab_refuses_save_and_writes_nothing() {
+    let (dir, mut ws) = setup();
+    let c = ws.open_collection(dir.path()).unwrap();
+    let t = ws.open_runner(c, p("users"));
+    assert!(ws.begin_save(t).is_err());
+    assert!(ws.begin_save_as(t, p("users/new.toml")).is_err());
+    assert!(!p("users/new.toml").to_path(dir.path()).exists());
+    assert!(ws.tab(t).unwrap().location.is_none());
+}

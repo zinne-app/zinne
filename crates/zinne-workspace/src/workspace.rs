@@ -345,6 +345,16 @@ pub(crate) fn reroot(path: &RelPath, old: &RelPath, new: &RelPath) -> RelPath {
     RelPath::from(format!("{}{}", new.as_str(), &path.as_str()[old.as_str().len()..]).as_str())
 }
 
+/// The last segment of a folder path.
+fn folder_name(folder: &RelPath) -> String {
+    folder
+        .as_str()
+        .rsplit('/')
+        .next()
+        .unwrap_or_default()
+        .to_string()
+}
+
 fn parent_of(path: &RelPath) -> RelPath {
     match path.as_str().rsplit_once('/') {
         Some((parent, _)) => RelPath::from(parent),
@@ -765,12 +775,7 @@ impl Workspace {
                 .map(|o| o.collection.meta.name.clone())
                 .unwrap_or_default()
         } else {
-            folder
-                .as_str()
-                .rsplit('/')
-                .next()
-                .unwrap_or_default()
-                .to_string()
+            folder_name(folder)
         }
     }
 
@@ -900,6 +905,9 @@ impl Workspace {
     /// conflict or without a file. Touches no files.
     pub fn begin_save(&mut self, tab: TabId) -> Result<SaveJob, WorkspaceError> {
         let t = self.tab(tab).ok_or_else(|| no_tab(tab))?;
+        if t.runner.is_some() {
+            return Err(io::Error::other("a runner tab has nothing to save").into());
+        }
         if t.conflict.is_some() {
             return Err(WorkspaceError::ConflictPending);
         }
@@ -1011,6 +1019,9 @@ impl Workspace {
         let t = self.tab(tab).ok_or_else(|| no_tab(tab))?;
         if t.history_entry.is_some() {
             return Err(io::Error::other("a history tab is read-only").into());
+        }
+        if t.runner.is_some() {
+            return Err(io::Error::other("a runner tab has nothing to save").into());
         }
         if t.conflict.is_some() {
             return Err(WorkspaceError::ConflictPending);
@@ -1229,8 +1240,7 @@ impl Workspace {
                 && is_within(&r.folder, old)
             {
                 r.folder = reroot(&r.folder, old, new);
-                let name = r.folder.as_str().rsplit('/').next().unwrap_or_default();
-                t.draft.name = name.to_string();
+                t.draft.name = folder_name(&r.folder);
                 t.saved = Some(t.draft.clone());
             }
             if let Some(loc) = &mut t.location
