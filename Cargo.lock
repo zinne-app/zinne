@@ -9599,7 +9599,7 @@ dependencies = [
 
 [[package]]
 name = "zinne-app"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "bytes",
  "chrono",
@@ -9620,7 +9620,7 @@ dependencies = [
 
 [[package]]
 name = "zinne-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "chrono",
  "indexmap",
@@ -9636,7 +9636,7 @@ dependencies = [
 
 [[package]]
 name = "zinne-curl"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "serde_json",
  "thiserror 2.0.21",
@@ -9646,7 +9646,7 @@ dependencies = [
 
 [[package]]
 name = "zinne-history"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "rusqlite",
  "serde_json",
@@ -9659,7 +9659,7 @@ dependencies = [
 
 [[package]]
 name = "zinne-http"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -9678,7 +9678,7 @@ dependencies = [
 
 [[package]]
 name = "zinne-openapi"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "flate2",
  "indexmap",
@@ -9695,7 +9695,7 @@ dependencies = [
 
 [[package]]
 name = "zinne-postman"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "indexmap",
  "pretty_assertions",
@@ -9709,7 +9709,7 @@ dependencies = [
 
 [[package]]
 name = "zinne-runner"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -9732,7 +9732,7 @@ dependencies = [
 
 [[package]]
 name = "zinne-script"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "bytes",
  "indexmap",
@@ -9745,7 +9745,7 @@ dependencies = [
 
 [[package]]
 name = "zinne-testserver"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "axum",
  "axum-server",
@@ -9758,7 +9758,7 @@ dependencies = [
 
 [[package]]
 name = "zinne-workspace"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "bytes",
  "chrono",
