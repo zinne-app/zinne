@@ -459,6 +459,26 @@ fn status_badge_text_is_readable_in_every_flavour(cx: &mut TestAppContext) {
     });
 }
 
+/// gpui-component fills a select's highlighted row with `accent` and keeps
+/// the plain text colour, while menus pair `accent` with `accent_foreground`.
+#[gpui_kit::test]
+fn accent_highlight_is_readable_in_every_flavour(cx: &mut TestAppContext) {
+    init(cx);
+    cx.update(|cx| {
+        for (choice, _) in ZINNE_TABLE {
+            apply_theme_for(choice, WindowAppearance::Light, cx);
+            let theme = cx.theme();
+            for (what, text) in [
+                ("foreground", theme.foreground),
+                ("accent_foreground", theme.accent_foreground),
+            ] {
+                let ratio = contrast(text, theme.accent);
+                assert!(ratio >= 4.0, "{choice:?} {what}: {ratio:.2}:1");
+            }
+        }
+    });
+}
+
 #[gpui_kit::test]
 fn selected_segment_is_raised_in_every_flavour(cx: &mut TestAppContext) {
     init(cx);
