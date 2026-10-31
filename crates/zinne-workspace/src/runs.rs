@@ -11,6 +11,8 @@ use serde_json::Value;
 use tokio::runtime::{Handle, Runtime};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
+use zinne_core::collection::{Collection, RelPath};
+use zinne_core::model::Request;
 use zinne_core::runtime::RuntimeVars;
 use zinne_core::vars::VarContext;
 use zinne_runner::{RunInput, RunResult, TestOutcome, apply_captures, run};
@@ -65,11 +67,105 @@ pub struct FinishedRun {
 }
 
 /// What a run's task needs to record its send.
-struct Recording {
-    handle: zinne_history::HistoryHandle,
-    root: PathBuf,
-    cell: OwnerCell,
-    name: String,
+pub(crate) struct Recording {
+    pub(crate) handle: zinne_history::HistoryHandle,
+    pub(crate) root: PathBuf,
+    pub(crate) owner: RecordOwner,
+    /// The collection's name.
+    pub(crate) name: String,
+}
+
+/// Whose send a recording is.
+pub(crate) enum RecordOwner {
+    /// Read when the row is built, from a cell the workspace keeps current
+    /// while the run is out (a Send).
+    Cell(OwnerCell),
+    /// Fixed when the send was made (a runner step).
+    Fixed(Owner),
+}
+
+/// The snapshot a send ran from, which masking and recording read.
+pub(crate) struct SendSnapshot {
+    pub(crate) collection: Arc<Collection>,
+    pub(crate) location: RelPath,
+    pub(crate) request: Request,
+    pub(crate) env: Option<String>,
+    /// The runtime values the send started from.
+    pub(crate) before: RuntimeVars,
+    pub(crate) started: Instant,
+}
+
+/// Mask a finished send's result and record it to the global History when
+/// it reached the network. Runs off the UI thread, from the same snapshot
+/// the send used, so later edits don't change it (R7). Shared by Send and
+/// the collection runner.
+pub(crate) fn finish_send(
+    sent: SendSnapshot,
+    mut result: RunResult,
+    record: Option<Recording>,
+) -> FinishedRun {
+    let SendSnapshot {
+        collection,
+        location,
+        request,
+        env,
+        before: runtime,
+        started,
+    } = sent;
+    let ctx = VarContext::new(&collection, env.as_deref(), &runtime);
+    let captured = result.captures.iter().map(|c| c.var.as_str());
+    let mask = SentMask::compute(&collection, &location, &request, env.as_deref(), &runtime)
+        .with_values(&result.secret_values)
+        .with_secret_captures(&ctx, captured);
+    mask_result(&mut result, &mask);
+    let at = SystemTime::now();
+    let result = Arc::new(result);
+    let mask = Arc::new(mask);
+    // Recorded when the request reached the network, whether or not
+    // anything is still waiting for it. The row is built on the
+    // history worker, from the shared result, so a large body costs
+    // this task nothing and the owner is read when its turn comes.
+    if let (Some(rec), Some(_)) = (record, &result.sent) {
+        let (result, mask) = (Arc::clone(&result), Arc::clone(&mask));
+        let duration_ms = started.elapsed().as_millis() as u64;
+        rec.handle.clone().insert_with(move || {
+            let owner = match rec.owner {
+                RecordOwner::Cell(cell) => cell
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .key
+                    .owner
+                    .clone(),
+                RecordOwner::Fixed(owner) => owner,
+            };
+            let location = match &owner {
+                Owner::Request(p) => p.clone(),
+                _ => location.as_str().to_string(),
+            };
+            let meta = SendMeta {
+                at_ms: at
+                    .duration_since(UNIX_EPOCH)
+                    .map_or(0, |d| d.as_millis() as i64),
+                collection_root: rec.root,
+                collection_name: rec.name,
+                owner,
+                location,
+                method: String::new(),
+                url: String::new(),
+                status: None,
+                error: None,
+                duration_ms,
+                size: 0,
+                env,
+                truncated: false,
+            };
+            // Every environment's secrets from the run's snapshot,
+            // so one typed literally or reflected is masked too (F1).
+            let secrets = collection_secrets(&collection, meta.env.as_deref(), &runtime);
+            Some(stored_send(meta, &request, &result, &mask, &secrets))
+        });
+    }
+    FinishedRun { result, mask, at }
 }
 
 /// Mask in place everything a script or assert reports: console texts,
@@ -180,7 +276,7 @@ impl Workspace {
                 .map(|(cell, (handle, root))| Recording {
                     handle,
                     root,
-                    cell: Arc::clone(cell),
+                    owner: RecordOwner::Cell(Arc::clone(cell)),
                     name: collection.meta.name.clone(),
                 });
         if let Some(cell) = &cell {
@@ -195,57 +291,16 @@ impl Workspace {
                 env: env.as_deref(),
                 limits,
             };
-            let mut result = run(input, &runtime, &engine, &defaults, token).await;
-            // Masking runs here, off the UI thread, from the same snapshot
-            // the run used, so later edits don't change it (R7).
-            let ctx = VarContext::new(&collection, env.as_deref(), &runtime);
-            let captured = result.captures.iter().map(|c| c.var.as_str());
-            let mask =
-                SentMask::compute(&collection, &location, &request, env.as_deref(), &runtime)
-                    .with_values(&result.secret_values)
-                    .with_secret_captures(&ctx, captured);
-            mask_result(&mut result, &mask);
-            let at = SystemTime::now();
-            let result = Arc::new(result);
-            let mask = Arc::new(mask);
-            // Recorded when the request reached the network, whether or not
-            // anything is still waiting for it. The row is built on the
-            // history worker, from the shared result, so a large body costs
-            // this task nothing and the owner is read when its turn comes.
-            if let (Some(rec), Some(_)) = (record, &result.sent) {
-                let (result, mask) = (Arc::clone(&result), Arc::clone(&mask));
-                let collection = Arc::clone(&collection);
-                let duration_ms = started.elapsed().as_millis() as u64;
-                rec.handle.clone().insert_with(move || {
-                    let owner = rec.cell.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                    let location = match &owner.key.owner {
-                        Owner::Request(p) => p.clone(),
-                        _ => location.as_str().to_string(),
-                    };
-                    let meta = SendMeta {
-                        at_ms: at
-                            .duration_since(UNIX_EPOCH)
-                            .map_or(0, |d| d.as_millis() as i64),
-                        collection_root: rec.root,
-                        collection_name: rec.name,
-                        owner: owner.key.owner,
-                        location,
-                        method: String::new(),
-                        url: String::new(),
-                        status: None,
-                        error: None,
-                        duration_ms,
-                        size: 0,
-                        env,
-                        truncated: false,
-                    };
-                    // Every environment's secrets from the run's snapshot,
-                    // so one typed literally or reflected is masked too (F1).
-                    let secrets = collection_secrets(&collection, meta.env.as_deref(), &runtime);
-                    Some(stored_send(meta, &request, &result, &mask, &secrets))
-                });
-            }
-            FinishedRun { result, mask, at }
+            let result = run(input, &runtime, &engine, &defaults, token).await;
+            let sent = SendSnapshot {
+                collection,
+                location,
+                request,
+                env,
+                before: runtime,
+                started,
+            };
+            finish_send(sent, result, record)
         });
         self.tab_mut(tab).expect("checked above").run = RunState::Running { run_id, cancel };
         Some(RunTicket {

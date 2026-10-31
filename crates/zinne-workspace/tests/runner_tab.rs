@@ -3,7 +3,8 @@ mod common;
 use tempfile::TempDir;
 use tokio_util::sync::CancellationToken;
 use zinne_core::collection::RelPath;
-use zinne_workspace::runner::{RunSteps, RunnerState};
+use zinne_core::runtime::RuntimeVars;
+use zinne_workspace::runner::{RunOptions, RunSnapshot, RunSteps, RunnerState};
 use zinne_workspace::settings::Settings;
 use zinne_workspace::workspace::{CloseOutcome, FileOp, TabId, Workspace};
 
@@ -25,6 +26,11 @@ fn running(ws: &mut Workspace, tab: TabId) -> CancellationToken {
         steps: RunSteps::default(),
         total: 1,
         skipped: vec![],
+        snapshot: Box::new(RunSnapshot::new(
+            RunOptions::default(),
+            RuntimeVars::default(),
+            None,
+        )),
     };
     token
 }
