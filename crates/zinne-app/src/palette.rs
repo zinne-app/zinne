@@ -373,7 +373,9 @@ impl Render for Palette {
                                 .text_color(muted)
                                 .child(detail)
                         }))
-                        .children(stroke.clone().map(|k| Kbd::new(k).ml_auto()))
+                        // Outlined: the filled badge is nearly the colour
+                        // of the highlighted row.
+                        .children(stroke.clone().map(|k| Kbd::new(k).outline().ml_auto()))
                 })
         });
         let on_query = this.clone();
