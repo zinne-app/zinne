@@ -504,9 +504,16 @@ impl Sidebar {
     }
 
     /// Opens the runner for the selected folder, or the selected request's
-    /// folder. With nothing selected, the action goes on to the shell.
+    /// folder. With the sidebar hidden, or nothing but the collection root,
+    /// a problem row or a draft selected, the action goes on to the shell,
+    /// which uses the active request tab.
     fn run_folder(&mut self, _: &RunFolder, _: &mut Window, cx: &mut Context<Self>) {
-        let Some((c, folder)) = self.target_folder() else {
+        let visible = self.model.read(cx).ws.settings().sidebar_visible;
+        let target = self
+            .selected_node()
+            .filter(|(_, path, _)| visible && !path.is_root())
+            .map(|(c, path, is_request)| (c, if is_request { parent_of(&path) } else { path }));
+        let Some((c, folder)) = target else {
             return cx.propagate();
         };
         self.model.update(cx, |m, cx| m.open_runner(c, folder, cx));

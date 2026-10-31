@@ -279,3 +279,36 @@ fn run_collection_disabled_without_collection(_cx: &mut TestAppContext) {
     };
     assert!(applies(CommandId::RunFolder, &tab));
 }
+
+fn open_list_tab(s: &mut Setup) {
+    let c = s.c;
+    s.model.update(s.vcx, |m, cx| {
+        m.ws.open_request(c, &p("users/list.toml")).unwrap();
+        cx.notify();
+    });
+    s.vcx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn hidden_sidebar_selection_is_ignored_by_run_folder(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    select(&mut s, "slow");
+    open_list_tab(&mut s);
+    s.model.update(s.vcx, |m, cx| {
+        m.ws.settings_mut().sidebar_visible = false;
+        cx.notify();
+    });
+    run_from_palette(&mut s, "Run Folder", CommandId::RunFolder);
+    let t = active(&mut s);
+    assert_eq!(runner_folder(&mut s, t), Some(p("users")));
+}
+
+#[gpui_kit::test]
+fn collection_root_selection_runs_the_active_tabs_folder(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    open_list_tab(&mut s);
+    select(&mut s, "");
+    run_from_palette(&mut s, "Run Folder", CommandId::RunFolder);
+    let t = active(&mut s);
+    assert_eq!(runner_folder(&mut s, t), Some(p("users")));
+}

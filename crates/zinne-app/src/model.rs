@@ -942,6 +942,10 @@ impl WorkspaceModel {
             });
             return;
         };
+        // Read before the start, so nothing can fail once the tab is Running.
+        let Some(c) = self.ws.tab(tab).map(|t| t.collection) else {
+            return;
+        };
         let Some(CollectionRunTicket {
             tab,
             run_id,
@@ -949,9 +953,6 @@ impl WorkspaceModel {
             join,
         }) = self.ws.start_collection_run(tab, &rt)
         else {
-            return;
-        };
-        let Some(c) = self.ws.tab(tab).map(|t| t.collection) else {
             return;
         };
         cx.notify();

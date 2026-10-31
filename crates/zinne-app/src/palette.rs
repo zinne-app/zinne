@@ -352,7 +352,8 @@ impl Palette {
             return;
         };
         close_command_dialog(&self.restore, window, cx);
-        if routes_to_sidebar(id) {
+        // A hidden sidebar can't take focus; the command goes to the shell.
+        if routes_to_sidebar(id) && self.model.read(cx).ws.settings().sidebar_visible {
             self.sidebar.focus_handle(cx).focus(window, cx);
         }
         window.dispatch_action(action_for(id), cx);
