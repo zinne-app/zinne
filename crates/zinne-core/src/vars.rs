@@ -28,6 +28,8 @@ pub enum VarSource {
     Dynamic,
     /// A run-local value set by `pm.variables.set`.
     Local,
+    /// A column of the current data-file row (data-driven runs).
+    Data,
 }
 
 /// Result of interpolation: the text and the names that could not be resolved
@@ -93,8 +95,22 @@ impl<'a> VarContext<'a> {
         self
     }
 
+    /// The same context with `data` (the current data-file row) just below
+    /// `Local`, or on top when there is no `Local` layer yet. `with_locals`
+    /// always inserts on top, so either call order gives Local, Data,
+    /// RuntimeEnv, ….
+    pub fn with_data(mut self, data: &'a IndexMap<String, String>) -> Self {
+        let at = usize::from(
+            self.layers
+                .first()
+                .is_some_and(|(_, source)| *source == VarSource::Local),
+        );
+        self.layers.insert(at, (data, VarSource::Data));
+        self
+    }
+
     /// Values of every name the active environment declares secret, from
-    /// every layer that holds it (locals included), not only the one that
+    /// every layer that holds it (locals and data included), not only the one that
     /// wins: a script's scopes read layers the full priority skips
     /// (`pm.environment` skips the runtime collection set). Each value is
     /// interpolated; deduplicated in declaration order, then layer priority;

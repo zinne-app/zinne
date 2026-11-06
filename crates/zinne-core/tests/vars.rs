@@ -357,3 +357,65 @@ fn secret_values_include_shadowed_layers() {
     let ctx = VarContext::new(&c, Some("staging"), &rt);
     assert_eq!(ctx.secret_values(), ["S-file", "coll-sfx"]);
 }
+
+#[test]
+fn data_beats_environment_and_runtime() {
+    let c = base(&[], &[("dev", &[("x", "env")])]);
+    let mut rt = RuntimeVars::default();
+    rt.set_env("dev", "x", "rt".into());
+    let data = map(&[("x", "data")]);
+    let ctx = VarContext::new(&c, Some("dev"), &rt).with_data(&data);
+    assert_eq!(ctx.interpolate("{{x}}").text, "data");
+    assert_eq!(ctx.lookup("x").unwrap().1, VarSource::Data);
+}
+
+#[test]
+fn locals_beat_data() {
+    let c = base(&[], &[("dev", &[])]);
+    let rt = RuntimeVars::default();
+    let data = map(&[("x", "data")]);
+    let locals = map(&[("x", "loc")]);
+    let a = VarContext::new(&c, Some("dev"), &rt)
+        .with_data(&data)
+        .with_locals(&locals);
+    let b = VarContext::new(&c, Some("dev"), &rt)
+        .with_locals(&locals)
+        .with_data(&data);
+    for ctx in [a, b] {
+        assert_eq!(ctx.interpolate("{{x}}").text, "loc");
+        assert_eq!(ctx.lookup("x").unwrap().1, VarSource::Local);
+    }
+}
+
+#[test]
+fn data_name_with_space() {
+    let c = base(&[], &[]);
+    let rt = RuntimeVars::default();
+    let data = map(&[("user name", "u1"), ("e-mail", "a@b.c")]);
+    let ctx = VarContext::new(&c, None, &rt).with_data(&data);
+    let r = ctx.interpolate("{{user name}} {{e-mail}}");
+    assert_eq!(r.text, "u1 a@b.c");
+    assert!(r.unresolved.is_empty());
+}
+
+#[test]
+fn data_secret_name_masked() {
+    let mut c = base(&[], &[("dev", &[])]);
+    c.environments[0].secret_names = vec!["password".into()];
+    let rt = RuntimeVars::default();
+    let data = map(&[("password", "s3cret")]);
+    let ctx = VarContext::new(&c, Some("dev"), &rt).with_data(&data);
+    assert!(ctx.is_secret("password"));
+    assert!(ctx.secret_values().contains(&"s3cret".to_string()));
+}
+
+#[test]
+fn no_data_unchanged() {
+    let c = base(&[], &[("dev", &[("x", "env")])]);
+    let rt = RuntimeVars::default();
+    let ctx = VarContext::new(&c, Some("dev"), &rt);
+    assert_eq!(
+        ctx.lookup("x"),
+        Some(("env".to_string(), VarSource::Environment))
+    );
+}
