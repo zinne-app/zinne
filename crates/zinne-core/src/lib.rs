@@ -1,4 +1,5 @@
 pub mod collection;
+pub mod data_file;
 pub mod error;
 pub mod format;
 pub mod fsops;
