@@ -2,7 +2,7 @@
 //! is unfolded, one per failed test, assert and script failure. Every row is
 //! one `list_row` high, so the list can stay a `uniform_list`.
 
-use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex};
 use gpui_kit::{
     AnyElement, App, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
     SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, px,
@@ -16,7 +16,7 @@ use super::RunnerView;
 use crate::model::parent_of;
 use crate::response::tests_tab::{assert_label, failure_label, test_label};
 use crate::ui::badge::{method_badge, status_badge};
-use crate::ui::list_row::list_row;
+use crate::ui::list_row::{ROW_HEIGHT, list_row};
 
 /// The width of the fold chevron's slot, kept on every row so they line up.
 const CHEVRON_SLOT: f32 = 16.;
@@ -262,7 +262,8 @@ pub(super) fn iteration_label(iteration: usize, stop: Option<&IterationStop>) ->
 }
 
 /// The header over iteration `iteration` (0-based), before its first step.
-/// It can't be selected. Its id is `("runner-iteration", iteration)`.
+/// One list row high, but plain: no hover, no click, never selected. Its id
+/// is `("runner-iteration", iteration)`.
 pub(super) fn iteration_row(
     iteration: usize,
     stop: Option<&IterationStop>,
@@ -270,9 +271,16 @@ pub(super) fn iteration_row(
 ) -> AnyElement {
     let muted = cx.theme().muted_foreground;
     let text = SharedString::from(iteration_label(iteration, stop));
-    list_row(("runner-iteration", iteration), false, cx)
+    h_flex()
+        .id(("runner-iteration", iteration))
         .aria_label(text.clone())
+        .test_support()
+        .flex_none()
         .w_full()
+        .h(px(ROW_HEIGHT))
+        .px_2()
+        .whitespace_nowrap()
+        .overflow_hidden()
         .text_xs()
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(muted)

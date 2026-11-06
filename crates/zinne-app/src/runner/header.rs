@@ -11,7 +11,7 @@ use gpui_kit::{
     AnyElement, App, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
     SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, px,
 };
-use zinne_core::collection::LoadProblem;
+use zinne_core::collection::{LoadProblem, RelPath};
 use zinne_core::run_plan::plan;
 use zinne_runner::RunEndReason;
 use zinne_workspace::runner::{RunOptions, RunStep, RunSteps, RunnerState, RunnerTab};
@@ -65,28 +65,40 @@ fn header_line(name: &str, requests: usize, env: &str, iterations: usize) -> Str
     )
 }
 
-/// The progress line: `Running {i} of {m}…`, the step that runs next (or
-/// is in flight) among the plan's `total`; with more than one iteration,
-/// counted within the current iteration and led by `Iteration {k} of {n} · `.
-/// A step that ended its iteration by script, or one that fills the plan,
-/// moves on to the next iteration.
-fn running_line(steps: &[RunStep], total: usize, iterations: usize) -> String {
+/// Whether `step` was its iteration's last, the way the run decides it: a
+/// script ended the iteration, or the step is the plan's `last` request
+/// and asked for no jump.
+fn ends_iteration(step: &RunStep, last: Option<&RelPath>) -> bool {
+    step.ended_iteration.is_some()
+        || (step.result.next_request.is_none() && last == Some(&step.location))
+}
+
+/// The progress line: `Running {i} of {m}…`, where `i` is the steps run so
+/// far plus the one in flight, capped at the plan's `m` (`setNextRequest`
+/// can repeat requests). With more than one iteration, `i` counts within
+/// the current iteration and the line starts `Iteration {k} of {n} · `;
+/// `last` is the plan's last request, used to tell an iteration is over.
+fn running_line(
+    steps: &[RunStep],
+    total: usize,
+    iterations: usize,
+    last: Option<&RelPath>,
+) -> String {
     if iterations <= 1 {
         return format!("Running {} of {total}…", (steps.len() + 1).min(total));
     }
     let (iteration, done) = match steps.last() {
         None => (0, 0),
-        Some(last) => {
+        Some(step) => {
             let done = steps
                 .iter()
                 .rev()
-                .take_while(|s| s.iteration == last.iteration)
+                .take_while(|s| s.iteration == step.iteration)
                 .count();
-            let ended = last.ended_iteration.is_some() || done >= total;
-            if ended && last.iteration + 1 < iterations {
-                (last.iteration + 1, 0)
+            if ends_iteration(step, last) && step.iteration + 1 < iterations {
+                (step.iteration + 1, 0)
             } else {
-                (last.iteration, done)
+                (step.iteration, done)
             }
         }
     };
@@ -103,9 +115,19 @@ fn running_line(steps: &[RunStep], total: usize, iterations: usize) -> String {
 fn summary_lines(state: &RunnerState) -> Vec<String> {
     match state {
         RunnerState::Idle => Vec::new(),
-        RunnerState::Running { steps, total, .. } => {
+        RunnerState::Running {
+            steps,
+            total,
+            snapshot,
+            ..
+        } => {
             let iterations = run_iterations(state).unwrap_or(1);
-            let mut lines = vec![running_line(steps.steps(), *total, iterations)];
+            let mut lines = vec![running_line(
+                steps.steps(),
+                *total,
+                iterations,
+                snapshot.last_request(),
+            )];
             if !steps.steps().is_empty() {
                 lines.push(counts(steps));
             }
@@ -410,7 +432,7 @@ mod tests {
     use zinne_core::collection::RelPath;
     use zinne_core::model::Method;
     use zinne_http::HttpError;
-    use zinne_runner::{IterationStop, RunError, RunResult};
+    use zinne_runner::{IterationStop, NextRequest, RunError, RunResult};
     use zinne_workspace::runner::{RunStep, RunSummary};
     use zinne_workspace::sent_mask::SentMask;
 
@@ -421,9 +443,21 @@ mod tests {
     }
 
     fn step_in(index: usize, iteration: usize, ended: Option<IterationStop>) -> RunStep {
+        step_at(index, iteration, "a", None, ended)
+    }
+
+    /// A step of request `{name}.toml`; `jump` is what it asked
+    /// `setNextRequest` for.
+    fn step_at(
+        index: usize,
+        iteration: usize,
+        name: &str,
+        jump: Option<&str>,
+        ended: Option<IterationStop>,
+    ) -> RunStep {
         RunStep {
             index,
-            location: RelPath::from("a.toml"),
+            location: RelPath::from(format!("{name}.toml").as_str()),
             name: "A".to_string(),
             method: Method::default(),
             result: Arc::new(RunResult {
@@ -435,7 +469,7 @@ mod tests {
                 scripts: Default::default(),
                 runtime_ops: Vec::new(),
                 secret_values: Vec::new(),
-                next_request: None,
+                next_request: jump.map(|n| NextRequest::Name(n.to_string())),
             }),
             mask: Arc::new(SentMask::default()),
             passed: false,
@@ -531,48 +565,70 @@ mod tests {
 
     #[test]
     fn running_line_counts_within_the_iteration() {
+        let line = |steps: &[RunStep], total, iterations, last: &str| {
+            let last = RelPath::from(format!("{last}.toml").as_str());
+            running_line(steps, total, iterations, Some(&last))
+        };
+        let a = |ix, it| step_at(ix, it, "a", None, None);
+        let b = |ix, it| step_at(ix, it, "b", None, None);
         // One iteration: the existing copy.
-        assert_eq!(running_line(&[], 2, 1), "Running 1 of 2…");
+        assert_eq!(line(&[], 2, 1, "b"), "Running 1 of 2…");
+        assert_eq!(line(&[a(0, 0)], 2, 1, "b"), "Running 2 of 2…");
+        assert_eq!(line(&[], 2, 3, "b"), "Iteration 1 of 3 · Running 1 of 2…");
         assert_eq!(
-            running_line(&[step_in(0, 0, None)], 2, 1),
-            "Running 2 of 2…"
-        );
-        assert_eq!(
-            running_line(&[], 2, 3),
-            "Iteration 1 of 3 · Running 1 of 2…"
-        );
-        let first = [step_in(0, 0, None)];
-        assert_eq!(
-            running_line(&first, 2, 3),
+            line(&[a(0, 0)], 2, 3, "b"),
             "Iteration 1 of 3 · Running 2 of 2…"
         );
         // Iteration 1 done: iteration 2, step 1 of 2.
-        let one = [step_in(0, 0, None), step_in(1, 0, None)];
         assert_eq!(
-            running_line(&one, 2, 3),
+            line(&[a(0, 0), b(1, 0)], 2, 3, "b"),
             "Iteration 2 of 3 · Running 1 of 2…"
         );
-        let more = [
-            step_in(0, 0, None),
-            step_in(1, 0, None),
-            step_in(2, 1, None),
-        ];
         assert_eq!(
-            running_line(&more, 2, 3),
+            line(&[a(0, 0), b(1, 0), a(2, 1)], 2, 3, "b"),
             "Iteration 2 of 3 · Running 2 of 2…"
         );
         // A script ended iteration 1 after its first step.
         let stopped = [step_in(0, 0, Some(IterationStop::ByScript))];
         assert_eq!(
-            running_line(&stopped, 2, 3),
+            line(&stopped, 2, 3, "b"),
             "Iteration 2 of 3 · Running 1 of 2…"
         );
         // The last iteration's last step is in: it stays there.
-        let last = [step_in(0, 1, None), step_in(1, 1, None)];
         assert_eq!(
-            running_line(&last, 2, 2),
+            line(&[a(0, 1), b(1, 1)], 2, 2, "b"),
             "Iteration 2 of 2 · Running 2 of 2…"
         );
+    }
+
+    #[test]
+    fn running_line_follows_jumps() {
+        let line = |steps: &[RunStep]| {
+            let last = RelPath::from("c.toml");
+            running_line(steps, 3, 2, Some(&last))
+        };
+        // A, B, C with A → setNextRequest("C"): iteration 1 is A, C.
+        let a_to_c = step_at(0, 0, "a", Some("C"), None);
+        assert_eq!(
+            line(std::slice::from_ref(&a_to_c)),
+            "Iteration 1 of 2 · Running 2 of 3…"
+        );
+        let c = step_at(1, 0, "c", None, None);
+        assert_eq!(line(&[a_to_c, c]), "Iteration 2 of 2 · Running 1 of 3…");
+        // C → setNextRequest("A") once: iteration 1 goes on with A again.
+        let steps = [
+            step_at(0, 0, "a", None, None),
+            step_at(1, 0, "b", None, None),
+            step_at(2, 0, "c", Some("A"), None),
+        ];
+        assert_eq!(line(&steps), "Iteration 1 of 2 · Running 3 of 3…");
+        let mut more = steps.to_vec();
+        more.push(step_at(3, 0, "a", None, None));
+        // More steps than the plan: `i` stays at `m`.
+        assert_eq!(line(&more), "Iteration 1 of 2 · Running 3 of 3…");
+        more.push(step_at(4, 0, "b", None, None));
+        more.push(step_at(5, 0, "c", None, None));
+        assert_eq!(line(&more), "Iteration 2 of 2 · Running 1 of 3…");
     }
 
     #[test]

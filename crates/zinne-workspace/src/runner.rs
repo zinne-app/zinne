@@ -178,6 +178,9 @@ pub struct RunSnapshot {
     env: Option<String>,
     started: Instant,
     data: Option<Arc<DataFile>>,
+    /// The plan's last request: an iteration whose step there asks for no
+    /// jump is over.
+    last_request: Option<RelPath>,
 }
 
 impl RunSnapshot {
@@ -188,6 +191,7 @@ impl RunSnapshot {
             env,
             started: Instant::now(),
             data: None,
+            last_request: None,
         }
     }
 
@@ -200,6 +204,17 @@ impl RunSnapshot {
     /// The data file as read when the run started.
     pub fn data(&self) -> Option<&Arc<DataFile>> {
         self.data.as_ref()
+    }
+
+    /// The plan's last request.
+    pub fn with_last_request(mut self, last: Option<RelPath>) -> RunSnapshot {
+        self.last_request = last;
+        self
+    }
+
+    /// The plan's last request, as planned when the run started.
+    pub fn last_request(&self) -> Option<&RelPath> {
+        self.last_request.as_ref()
     }
 
     pub fn options(&self) -> RunOptions {
@@ -325,8 +340,11 @@ impl Workspace {
         let token = cancel.clone();
         let (tx, events) = unbounded_channel();
         let total = run_plan.requests.len();
-        let snapshot =
-            Box::new(RunSnapshot::new(options, start.clone(), env.clone()).with_data(data.clone()));
+        let snapshot = Box::new(
+            RunSnapshot::new(options, start.clone(), env.clone())
+                .with_data(data.clone())
+                .with_last_request(run_plan.requests.last().cloned()),
+        );
         let order = run_plan.requests;
         let join = rt.spawn(async move {
             let input = CollectionRunInput {

@@ -9,7 +9,10 @@ use gpui_kit::{
     TestSupportExt as _, div, px,
 };
 
-/// A 26px row. Hover tints an unselected row; a selected one keeps the
+/// The height of every list row.
+pub const ROW_HEIGHT: f32 = 26.;
+
+/// A [`ROW_HEIGHT`] row. Hover tints an unselected row; a selected one keeps the
 /// surface colour and a 2px accent bar (id `row-accent`) on its left edge.
 pub fn list_row(
     id: impl Into<ElementId>,
@@ -23,7 +26,7 @@ pub fn list_row(
         .test_support()
         .relative()
         .flex_none()
-        .h(px(26.))
+        .h(px(ROW_HEIGHT))
         .px_2()
         .gap_1p5()
         .whitespace_nowrap()
