@@ -3,6 +3,8 @@
 //! however the draft or environment changes afterwards.
 
 use std::collections::{HashMap, HashSet};
+
+use indexmap::IndexMap;
 use std::ops::Range;
 use std::path::Path;
 
@@ -82,15 +84,20 @@ impl Finder<'_, '_> {
 }
 
 impl SentMask {
-    /// The mask for `request` at `location`, sent under `env` with `runtime`.
+    /// The mask for `request` at `location`, sent under `env` with `runtime`
+    /// and, in a data-driven run, the iteration's `data` row.
     pub fn compute(
         collection: &Collection,
         location: &RelPath,
         request: &Request,
         env: Option<&str>,
         runtime: &RuntimeVars,
+        data: Option<&IndexMap<String, String>>,
     ) -> SentMask {
-        let ctx = VarContext::new(collection, env, runtime);
+        let mut ctx = VarContext::new(collection, env, runtime);
+        if let Some(data) = data {
+            ctx = ctx.with_data(data);
+        }
         let eff = resolve_effective(collection, location, request);
         let req = &eff.request;
         let mut f = Finder {

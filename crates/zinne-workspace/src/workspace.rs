@@ -749,6 +749,7 @@ impl Workspace {
             t.runner = Some(RunnerTab {
                 folder,
                 options: RunOptions::default(),
+                data: None,
                 state: RunnerState::Idle,
             });
         }

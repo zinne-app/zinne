@@ -2,6 +2,7 @@
 //! running its folder: planning from the collection snapshot, masking and
 //! recording each step as Send does, and keeping the run's values at the end.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -10,13 +11,15 @@ use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use zinne_core::collection::{LoadProblem, RelPath};
+use zinne_core::data_file::{self, DataFile};
 use zinne_core::model::Method;
 use zinne_core::run_plan::plan;
 use zinne_core::runtime::{RuntimeScope, RuntimeVars};
 use zinne_history::Owner;
 use zinne_http::PreparedBody;
 use zinne_runner::{
-    CollectionRunEnd, CollectionRunInput, RunEndReason, RunResult, StepDone, run_collection,
+    CollectionRunEnd, CollectionRunInput, IterationStop, RunEndReason, RunResult, StepDone,
+    run_collection,
 };
 
 use crate::runs::{FinishedRun, RecordOwner, Recording, RuntimeSave, SendSnapshot, finish_send};
@@ -34,6 +37,11 @@ pub struct RunOptions {
     pub keep_values: bool,
     /// Stop at the first failed step.
     pub stop_on_failure: bool,
+    /// How many times the run goes through its requests; at least 1 where
+    /// it is used.
+    pub iterations: usize,
+    /// Milliseconds waited before each step but the run's first.
+    pub delay_ms: u64,
 }
 
 impl Default for RunOptions {
@@ -41,6 +49,8 @@ impl Default for RunOptions {
         RunOptions {
             keep_values: true,
             stop_on_failure: false,
+            iterations: 1,
+            delay_ms: 0,
         }
     }
 }
@@ -59,6 +69,10 @@ pub struct RunStep {
     /// The response body and console output were dropped to stay inside
     /// [`RUNNER_BODY_BUDGET`].
     pub body_dropped: bool,
+    /// 0-based iteration the step ran in.
+    pub iteration: usize,
+    /// Set on the step whose `setNextRequest` ended its iteration.
+    pub ended_iteration: Option<IterationStop>,
 }
 
 impl RunStep {
@@ -161,6 +175,7 @@ pub struct RunSnapshot {
     start: RuntimeVars,
     env: Option<String>,
     started: Instant,
+    data: Option<Arc<DataFile>>,
 }
 
 impl RunSnapshot {
@@ -170,7 +185,19 @@ impl RunSnapshot {
             start,
             env,
             started: Instant::now(),
+            data: None,
         }
+    }
+
+    /// The data file the run reads its iterations' rows from.
+    pub fn with_data(mut self, data: Option<Arc<DataFile>>) -> RunSnapshot {
+        self.data = data;
+        self
+    }
+
+    /// The data file as read when the run started.
+    pub fn data(&self) -> Option<&Arc<DataFile>> {
+        self.data.as_ref()
     }
 
     pub fn options(&self) -> RunOptions {
@@ -183,11 +210,21 @@ impl RunSnapshot {
     }
 }
 
+/// The data file a runner tab was given.
+#[derive(Clone, Debug)]
+pub struct DataChoice {
+    pub path: PathBuf,
+    /// The parse at selection time (or at the last Run): the file, or the
+    /// error text to show.
+    pub loaded: Result<Arc<DataFile>, String>,
+}
+
 #[derive(Debug)]
 pub struct RunnerTab {
     /// `RelPath::root()` for the whole collection.
     pub folder: RelPath,
     pub options: RunOptions,
+    pub data: Option<DataChoice>,
     pub state: RunnerState,
 }
 
@@ -226,15 +263,47 @@ pub struct CollectionRunTicket {
 }
 
 impl Workspace {
+    /// Loads and parses `path`; on success sets `options.iterations` to the
+    /// row count. `None` clears the choice (iterations unchanged).
+    pub fn set_run_data(&mut self, tab: TabId, path: Option<PathBuf>) {
+        let Some(r) = self.runner_mut(tab) else {
+            return;
+        };
+        r.data = path.map(|path| {
+            let loaded = data_file::load(&path)
+                .map(Arc::new)
+                .map_err(|e| e.to_string());
+            if let Ok(file) = &loaded {
+                r.options.iterations = file.rows.len().max(1);
+            }
+            DataChoice { path, loaded }
+        });
+    }
+
     /// Plans from the current collection snapshot, sets the tab Running,
     /// spawns the loop. None for a non-runner tab, an empty plan, or a tab
-    /// already running.
+    /// already running. A chosen data file is read again first; when it can
+    /// no longer be used the error is kept in the tab and nothing starts.
     pub fn start_collection_run(&mut self, tab: TabId, rt: &Handle) -> Option<CollectionRunTicket> {
         let t = self.tab(tab)?;
         let runner = t.runner.as_ref()?;
         if matches!(runner.state, RunnerState::Running { .. }) {
             return None;
         }
+        let data = match &runner.data {
+            None => None,
+            Some(DataChoice { loaded: Err(_), .. }) => return None,
+            Some(choice) => match data_file::load(&choice.path) {
+                Ok(file) => Some(Arc::new(file)),
+                Err(e) => {
+                    let choice = self.runner_mut(tab)?.data.as_mut()?;
+                    choice.loaded = Err(e.to_string());
+                    return None;
+                }
+            },
+        };
+        let t = self.tab(tab)?;
+        let runner = t.runner.as_ref()?;
         let c = t.collection;
         let options = runner.options;
         let open = self.collection(c)?;
@@ -255,7 +324,8 @@ impl Workspace {
         let token = cancel.clone();
         let (tx, events) = unbounded_channel();
         let total = run_plan.requests.len();
-        let snapshot = Box::new(RunSnapshot::new(options, start.clone(), env.clone()));
+        let snapshot =
+            Box::new(RunSnapshot::new(options, start.clone(), env.clone()).with_data(data.clone()));
         let order = run_plan.requests;
         let join = rt.spawn(async move {
             let input = CollectionRunInput {
@@ -264,9 +334,9 @@ impl Workspace {
                 env: env.as_deref(),
                 limits,
                 stop_on_failure: options.stop_on_failure,
-                data: None,
-                iterations: 1,
-                delay: std::time::Duration::ZERO,
+                data: data.as_deref(),
+                iterations: options.iterations.max(1),
+                delay: Duration::from_millis(options.delay_ms),
             };
             let on_step = |step: StepDone| {
                 // Steps record to the global History only, under their
@@ -278,6 +348,11 @@ impl Workspace {
                     name: collection.meta.name.clone(),
                 });
                 let (index, passed) = (step.index, step.passed);
+                let (iteration, ended_iteration) = (step.iteration, step.ended_iteration);
+                let row = data
+                    .as_ref()
+                    .and_then(|d| d.row_for(iteration))
+                    .map(|row| row.texts());
                 let (name, method) = (step.request.name.clone(), step.request.method.clone());
                 let sent = SendSnapshot {
                     collection: Arc::clone(&collection),
@@ -286,6 +361,7 @@ impl Workspace {
                     env: env.clone(),
                     before: step.before,
                     started: step.started,
+                    data: row,
                 };
                 let FinishedRun { result, mask, .. } = finish_send(sent, step.result, record);
                 // The receiver is gone once the app stops listening; the
@@ -299,6 +375,8 @@ impl Workspace {
                     mask,
                     passed,
                     body_dropped: false,
+                    iteration,
+                    ended_iteration,
                 }));
                 std::future::ready(())
             };

@@ -191,3 +191,48 @@ fn runner_tab_refuses_save_and_writes_nothing() {
     assert!(!p("users/new.toml").to_path(dir.path()).exists());
     assert!(ws.tab(t).unwrap().location.is_none());
 }
+
+fn csv(dir: &TempDir, name: &str, text: &str) -> std::path::PathBuf {
+    let path = dir.path().join(name);
+    std::fs::write(&path, text).unwrap();
+    path
+}
+
+#[test]
+fn set_run_data_sets_iterations() {
+    let (dir, mut ws) = setup();
+    let c = ws.open_collection(dir.path()).unwrap();
+    let t = ws.open_runner(c, p("users"));
+    ws.set_run_data(t, Some(csv(&dir, "d.csv", "u\n1\n2\n3\n")));
+    let r = ws.runner(t).unwrap();
+    assert_eq!(r.options.iterations, 3);
+    assert!(r.data.as_ref().unwrap().loaded.is_ok());
+    ws.set_run_data(t, None);
+    let r = ws.runner(t).unwrap();
+    assert!(r.data.is_none());
+    assert_eq!(r.options.iterations, 3);
+}
+
+#[test]
+fn set_run_data_invalid_keeps_error() {
+    let (dir, mut ws) = setup();
+    let c = ws.open_collection(dir.path()).unwrap();
+    let t = ws.open_runner(c, p("users"));
+    ws.set_run_data(t, Some(csv(&dir, "d.csv", "a,b\n1,2,3\n")));
+    let r = ws.runner(t).unwrap();
+    assert_eq!(
+        r.data
+            .as_ref()
+            .unwrap()
+            .loaded
+            .as_ref()
+            .err()
+            .map(String::as_str),
+        Some("row 1 has 3 values but the header has 2")
+    );
+    assert_eq!(r.options.iterations, 1);
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    assert!(ws.start_collection_run(t, rt.handle()).is_none());
+}

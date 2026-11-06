@@ -307,7 +307,7 @@ async fn keep_off_discards() {
         t,
         RunOptions {
             keep_values: false,
-            stop_on_failure: false,
+            ..RunOptions::default()
         },
     );
     let before = s.ws.collection(s.c).unwrap().runtime.clone();
@@ -328,7 +328,7 @@ async fn options_toggled_mid_run_apply_to_next_run() {
         t,
         RunOptions {
             keep_values: false,
-            stop_on_failure: false,
+            ..RunOptions::default()
         },
     );
     let save = drain(&mut s.ws, &mut ticket).await;
@@ -453,6 +453,8 @@ fn big_step(index: usize, body: Bytes) -> RunStep {
         mask: Arc::new(SentMask::default()),
         passed: true,
         body_dropped: false,
+        iteration: 0,
+        ended_iteration: None,
     }
 }
 
@@ -644,4 +646,163 @@ async fn abandon_ends_a_running_tab_as_cancelled_without_a_save() {
     // The run is over for the tab: nothing more lands or is saved.
     assert!(!s.ws.abandon_collection_run(t, ticket.run_id));
     ticket.join.abort();
+}
+
+// ---- data-driven runs ----
+
+fn data_path(s: &Setup, name: &str, text: &str) -> std::path::PathBuf {
+    let path = s.dir.path().join(name);
+    fs::write(&path, text).unwrap();
+    path
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn data_file_changed_before_run() {
+    let mut s = setup(&[("flow/a.toml", &req("A", "GET", "/echo", "", ""))]).await;
+    let t = s.ws.open_runner(s.c, p("flow"));
+    let path = data_path(&s, "d.csv", "u\n1\n2\n");
+    s.ws.set_run_data(t, Some(path.clone()));
+    assert!(
+        s.ws.runner(t)
+            .unwrap()
+            .data
+            .as_ref()
+            .unwrap()
+            .loaded
+            .is_ok()
+    );
+
+    fs::write(&path, "a,b\n1,2,3\n").unwrap();
+    assert!(s.ws.start_collection_run(t, &Handle::current()).is_none());
+    let runner = s.ws.runner(t).unwrap();
+    assert!(matches!(runner.state, RunnerState::Idle));
+    assert_eq!(
+        runner
+            .data
+            .as_ref()
+            .unwrap()
+            .loaded
+            .as_ref()
+            .err()
+            .map(String::as_str),
+        Some("row 1 has 3 values but the header has 2")
+    );
+
+    // Run stays refused until the file is chosen again.
+    fs::write(&path, "u\n1\n").unwrap();
+    assert!(s.ws.start_collection_run(t, &Handle::current()).is_none());
+    s.ws.set_run_data(t, Some(path.clone()));
+    let mut ticket = start(&mut s.ws, t);
+    drain(&mut s.ws, &mut ticket).await;
+
+    fs::remove_file(&path).unwrap();
+    assert!(s.ws.start_collection_run(t, &Handle::current()).is_none());
+    let err =
+        s.ws.runner(t)
+            .unwrap()
+            .data
+            .as_ref()
+            .unwrap()
+            .loaded
+            .clone();
+    assert!(err.is_err_and(|e| !e.is_empty()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn three_iterations_record_history() {
+    let a = req("A", "POST", "/echo", "", &json_body("{\"u\": \"{{u}}\"}"));
+    let mut s = setup(&[("flow/a.toml", &a)]).await;
+    let t = s.ws.open_runner(s.c, p("flow"));
+    s.ws.set_run_data(t, Some(data_path(&s, "d.csv", "u\nalpha\nbeta\ngamma\n")));
+    let mut ticket = start(&mut s.ws, t);
+    drain(&mut s.ws, &mut ticket).await;
+
+    let (steps, _) = done(&s.ws, t);
+    let steps = steps.steps();
+    assert_eq!(steps.len(), 3);
+    for (i, (step, word)) in steps.iter().zip(["alpha", "beta", "gamma"]).enumerate() {
+        assert_eq!(step.iteration, i);
+        assert!(masked_body(step).contains(word), "{}", masked_body(step));
+    }
+    s.h.flush().recv().unwrap();
+    assert_eq!(s.h.list(10).recv().unwrap().unwrap().len(), 3);
+    let key = HistoryKey {
+        collection: s.c,
+        owner: Owner::Request("flow/a.toml".into()),
+    };
+    assert!(s.ws.session().sends(&key).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn secret_named_column_masked() {
+    let a = req(
+        "A",
+        "POST",
+        "/echo",
+        "console.log(pm.iterationData.get(\"password\"))",
+        &json_body("{\"p\": \"{{password}}\"}"),
+    );
+    let mut s = setup(&[("flow/a.toml", &a)]).await;
+    let t = s.ws.open_runner(s.c, p("flow"));
+    s.ws.set_run_data(t, Some(data_path(&s, "d.csv", "password\nhunter22\n")));
+    let mut ticket = start(&mut s.ws, t);
+    drain(&mut s.ws, &mut ticket).await;
+
+    let (steps, _) = done(&s.ws, t);
+    let step = &steps.steps()[0];
+    assert!(masked_body(step).contains(zinne_workspace::sent_mask::MASK));
+    assert!(!masked_body(step).contains("hunter22"));
+    let printed = console(step);
+    assert_eq!(printed.len(), 1, "{printed:?}");
+    assert!(!printed[0].contains("hunter22"), "{printed:?}");
+
+    s.h.flush().recv().unwrap();
+    let rows = s.h.list(10).recv().unwrap().unwrap();
+    assert_eq!(rows.len(), 1);
+    let stored = s.h.load(rows[0].id).recv().unwrap().unwrap().unwrap();
+    assert!(!stored.written.contains("hunter22"), "{}", stored.written);
+    let body = &stored.result.response.as_ref().unwrap().body;
+    assert!(!String::from_utf8_lossy(body).contains("hunter22"));
+    for e in &stored.result.scripts.console {
+        assert!(!e.text.contains("hunter22"), "stored console: {}", e.text);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn keep_values_ignores_data() {
+    let a = req("A", "GET", "/echo", "", "");
+    let mut s = setup(&[("flow/a.toml", &a)]).await;
+    let t = s.ws.open_runner(s.c, p("flow"));
+    s.ws.set_run_data(t, Some(data_path(&s, "d.csv", "x\n42\n")));
+    let before = s.ws.collection(s.c).unwrap().runtime.clone();
+    let mut ticket = start(&mut s.ws, t);
+    let save = drain(&mut s.ws, &mut ticket).await;
+    assert!(save.is_none());
+    let runtime = &s.ws.collection(s.c).unwrap().runtime;
+    assert_eq!(*runtime, before);
+    assert_eq!(env_var(&s.ws, s.c, "x"), None);
+    assert!(!runtime.collection.contains_key("x"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn options_snapshot_includes_iterations() {
+    let mut s = setup(&[("flow/a.toml", &req("A", "GET", "/echo", "", ""))]).await;
+    let t = s.ws.open_runner(s.c, p("flow"));
+    s.ws.set_run_options(
+        t,
+        RunOptions {
+            iterations: 2,
+            ..RunOptions::default()
+        },
+    );
+    let mut ticket = start(&mut s.ws, t);
+    s.ws.set_run_options(
+        t,
+        RunOptions {
+            iterations: 5,
+            ..RunOptions::default()
+        },
+    );
+    drain(&mut s.ws, &mut ticket).await;
+    assert_eq!(done(&s.ws, t).0.steps().len(), 2);
 }

@@ -335,6 +335,8 @@ mod tests {
             mask: Arc::new(SentMask::default()),
             passed: false,
             body_dropped: false,
+            iteration: 0,
+            ended_iteration: None,
         }
     }
 

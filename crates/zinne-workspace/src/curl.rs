@@ -220,9 +220,15 @@ impl Workspace {
             &open.runtime,
             &self.settings().http_settings(),
         );
-        let has_secret =
-            !SentMask::compute(&open.collection, &location, &t.draft, env, &open.runtime)
-                .is_empty();
+        let has_secret = !SentMask::compute(
+            &open.collection,
+            &location,
+            &t.draft,
+            env,
+            &open.runtime,
+            None,
+        )
+        .is_empty();
         Some(CurlCopy {
             text: to_curl(&request),
             has_secret,

@@ -58,7 +58,7 @@ fn mask_covers_secret_values_and_secret_headers() {
     };
     let runtime = RuntimeVars::default();
     let at = RelPath::from("users/x.toml");
-    let mask = SentMask::compute(&c, &at, &request, Some("local"), &runtime);
+    let mask = SentMask::compute(&c, &at, &request, Some("local"), &runtime, None);
 
     // Values, in the URL as sent (path and form-encoded query).
     assert_eq!(
@@ -87,14 +87,14 @@ fn mask_covers_secret_values_and_secret_headers() {
         },
         ..Request::default()
     };
-    let mask = SentMask::compute(&c, &at, &basic, Some("local"), &runtime);
+    let mask = SentMask::compute(&c, &at, &basic, Some("local"), &runtime, None);
     assert_eq!(
         mask.header_value("Authorization", "Basic ZGV2Omh1bnRlcjI="),
         MASK
     );
 
     // Without the secret environment, nothing is secret.
-    let mask = SentMask::compute(&c, &at, &request, Some("staging"), &runtime);
+    let mask = SentMask::compute(&c, &at, &request, Some("staging"), &runtime, None);
     assert!(mask.is_empty());
 }
 
@@ -120,7 +120,7 @@ fn runtime_value_of_a_secret_name_is_masked() {
         ..Request::default()
     };
     let at = RelPath::from("users/x.toml");
-    let mask = SentMask::compute(&c, &at, &request, Some("local"), &runtime);
+    let mask = SentMask::compute(&c, &at, &request, Some("local"), &runtime, None);
     assert_eq!(mask.text("/p/captured-pw"), format!("/p/{MASK}"));
     assert_eq!(mask.text("t=captured-token"), format!("t={MASK}"));
     assert_eq!(mask.header_value("x-token", "captured-token"), MASK);
@@ -140,7 +140,7 @@ fn secret_path_param_is_masked_in_the_sent_url() {
     request.path_params = vec![kv("id", "{{apikey}}")];
     let runtime = RuntimeVars::default();
     let at = RelPath::from("users/x.toml");
-    let mask = SentMask::compute(&c, &at, &request, Some("local"), &runtime);
+    let mask = SentMask::compute(&c, &at, &request, Some("local"), &runtime, None);
     // `s3 cr+t` as one encoded path segment.
     let shown = mask.text("http://h/u/s3%20cr+t");
     assert_eq!(shown, format!("http://h/u/{MASK}"));
@@ -156,7 +156,7 @@ fn secret_with_backslash_path_param_is_masked() {
     request.path_params = vec![kv("id", "{{bslash}}")];
     let runtime = RuntimeVars::default();
     let at = RelPath::from("users/x.toml");
-    let mask = SentMask::compute(&c, &at, &request, Some("local"), &runtime);
+    let mask = SentMask::compute(&c, &at, &request, Some("local"), &runtime, None);
     // `p\w` as one encoded path segment.
     let shown = mask.text("http://h/u/p%5Cw");
     assert_eq!(shown, format!("http://h/u/{MASK}"));

@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+use indexmap::IndexMap;
 use serde_json::Value;
 use tokio::runtime::{Handle, Runtime};
 use tokio::task::JoinHandle;
@@ -93,6 +94,8 @@ pub(crate) struct SendSnapshot {
     /// The runtime values the send started from.
     pub(crate) before: RuntimeVars,
     pub(crate) started: Instant,
+    /// The iteration's data row as `{{name}}` text; `None` for a Send.
+    pub(crate) data: Option<IndexMap<String, String>>,
 }
 
 /// Mask a finished send's result and record it to the global History when
@@ -111,12 +114,23 @@ pub(crate) fn finish_send(
         env,
         before: runtime,
         started,
+        data,
     } = sent;
-    let ctx = VarContext::new(&collection, env.as_deref(), &runtime);
+    let mut ctx = VarContext::new(&collection, env.as_deref(), &runtime);
+    if let Some(data) = &data {
+        ctx = ctx.with_data(data);
+    }
     let captured = result.captures.iter().map(|c| c.var.as_str());
-    let mask = SentMask::compute(&collection, &location, &request, env.as_deref(), &runtime)
-        .with_values(&result.secret_values)
-        .with_secret_captures(&ctx, captured);
+    let mask = SentMask::compute(
+        &collection,
+        &location,
+        &request,
+        env.as_deref(),
+        &runtime,
+        data.as_ref(),
+    )
+    .with_values(&result.secret_values)
+    .with_secret_captures(&ctx, captured);
     mask_result(&mut result, &mask);
     let at = SystemTime::now();
     let result = Arc::new(result);
@@ -301,6 +315,7 @@ impl Workspace {
                 env,
                 before: runtime,
                 started,
+                data: None,
             };
             finish_send(sent, result, record)
         });
