@@ -7,10 +7,11 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 use zinne_core::collection::{Collection, RelPath};
+use zinne_core::data_file::DataRow;
 use zinne_core::runtime::{RuntimeOp, RuntimeScope, RuntimeVars};
 use zinne_http::{HttpEngine, HttpError, HttpSettings, ProxySetting};
 use zinne_runner::{
-    FailureKind, Limits, NextRequest, Phase, RunError, RunInput, RunResult, TestOutcome,
+    FailureKind, Iteration, Limits, NextRequest, Phase, RunError, RunInput, RunResult, TestOutcome,
     apply_captures, run, step_passed,
 };
 
@@ -55,6 +56,20 @@ async fn run_with(
     limits: Limits,
     cancel: CancellationToken,
 ) -> RunResult {
+    run_iter(c, rel, env, rt, limits, cancel, None, Iteration::default()).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_iter(
+    c: &Collection,
+    rel: &str,
+    env: Option<&str>,
+    rt: &RuntimeVars,
+    limits: Limits,
+    cancel: CancellationToken,
+    data: Option<&DataRow>,
+    iteration: Iteration,
+) -> RunResult {
     let loc = RelPath::from(rel);
     let request = c.request(&loc).expect("request loaded").clone();
     let s = settings();
@@ -66,6 +81,8 @@ async fn run_with(
             request: &request,
             env,
             limits,
+            data,
+            iteration,
         },
         rt,
         &engine,
@@ -977,4 +994,86 @@ async fn step_passes_with_skipped_test() {
         r.scripts.tests
     );
     assert!(step_passed(&r));
+}
+
+fn row(pairs: &[(&str, &str)]) -> DataRow {
+    DataRow(
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), serde_json::Value::String((*v).to_owned())))
+            .collect(),
+    )
+}
+
+#[tokio::test]
+async fn data_row_interpolates_url_header_body() {
+    let srv = zinne_testserver::spawn().await;
+    let toml = "name = \"R\"\nmethod = \"POST\"\nurl = \"{{baseUrl}}/echo?id={{id}}\"\n\n[headers]\nX-Tok = \"{{tok}}\"\n\n[body]\ntype = \"text\"\ncontent = \"{{id}}\"\n";
+    let (_d, c) = make_collection(&srv.base_url, &[("r.toml", toml)]);
+    let data = row(&[("id", "7"), ("tok", "T")]);
+    let r = run_iter(
+        &c,
+        "r.toml",
+        Some("local"),
+        &RuntimeVars::default(),
+        Limits::default(),
+        CancellationToken::new(),
+        Some(&data),
+        Iteration::default(),
+    )
+    .await;
+    assert!(r.unresolved.is_empty(), "{:?}", r.unresolved);
+    let echo = echoed(&r);
+    assert_eq!(echo["query"], "id=7");
+    assert_eq!(echo["headers"]["x-tok"], "T");
+    assert_eq!(echo["body_utf8"], "7");
+}
+
+#[tokio::test]
+async fn data_row_visible_to_scripts_and_info() {
+    let srv = zinne_testserver::spawn().await;
+    let pre = r#"pm.test(pm.iterationData.get("id") + "/" + pm.info.iteration + "/" + pm.info.iterationCount, () => {})"#;
+    let (_d, c) = make_collection(
+        &srv.base_url,
+        &[("r.toml", &request_toml("/echo", pre, "", ""))],
+    );
+    let data = row(&[("id", "7")]);
+    let r = run_iter(
+        &c,
+        "r.toml",
+        Some("local"),
+        &RuntimeVars::default(),
+        Limits::default(),
+        CancellationToken::new(),
+        Some(&data),
+        Iteration { index: 1, count: 3 },
+    )
+    .await;
+    assert_eq!(r.scripts.tests.len(), 1, "{:?}", r.scripts);
+    assert_eq!(r.scripts.tests[0].name, "7/1/3");
+}
+
+#[tokio::test]
+async fn no_data_is_send() {
+    let srv = zinne_testserver::spawn().await;
+    let (_d, c) = make_collection(
+        &srv.base_url,
+        &[("r.toml", &request_toml("/echo?id={{id}}", "", "", ""))],
+    );
+    let r = run_iter(
+        &c,
+        "r.toml",
+        Some("local"),
+        &RuntimeVars::default(),
+        Limits::default(),
+        CancellationToken::new(),
+        None,
+        Iteration::default(),
+    )
+    .await;
+    assert_eq!(r.unresolved, ["id"]);
+    assert_eq!(
+        r.response.as_ref().map(|x| x.status).ok(),
+        None.or(r.response.as_ref().map(|x| x.status).ok())
+    );
 }

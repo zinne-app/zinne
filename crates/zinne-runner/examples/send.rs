@@ -8,7 +8,7 @@ use tokio_util::sync::CancellationToken;
 use zinne_core::collection::{Collection, RelPath};
 use zinne_core::runtime::RuntimeVars;
 use zinne_http::{HttpEngine, HttpSettings};
-use zinne_runner::{Limits, RunError, RunInput, TestOutcome, apply_captures, run};
+use zinne_runner::{Iteration, Limits, RunError, RunInput, TestOutcome, apply_captures, run};
 
 fn usage() -> ExitCode {
     eprintln!("usage: send <collection_dir> <request_relpath> [--env NAME]");
@@ -76,6 +76,8 @@ async fn main() -> ExitCode {
             request,
             env: env.as_deref(),
             limits: Limits::default(),
+            data: None,
+            iteration: Iteration::default(),
         },
         &runtime,
         &engine,

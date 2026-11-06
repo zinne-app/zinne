@@ -7,6 +7,7 @@ use std::sync::Arc;
 use indexmap::IndexMap;
 use tokio_util::sync::CancellationToken;
 use zinne_core::collection::{Collection, RelPath};
+use zinne_core::data_file::DataRow;
 use zinne_core::inherit::{inherited_scripts, resolve_effective};
 use zinne_core::model::{Request, Scripts};
 use zinne_core::runtime::{RuntimeOp, RuntimeScope, RuntimeVars};
@@ -29,6 +30,9 @@ pub struct RunInput<'a> {
     pub request: &'a Request,
     pub env: Option<&'a str>,
     pub limits: Limits,
+    /// The iteration's row; None for a normal Send.
+    pub data: Option<&'a DataRow>,
+    pub iteration: Iteration,
 }
 
 /// A cancelled pre phase ends the run as a cancelled send does (R4): nothing
@@ -87,6 +91,8 @@ struct ScriptState<'r> {
     working: Cow<'r, RuntimeVars>,
     /// `pm.variables.set` values: this run only, never persisted (R6).
     locals: IndexMap<String, String>,
+    /// The iteration row's `{{name}}` texts: read-only, no data layer when `None`.
+    data: Option<IndexMap<String, String>>,
     report: ScriptReport,
     runtime_ops: Vec<RuntimeOp>,
     secret_values: Vec<String>,
@@ -95,7 +101,11 @@ struct ScriptState<'r> {
 
 impl ScriptState<'_> {
     fn vars<'c>(&'c self, c: &'c Collection, env: Option<&str>) -> VarContext<'c> {
-        VarContext::new(c, env, &self.working).with_locals(&self.locals)
+        let v = VarContext::new(c, env, &self.working).with_locals(&self.locals);
+        match &self.data {
+            Some(d) => v.with_data(d),
+            None => v,
+        }
     }
 
     /// R7: adds the values now bound to declared-secret names.
@@ -116,6 +126,7 @@ impl ScriptState<'_> {
         let mut scratch = ScriptState {
             working: Cow::Owned(self.working.as_ref().clone()),
             locals: self.locals.clone(),
+            data: self.data.clone(),
             report: ScriptReport::default(),
             runtime_ops: Vec::new(),
             secret_values: std::mem::take(&mut self.secret_values),
@@ -267,6 +278,7 @@ pub async fn run(
     let mut st = ScriptState {
         working: Cow::Borrowed(runtime),
         locals: IndexMap::new(),
+        data: input.data.map(DataRow::texts),
         report: ScriptReport::default(),
         runtime_ops: Vec::new(),
         secret_values: Vec::new(),
@@ -283,10 +295,10 @@ pub async fn run(
             scripts: pre,
             request: eff.request.clone(),
             response: None,
-            vars: Vars::from_layers(c, env, &st.working, &st.locals),
+            vars: Vars::from_layers(c, env, &st.working, &st.locals).with_data(input.data),
             limits: input.limits,
             cancelled: Arc::clone(&cancelled),
-            iteration: Iteration::default(),
+            iteration: input.iteration,
         })
         .await;
         match out {
@@ -339,10 +351,10 @@ pub async fn run(
                 body: resp.body.clone(),
                 elapsed: resp.elapsed,
             }),
-            vars: Vars::from_layers(c, env, &st.working, &st.locals),
+            vars: Vars::from_layers(c, env, &st.working, &st.locals).with_data(input.data),
             limits: input.limits,
             cancelled,
-            iteration: Iteration::default(),
+            iteration: input.iteration,
         })
         .await;
         match out {

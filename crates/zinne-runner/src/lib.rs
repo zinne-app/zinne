@@ -13,7 +13,8 @@ pub use collection_run::{
 pub use prepare::{PrepareError, Prepared, prepare};
 pub use response_view::ResponseView;
 pub use run::{RunError, RunInput, RunResult, apply_captures, run, step_passed};
+pub use zinne_core::data_file::DataRow;
 pub use zinne_script::{
-    ConsoleEntry, ConsoleLevel, FailureKind, Limits, NextRequest, Phase, ScriptFailure,
+    ConsoleEntry, ConsoleLevel, FailureKind, Iteration, Limits, NextRequest, Phase, ScriptFailure,
     TestOutcome, TestResult,
 };

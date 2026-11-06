@@ -10,7 +10,7 @@ use zinne_core::collection::{Collection, RelPath};
 use zinne_core::model::Request;
 use zinne_core::runtime::RuntimeVars;
 use zinne_http::{HttpEngine, HttpError, HttpSettings};
-use zinne_script::{Limits, NextRequest};
+use zinne_script::{Iteration, Limits, NextRequest};
 
 use crate::run::{RunError, RunInput, RunResult, apply_captures, run, step_passed};
 
@@ -91,6 +91,8 @@ where
                 request,
                 env: input.env,
                 limits: input.limits,
+                data: None,
+                iteration: Iteration::default(),
             },
             &working,
             engine,

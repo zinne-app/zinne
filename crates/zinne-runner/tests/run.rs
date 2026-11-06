@@ -7,7 +7,9 @@ use tokio_util::sync::CancellationToken;
 use zinne_core::collection::{Collection, RelPath};
 use zinne_core::runtime::RuntimeVars;
 use zinne_http::{HttpEngine, HttpSettings, ProxySetting};
-use zinne_runner::{CaptureResult, Limits, RunError, RunInput, RunResult, apply_captures, run};
+use zinne_runner::{
+    CaptureResult, Iteration, Limits, RunError, RunInput, RunResult, apply_captures, run,
+};
 
 fn write(root: &Path, rel: &str, text: &str) {
     let p = root.join(rel);
@@ -51,6 +53,8 @@ async fn run_req(c: &Collection, rel: &str, env: Option<&str>, rt: &RuntimeVars)
             request: &request,
             env,
             limits: Limits::default(),
+            data: None,
+            iteration: Iteration::default(),
         },
         rt,
         &engine,
@@ -294,6 +298,8 @@ async fn overhead_under_5ms() {
                 request: &request,
                 env: Some("local"),
                 limits: Limits::default(),
+                data: None,
+                iteration: Iteration::default(),
             },
             &rt,
             &engine,
@@ -357,6 +363,8 @@ async fn script_overhead() {
                         request: &request,
                         env: Some("local"),
                         limits: Limits::default(),
+                        data: None,
+                        iteration: Iteration::default(),
                     },
                     rt,
                     engine,

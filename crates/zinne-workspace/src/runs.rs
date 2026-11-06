@@ -15,7 +15,7 @@ use zinne_core::collection::{Collection, RelPath};
 use zinne_core::model::Request;
 use zinne_core::runtime::RuntimeVars;
 use zinne_core::vars::VarContext;
-use zinne_runner::{RunInput, RunResult, TestOutcome, apply_captures, run};
+use zinne_runner::{Iteration, RunInput, RunResult, TestOutcome, apply_captures, run};
 
 use zinne_history::{Owner, SendMeta};
 
@@ -290,6 +290,8 @@ impl Workspace {
                 request: &request,
                 env: env.as_deref(),
                 limits,
+                data: None,
+                iteration: Iteration::default(),
             };
             let result = run(input, &runtime, &engine, &defaults, token).await;
             let sent = SendSnapshot {
