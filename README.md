@@ -103,15 +103,40 @@ On Linux, Ctrl replaces ⌘. Every command, including those without a key, is in
 
 **What runs.** Every saved request under the folder, depth-first, in sidebar order. Only the saved file runs: unsaved edits and new drafts are ignored. Files listed under the sidebar's Problems are skipped, and so is a whole subfolder whose `_folder.toml` is broken. Both are reported on a `Skipped N files with errors` line. Each step is a normal Send: inheritance, scripts, asserts, captures, masking and history all behave the same.
 
-**Pass and fail.** A step fails if a test or assert fails, the request can't be prepared, the send fails (timeout, connect, TLS, redirects) or a script fails. Otherwise it passes, including a 4xx or 5xx with no tests, as in Postman. Unresolved `{{vars}}` show a warning badge but don't fail a step. **Stop on first failure** (off by default) ends the run at the first failed step. An empty folder shows `No requests in this folder` and Run is disabled. Keep variable values and Stop on first failure are remembered per runner tab while it is open and are not saved. Click a row to see that step's Body, Headers, Tests, Timeline and Console in the panel on the right; until you click, it follows the newest step.
+**Pass and fail.** A step fails if a test or assert fails, the request can't be prepared, the send fails (timeout, connect, TLS, redirects) or a script fails. Otherwise it passes, including a 4xx or 5xx with no tests, as in Postman. Unresolved `{{vars}}` show a warning badge but don't fail a step. **Stop on first failure** (off by default) ends the run at the first failed step. An empty folder shows `No requests in this folder` and Run is disabled. Keep variable values, Stop on first failure, the data file, Iterations and Delay are remembered per runner tab while it is open and are not saved. Click a row to see that step's Body, Headers, Tests, Timeline and Console in the panel on the right; until you click, it follows the newest step.
 
 **Keep variable values** (on by default). Variable changes from one step are visible to the next. When the run ends (finished, stopped or cancelled), the net changes are saved: a name whose final value differs from its start is set, one removed is unset, and one set and then put back is left alone. Names the run didn't change keep whatever you did elsewhere. Switched off, all changes are discarded. `pm.variables.set` values last for one step only.
 
-**`pm.setNextRequest(name)`.** In a pre or post script, the last call in a step wins. A name jumps to the first request in run order with exactly that name, `null` stops the run, and an unknown name stops it with `setNextRequest: no request named "X" in this run`. There is no loop guard: Cancel ends an endless loop. A normal Send ignores the call. Matching by Postman request ID isn't supported.
+**`pm.setNextRequest(name)`.** In a pre or post script, the last call in a step wins. A name jumps to the first request in run order with exactly that name, `null` stops the run, and an unknown name stops it with `setNextRequest: no request named "X" in this run`. With more than one iteration, both end only the current iteration (see below). There is no loop guard: Cancel ends an endless loop. A normal Send ignores the call. Matching by Postman request ID isn't supported.
 
 **History and memory.** Every step that reached the network is recorded in the global History panel, with the same masking as a Send, but not in the per-request session History tabs, so a long run can't push your own sends out of their budget. A runner tab keeps every row, and the response bodies of the newest 200 MB of steps; an older step shows `Body not kept` in place of its body.
 
-**Not supported yet:** data files and iterations (CSV/JSON, `pm.iterationData`), delays between requests, exporting results, and a headless CLI.
+**Not supported yet:** exporting results and a headless CLI.
+
+### Data files and iterations
+
+**Choosing a file.** Under the runner's options, **Select file…** picks a CSV or JSON file. The type comes from the extension (`.csv` or `.json`, any case). The picker doesn't filter by extension, and any other file shows `Can't use this file: only .csv and .json files are supported`. Once chosen, the line shows the file name, `CSV · N rows` or `JSON · N rows`, a **Preview** toggle (a table of the first 10 rows, header row = variable names, scrolling sideways, long cells cut) and ✕ to clear it. The file is read when chosen and read again when you press Run; the run uses that copy, so editing the file mid-run changes nothing. A run never writes the data file.
+
+**File rules.**
+- **CSV:** comma separator, the first row is the header (the variable names), double-quoted fields with `""` escapes and line breaks inside quotes, UTF-8 with or without a BOM, LF or CRLF. Every value is a string. A row with fewer values than the header gets empty strings for the rest; a row with more is an error. An empty or duplicate column name is an error.
+- **JSON:** a top-level array of objects; the keys are the variable names. Anything else is an error.
+- Files over 20 MB are refused. An empty file, or a header with no rows, shows `No rows in this file`.
+
+A file that can't be used shows `Can't use this file: <reason>` under the picker (for example `row 4 has 5 values but the header has 3`, or `the file is not valid UTF-8`), and **▶ Run** stays disabled until you choose a working file or clear it. If the file has broken or disappeared by the time you press Run, the run doesn't start and the line shows why.
+
+**Iterations.** The whole run plan runs once per iteration, from its first request. Choosing a file sets **Iterations** to its row count; you can change it afterwards, and clearing the file leaves it as it is. The minimum is 1: an empty field, 0 or text counts as 1. Iteration `k` uses row `k`; when there are more iterations than rows, the extra iterations reuse the last row, as in Postman and Newman. Without a file, each iteration runs the plan unchanged. Variable changes carry from one iteration to the next, and Keep variable values saves the net changes once, when the whole run ends.
+
+**Values in requests.** During an iteration, the row's values are a variable layer above the environment and collection values (and their runtime values) and below `pm.variables.set`, which is Postman's order. `{{name}}` resolves through it everywhere a request is interpolated, including column names with spaces such as `{{user name}}`. CSV values are used as they are; JSON strings as they are, numbers and booleans as their JSON text, `null` as an empty string, objects and arrays as compact JSON. Writes never change the row: after `pm.environment.set("x", …)`, `{{x}}` still gives the row's `x` for the rest of that iteration.
+
+**Scripts.** `pm.iterationData` reads the current row: `get(name)` (JSON values keep their type, CSV values are strings, `undefined` when the column is missing), `has(name)`, `toObject()`, `toJSON()` and `replaceIn(text)` (replaces `{{name}}` from the row only). The legacy `data` object (`data.name`, `data["user name"]`) is a copy of the row. `pm.variables.get` and `pm.variables.replaceIn` see the row in its priority place. `pm.info.iteration` is the 0-based iteration and `pm.info.iterationCount` the number of iterations. In a normal Send they are 0 and 1, and `pm.iterationData` is empty. There is no `pm.iterationData.set`.
+
+**Flow.** `pm.setNextRequest(null)` and an unknown name end the current iteration; the next one starts at the first request. A jump by name stays within the iteration. Stop on first failure and Cancel end the whole run. **Delay (ms)** (default 0) waits that long after each request when another one follows, in the same iteration or the next, and not after the last. Cancel during a delay stops at once.
+
+**Results.** With more than one iteration, the header adds ` · N iterations`, the progress line reads `Iteration 2 of 3 · Running 4 of 5…`, the summary counts every step of every iteration and adds ` · N iterations`, and the list has an `Iteration N` row before each iteration's steps. That row adds ` · stopped by pm.setNextRequest(null)` or the unknown-name message when a script ended the iteration early.
+
+**Secrets.** A data column whose name the active environment declares secret is masked like any secret, in results, console and history. Other data values are not secrets, as in Postman.
+
+**Not supported:** Postman cloud datasets and their iteration modes, other delimiters (TSV, semicolon), choosing a data file from a CLI (there is no CLI yet), and remembering the file after the tab closes.
 
 ## Scripts and Postman
 
@@ -120,6 +145,7 @@ On Linux, Ctrl replaces ⌘. Every command, including those without a key, is in
 **Supported `pm.*` subset.** Scripts run in an embedded QuickJS with no network, file or timer access. The subset is the list in `zinne_script::SUPPORTED`:
 - Tests: `pm.test`, `pm.test.skip`, `pm.expect` (Chai-style assertions).
 - Context: `pm.response.*`, `pm.request.*` (editable in the pre phase, read-only after), `pm.info.*`.
+- Data rows in a run: `pm.iterationData.*` and the legacy `data` object (see Data files and iterations).
 - Variables, each with `get`, `set`, `unset`, `has`, `toObject` and `replaceIn`: `pm.environment` (plus `pm.environment.name`), `pm.collectionVariables`, `pm.globals` and `pm.variables`.
 - Legacy globals: `postman.setEnvironmentVariable`, `getEnvironmentVariable`, `clearEnvironmentVariable`, `setGlobalVariable`, `getGlobalVariable`, `clearGlobalVariable`.
 
