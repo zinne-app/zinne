@@ -255,6 +255,13 @@ fn render_preview(file: &DataFile, cx: &App) -> AnyElement {
         .border_color(border)
         .rounded_sm()
         .text_xs()
-        .child(v_flex().child(header_row).children(rows))
+        // As wide as its columns, so the box above has something to scroll.
+        .child(
+            v_flex()
+                .flex_none()
+                .min_w(px(CELL_WIDTH * file.columns.len() as f32))
+                .child(header_row)
+                .children(rows),
+        )
         .into_any_element()
 }

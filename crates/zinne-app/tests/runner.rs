@@ -891,6 +891,35 @@ fn preview_first_ten_rows(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn preview_scrolls_sideways(cx: &mut TestAppContext) {
+    use gpui_kit::{Modifiers, ScrollDelta, ScrollWheelEvent, TouchPhase, point, px};
+    let mut s = open(cx);
+    let t = open_runner(&mut s, "users");
+    let columns: Vec<String> = (1..=12).map(|i| format!("column_{i}")).collect();
+    let line = columns.join(",");
+    let path = data_file(&s, "wide.csv", &format!("{line}\n{line}\n"));
+    set_data(&mut s, t, Some(path));
+    click(&mut s, "runner-data-preview-toggle");
+    let table = find(&mut s, "runner-data-preview").unwrap().bounds();
+    let before = find(&mut s, "runner-data-preview-header").unwrap().bounds();
+    assert!(
+        before.size.width > table.size.width,
+        "the header row is as wide as its columns: {before:?} in {table:?}"
+    );
+    s.vcx.simulate_event(ScrollWheelEvent {
+        position: table.center(),
+        delta: ScrollDelta::Pixels(point(px(-200.), px(0.))),
+        modifiers: Modifiers::default(),
+        touch_phase: TouchPhase::Moved,
+    });
+    let after = find(&mut s, "runner-data-preview-header").unwrap().bounds();
+    assert!(
+        after.origin.x < before.origin.x,
+        "scrolled left: {before:?} -> {after:?}"
+    );
+}
+
+#[gpui_kit::test]
 fn iterations_clamp(cx: &mut TestAppContext) {
     let mut s = open(cx);
     let t = open_runner(&mut s, "users");
