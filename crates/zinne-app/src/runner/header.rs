@@ -13,6 +13,7 @@ use gpui_kit::{
 };
 use zinne_core::collection::{LoadProblem, RelPath};
 use zinne_core::run_plan::plan;
+use zinne_core::vars::VarContext;
 use zinne_runner::RunEndReason;
 use zinne_workspace::runner::{RunOptions, RunStep, RunSteps, RunnerState, RunnerTab};
 use zinne_workspace::workspace::{TabId, Workspace};
@@ -220,8 +221,14 @@ impl Shown {
             }
         };
         let env = env.unwrap_or_else(|| "No environment".to_string());
-        let iterations =
-            run_iterations(&runner.state).unwrap_or_else(|| runner.options.iterations.max(1));
+        // A running run's own count; otherwise the live options.
+        let iterations = match &runner.state {
+            RunnerState::Running { .. } => run_iterations(&runner.state),
+            _ => None,
+        }
+        .unwrap_or_else(|| runner.options.iterations.max(1));
+        let vars =
+            open.map(|o| VarContext::new(&o.collection, o.active_env.as_deref(), &o.runtime));
         Shown {
             tab,
             header: header_line(&name, n, &env, iterations),
@@ -231,7 +238,10 @@ impl Shown {
             has_steps: steps_of(&runner.state).is_some_and(|s| !s.steps().is_empty()),
             skipped,
             summary: summary_lines(&runner.state),
-            data: runner.data.as_ref().map(DataShown::of),
+            data: runner
+                .data
+                .as_ref()
+                .map(|d| DataShown::of(d, vars.as_ref())),
         }
     }
 }

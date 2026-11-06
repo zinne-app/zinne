@@ -14,7 +14,9 @@ use gpui_kit::{
     TestSupportExt as _, Window, div, px,
 };
 use zinne_core::data_file::{DataFile, DataFileError, DataFormat, value_text};
+use zinne_core::vars::VarContext;
 use zinne_workspace::runner::DataChoice;
+use zinne_workspace::sent_mask::MASK;
 use zinne_workspace::workspace::TabId;
 
 use super::RunnerView;
@@ -34,10 +36,13 @@ pub(super) struct DataShown {
     file: Option<Arc<DataFile>>,
     /// The error line, when it can't.
     pub(super) error: Option<String>,
+    /// Columns the active environment declares secret: the preview masks
+    /// their values.
+    secret_columns: Vec<String>,
 }
 
 impl DataShown {
-    pub(super) fn of(choice: &DataChoice) -> DataShown {
+    pub(super) fn of(choice: &DataChoice, vars: Option<&VarContext>) -> DataShown {
         let name = choice.path.file_name().map_or_else(
             || choice.path.display().to_string(),
             |n| n.to_string_lossy().into_owned(),
@@ -46,7 +51,21 @@ impl DataShown {
             Ok(file) => (Some(Arc::clone(file)), None),
             Err(reason) => (None, Some(error_line(reason))),
         };
-        DataShown { name, file, error }
+        let secret_columns = match (&file, vars) {
+            (Some(file), Some(vars)) => file
+                .columns
+                .iter()
+                .filter(|c| vars.is_secret(c))
+                .cloned()
+                .collect(),
+            _ => Vec::new(),
+        };
+        DataShown {
+            name,
+            file,
+            error,
+            secret_columns,
+        }
     }
 
     /// `{name} · CSV · {n} rows`, or the name alone when it can't be used.
@@ -189,7 +208,7 @@ impl RunnerView {
         let preview = data
             .and_then(|d| d.file.as_deref())
             .filter(|_| preview_open)
-            .map(|file| render_preview(file, cx));
+            .map(|file| render_preview(file, data.map_or(&[][..], |d| &d.secret_columns), cx));
         v_flex()
             .gap_1()
             .text_sm()
@@ -206,7 +225,7 @@ impl RunnerView {
 
 /// The first rows as a table, header row = the column names. It scrolls
 /// sideways; long cells are truncated.
-fn render_preview(file: &DataFile, cx: &App) -> AnyElement {
+fn render_preview(file: &DataFile, secret: &[String], cx: &App) -> AnyElement {
     let theme = cx.theme();
     let (border, muted, fg) = (theme.border, theme.muted_foreground, theme.foreground);
     let cell = |text: String| {
@@ -236,7 +255,13 @@ fn render_preview(file: &DataFile, cx: &App) -> AnyElement {
             let texts: Vec<String> = file
                 .columns
                 .iter()
-                .map(|c| row.0.get(c).map(value_text).unwrap_or_default())
+                .map(|c| {
+                    if secret.contains(c) {
+                        MASK.to_string()
+                    } else {
+                        row.0.get(c).map(value_text).unwrap_or_default()
+                    }
+                })
                 .collect();
             let label: SharedString = texts.join(" · ").into();
             h_flex()

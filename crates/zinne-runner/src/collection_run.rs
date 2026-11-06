@@ -109,10 +109,11 @@ where
             };
             if !first_step && !input.delay.is_zero() {
                 tokio::select! {
-                    () = tokio::time::sleep(input.delay) => {}
+                    biased;
                     () = cancel.cancelled() => {
                         return finish(RunEndReason::Cancelled, steps, working);
                     }
+                    () = tokio::time::sleep(input.delay) => {}
                 }
             }
             first_step = false;

@@ -891,6 +891,34 @@ fn preview_first_ten_rows(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn preview_masks_secret_columns(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    let t = open_runner(&mut s, "users");
+    let path = data_file(
+        &s,
+        "creds.csv",
+        "name,password\nada,hunter22\nbob,swordfish\n",
+    );
+    set_data(&mut s, t, Some(path));
+    click(&mut s, "runner-data-preview-toggle");
+    let masked = zinne_workspace::sent_mask::MASK;
+    assert_eq!(
+        label(&mut s, ("runner-data-preview-row", 0usize)),
+        Some(format!("ada · {masked}"))
+    );
+    assert_eq!(
+        label(&mut s, ("runner-data-preview-row", 1usize)),
+        Some(format!("bob · {masked}"))
+    );
+    assert_eq!(
+        label(&mut s, "runner-data-preview-header").as_deref(),
+        Some("name · password")
+    );
+    let all = format!("{:?}", find(&mut s, "runner-data-preview"));
+    assert!(!all.contains("hunter22"), "{all}");
+}
+
+#[gpui_kit::test]
 fn preview_scrolls_sideways(cx: &mut TestAppContext) {
     use gpui_kit::{Modifiers, ScrollDelta, ScrollWheelEvent, TouchPhase, point, px};
     let mut s = open(cx);
@@ -1023,11 +1051,12 @@ fn header_and_summary_show_iterations(cx: &mut TestAppContext) {
     click(&mut s, "runner-run");
     let (steps, _) = wait_done(&mut s, t);
     assert_eq!(steps, 6);
-    // The run's own count, not the options changed after it.
+    // The header follows the live options once the run is over; the
+    // summary keeps the run's own count.
     set_iterations(&mut s, t, 1, 0);
     assert_eq!(
         label(&mut s, "runner-header").as_deref(),
-        Some("users · 2 requests · env: local · 3 iterations")
+        Some("users · 2 requests · env: local")
     );
     let summary = label(&mut s, "runner-summary").unwrap();
     assert!(
