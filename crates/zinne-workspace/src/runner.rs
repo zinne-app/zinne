@@ -264,6 +264,9 @@ impl Workspace {
                 env: env.as_deref(),
                 limits,
                 stop_on_failure: options.stop_on_failure,
+                data: None,
+                iterations: 1,
+                delay: std::time::Duration::ZERO,
             };
             let on_step = |step: StepDone| {
                 // Steps record to the global History only, under their

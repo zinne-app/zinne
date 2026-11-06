@@ -8,7 +8,7 @@ mod run;
 pub use assert::{AssertResult, check};
 pub use capture::{CaptureResult, capture};
 pub use collection_run::{
-    CollectionRunEnd, CollectionRunInput, RunEndReason, StepDone, run_collection,
+    CollectionRunEnd, CollectionRunInput, IterationStop, RunEndReason, StepDone, run_collection,
 };
 pub use prepare::{PrepareError, Prepared, prepare};
 pub use response_view::ResponseView;

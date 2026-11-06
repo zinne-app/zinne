@@ -2,15 +2,17 @@
 
 use std::fs;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use zinne_core::collection::{Collection, RelPath};
+use zinne_core::data_file::{DataFile, DataFormat, parse};
 use zinne_core::runtime::RuntimeVars;
 use zinne_http::{HttpEngine, HttpSettings, ProxySetting};
 use zinne_runner::{
-    CollectionRunEnd, CollectionRunInput, Limits, RunEndReason, StepDone, run_collection,
+    CollectionRunEnd, CollectionRunInput, IterationStop, Limits, RunEndReason, StepDone,
+    run_collection,
 };
 
 fn write(root: &Path, rel: &str, text: &str) {
@@ -72,6 +74,18 @@ async fn run_all(
     stop_on_failure: bool,
     cancel: CancellationToken,
 ) -> Outcome {
+    run_iter(c, order, start, stop_on_failure, None, 1, cancel).await
+}
+
+async fn run_iter(
+    c: &Collection,
+    order: &[RelPath],
+    start: RuntimeVars,
+    stop_on_failure: bool,
+    data: Option<&DataFile>,
+    iterations: usize,
+    cancel: CancellationToken,
+) -> Outcome {
     let s = settings();
     let engine = HttpEngine::new(s.clone()).expect("engine");
     let mut steps = Vec::new();
@@ -82,6 +96,9 @@ async fn run_all(
             env: Some("local"),
             limits: Limits::default(),
             stop_on_failure,
+            data,
+            iterations,
+            delay: Duration::ZERO,
         },
         start,
         &engine,
@@ -440,4 +457,303 @@ async fn cancel_during_post_script_ends_cancelled() {
         assert_eq!(out.end.reason, RunEndReason::Cancelled, "{post}");
         assert_eq!(out.names(), ["A"], "{post}");
     }
+}
+
+fn csv(text: &str) -> DataFile {
+    parse(DataFormat::Csv, text.as_bytes()).unwrap()
+}
+
+/// The `u` query value each step echoed.
+fn echoed_u(out: &Outcome) -> Vec<String> {
+    out.steps
+        .iter()
+        .map(|s| {
+            let q = echoed(s)["query"].as_str().unwrap().to_owned();
+            q.strip_prefix("u=").unwrap().to_owned()
+        })
+        .collect()
+}
+
+fn iterations_of(out: &Outcome) -> Vec<usize> {
+    out.steps.iter().map(|s| s.iteration).collect()
+}
+
+async fn run_data(c: &Collection, o: &[RelPath], data: Option<&DataFile>, n: usize) -> Outcome {
+    run_iter(
+        c,
+        o,
+        RuntimeVars::default(),
+        false,
+        data,
+        n,
+        CancellationToken::new(),
+    )
+    .await
+}
+
+fn u_collection(base: &str) -> (tempfile::TempDir, Collection) {
+    make_collection(base, &[("a.toml", &req("A", "/echo?u={{u}}", "", ""))])
+}
+
+#[tokio::test]
+async fn three_rows_three_iterations() {
+    let srv = zinne_testserver::spawn().await;
+    let (_d, c) = u_collection(&srv.base_url);
+    let data = csv("u\na\nb\nc\n");
+    let out = run_data(&c, &order(&["a.toml"]), Some(&data), 3).await;
+    assert_eq!(echoed_u(&out), ["a", "b", "c"]);
+    assert_eq!(iterations_of(&out), [0, 1, 2]);
+    assert_eq!(out.end.reason, RunEndReason::Finished);
+}
+
+#[tokio::test]
+async fn iterations_beyond_rows_reuse_last() {
+    let srv = zinne_testserver::spawn().await;
+    let (_d, c) = u_collection(&srv.base_url);
+    let data = csv("u\na\nb\n");
+    let out = run_data(&c, &order(&["a.toml"]), Some(&data), 4).await;
+    assert_eq!(echoed_u(&out), ["a", "b", "b", "b"]);
+}
+
+#[tokio::test]
+async fn iterations_without_data() {
+    let srv = zinne_testserver::spawn().await;
+    let (_d, c) = make_collection(
+        &srv.base_url,
+        &[
+            ("a.toml", &req("A", "/echo", "", "")),
+            ("b.toml", &req("B", "/echo", "", "")),
+        ],
+    );
+    let out = run_data(&c, &order(&["a.toml", "b.toml"]), None, 3).await;
+    assert_eq!(out.steps.len(), 6);
+    assert_eq!(iterations_of(&out), [0, 0, 1, 1, 2, 2]);
+    assert_eq!(
+        out.steps.iter().map(|s| s.index).collect::<Vec<_>>(),
+        [0, 1, 2, 3, 4, 5]
+    );
+}
+
+#[tokio::test]
+async fn working_copy_carries_across_iterations() {
+    let srv = zinne_testserver::spawn().await;
+    let post = "pm.environment.set('n', String(Number(pm.environment.get('n') || 0) + 1));";
+    let (_d, c) = make_collection(&srv.base_url, &[("a.toml", &req("A", "/echo", post, ""))]);
+    let out = run_data(&c, &order(&["a.toml"]), None, 3).await;
+    assert_eq!(out.end.end.env_vars("local").unwrap()["n"], "3");
+}
+
+fn ab(base: &str, a_post: &str) -> (tempfile::TempDir, Collection) {
+    make_collection(
+        base,
+        &[
+            ("a.toml", &req("A", "/echo", a_post, "")),
+            ("b.toml", &req("B", "/echo", "", "")),
+        ],
+    )
+}
+
+#[tokio::test]
+async fn null_ends_only_iteration() {
+    let srv = zinne_testserver::spawn().await;
+    let (_d, c) = ab(&srv.base_url, "pm.setNextRequest(null);");
+    let out = run_data(&c, &order(&["a.toml", "b.toml"]), None, 2).await;
+    assert_eq!(out.names(), ["A", "A"]);
+    assert_eq!(out.steps[0].ended_iteration, Some(IterationStop::ByScript));
+    assert_eq!(out.end.reason, RunEndReason::StoppedByScript);
+}
+
+#[tokio::test]
+async fn null_in_first_iteration_only() {
+    let srv = zinne_testserver::spawn().await;
+    let (_d, c) = ab(
+        &srv.base_url,
+        "if (pm.info.iteration === 0) pm.setNextRequest(null);",
+    );
+    let out = run_data(&c, &order(&["a.toml", "b.toml"]), None, 2).await;
+    assert_eq!(out.names(), ["A", "A", "B"]);
+    assert_eq!(out.steps[0].ended_iteration, Some(IterationStop::ByScript));
+    assert_eq!(out.steps[1].ended_iteration, None);
+    assert_eq!(out.end.reason, RunEndReason::Finished);
+}
+
+#[tokio::test]
+async fn unknown_ends_only_iteration() {
+    let srv = zinne_testserver::spawn().await;
+    let (_d, c) = ab(
+        &srv.base_url,
+        "if (pm.info.iteration === 0) pm.setNextRequest('Nope');",
+    );
+    let out = run_data(&c, &order(&["a.toml", "b.toml"]), None, 2).await;
+    assert_eq!(out.names(), ["A", "A", "B"]);
+    assert_eq!(
+        out.steps[0].ended_iteration,
+        Some(IterationStop::UnknownNext("Nope".into()))
+    );
+    assert_eq!(out.end.reason, RunEndReason::Finished);
+}
+
+#[tokio::test]
+async fn stop_on_failure_ends_run() {
+    let srv = zinne_testserver::spawn().await;
+    let (_d, c) = make_collection(
+        &srv.base_url,
+        &[(
+            "a.toml",
+            &req(
+                "A",
+                "/echo",
+                "pm.test('no', () => pm.expect(1).to.equal(2));",
+                "",
+            ),
+        )],
+    );
+    let out = run_iter(
+        &c,
+        &order(&["a.toml"]),
+        RuntimeVars::default(),
+        true,
+        None,
+        3,
+        CancellationToken::new(),
+    )
+    .await;
+    assert_eq!(out.steps.len(), 1);
+    assert_eq!(out.end.reason, RunEndReason::StoppedOnFailure);
+}
+
+async fn run_delayed(
+    c: &Collection,
+    o: &[RelPath],
+    iterations: usize,
+    delay: Duration,
+    cancel: CancellationToken,
+    mut on_first_step: impl FnMut(),
+) -> (CollectionRunEnd, Duration) {
+    let s = settings();
+    let engine = HttpEngine::new(s.clone()).expect("engine");
+    let t0 = Instant::now();
+    let end = run_collection(
+        CollectionRunInput {
+            collection: c,
+            order: o,
+            env: Some("local"),
+            limits: Limits::default(),
+            stop_on_failure: false,
+            data: None,
+            iterations,
+            delay,
+        },
+        RuntimeVars::default(),
+        &engine,
+        &s,
+        cancel,
+        |_| {
+            on_first_step();
+            async {}
+        },
+    )
+    .await;
+    (end, t0.elapsed())
+}
+
+#[tokio::test]
+async fn delay_between_steps_not_after_last() {
+    let srv = zinne_testserver::spawn().await;
+    let (_d, c) = u_collection(&srv.base_url);
+    let (end, elapsed) = run_delayed(
+        &c,
+        &order(&["a.toml"]),
+        2,
+        Duration::from_millis(300),
+        CancellationToken::new(),
+        || {},
+    )
+    .await;
+    assert_eq!(end.steps, 2);
+    assert!(elapsed >= Duration::from_millis(300), "{elapsed:?}");
+    assert!(elapsed < Duration::from_millis(550), "{elapsed:?}");
+}
+
+#[tokio::test]
+async fn cancel_during_delay_is_immediate() {
+    let srv = zinne_testserver::spawn().await;
+    let (_d, c) = u_collection(&srv.base_url);
+    let cancel = CancellationToken::new();
+    let c2 = cancel.clone();
+    let (end, elapsed) = run_delayed(
+        &c,
+        &order(&["a.toml"]),
+        100,
+        Duration::from_millis(500),
+        cancel,
+        move || {
+            let c3 = c2.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                c3.cancel();
+            });
+        },
+    )
+    .await;
+    assert_eq!(end.reason, RunEndReason::Cancelled);
+    assert_eq!(end.steps, 1);
+    assert!(elapsed < Duration::from_millis(400), "{elapsed:?}");
+}
+
+/// A Postman collection run once per CSV row: the data row reaches the body
+/// (`{{user}}`) and the scripts (`pm.iterationData`, `pm.info`).
+#[tokio::test]
+async fn postman_csv_login_flow_all_pass() {
+    let srv = zinne_testserver::spawn().await;
+    let test = |lines: &[&str]| json!([{ "listen": "test", "script": { "type": "text/javascript", "exec": lines } }]);
+    let collection = json!({
+        "info": {
+            "name": "Data flow",
+            "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+        },
+        "variable": [{ "key": "baseUrl", "value": srv.base_url }],
+        "item": [
+            {
+                "name": "Login",
+                "event": test(&[
+                    "pm.test('echo user', () => {",
+                    "  const sent = JSON.parse(pm.response.json().body_utf8).user;",
+                    "  pm.expect(sent).to.eql(pm.iterationData.get('user'));",
+                    "});",
+                ]),
+                "request": {
+                    "method": "POST",
+                    "header": [{ "key": "Content-Type", "value": "application/json" }],
+                    "body": { "mode": "raw", "raw": "{\"user\":\"{{user}}\"}" },
+                    "url": { "raw": "{{baseUrl}}/echo" }
+                }
+            },
+            {
+                "name": "Me",
+                "event": test(&[
+                    "pm.test('iteration in range', () => {",
+                    "  pm.expect(pm.info.iteration).to.be.below(pm.info.iterationCount);",
+                    "});",
+                ]),
+                "request": { "method": "GET", "url": { "raw": "{{baseUrl}}/echo" } }
+            }
+        ]
+    });
+
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("flow.postman_collection.json");
+    fs::write(&src, serde_json::to_vec(&collection).unwrap()).unwrap();
+    let import = zinne_postman::PostmanImport::prepare(&src, &[]).unwrap();
+    let dest = tmp.path().join("imported");
+    import.write(&dest).unwrap();
+    let c = Collection::load(&dest).unwrap();
+    let plan = zinne_core::run_plan::plan(&c, &RelPath::root());
+    let data = csv("user\nann\nbob\ncy\n");
+    let out = run_data(&c, &plan.requests, Some(&data), 3).await;
+    assert_eq!(out.steps.len(), 6);
+    for s in &out.steps {
+        assert!(s.passed, "{}: {:?}", s.request.name, s.result);
+    }
+    assert_eq!(out.end.reason, RunEndReason::Finished);
 }
