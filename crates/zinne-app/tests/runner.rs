@@ -727,3 +727,220 @@ fn runner_keys_work_when_focused(cx: &mut TestAppContext) {
     let (_, reason) = wait_done(&mut s, t);
     assert_eq!(reason, RunEndReason::Cancelled);
 }
+
+// ---- Data file, iterations and delay ----
+
+/// Write `name` with `text` into the setup's folder; returns its path.
+fn data_file(s: &Setup, name: &str, text: &str) -> PathBuf {
+    let path = s._dir.path().join(name);
+    fs::write(&path, text).unwrap();
+    path
+}
+
+fn set_data(s: &mut Setup, t: TabId, path: Option<PathBuf>) {
+    s.model.update(s.vcx, |m, cx| m.set_run_data(t, path, cx));
+    s.vcx.run_until_parked();
+}
+
+fn options(s: &mut Setup, t: TabId) -> zinne_workspace::runner::RunOptions {
+    s.model
+        .read_with(s.vcx, |m, _| m.ws.runner(t).unwrap().options)
+}
+
+/// Click into the field `id`, select all and type `text` (empty: delete).
+fn type_into(s: &mut Setup, id: &'static str, text: &str) {
+    click(s, id);
+    s.vcx.simulate_keystrokes("cmd-a");
+    if text.is_empty() {
+        s.vcx.simulate_keystrokes("backspace");
+    } else {
+        s.vcx.simulate_input(text);
+    }
+    s.vcx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn data_info_shows_format_and_rows(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    let t = open_runner(&mut s, "users");
+    assert!(label(&mut s, "runner-data-info").is_none());
+    assert_eq!(
+        find(&mut s, "runner-iterations").unwrap().value(),
+        Some("1")
+    );
+    let path = data_file(&s, "users.csv", "id,name\n1,Ann\n2,Bob\n3,Cy\n");
+    set_data(&mut s, t, Some(path));
+    let info = label(&mut s, "runner-data-info").unwrap();
+    assert!(info.contains("users.csv"), "{info}");
+    assert!(info.contains("CSV · 3 rows"), "{info}");
+    assert_eq!(
+        find(&mut s, "runner-iterations").unwrap().value(),
+        Some("3")
+    );
+    assert!(label(&mut s, "runner-data-error").is_none());
+    assert_eq!(buttons(&mut s), (true, false));
+}
+
+#[gpui_kit::test]
+fn json_info(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    let t = open_runner(&mut s, "users");
+    let path = data_file(&s, "users.json", r#"[{"id": 1}, {"id": 2}]"#);
+    set_data(&mut s, t, Some(path));
+    let info = label(&mut s, "runner-data-info").unwrap();
+    assert!(info.contains("JSON · 2 rows"), "{info}");
+    assert_eq!(options(&mut s, t).iterations, 2);
+}
+
+#[gpui_kit::test]
+fn invalid_file_disables_run(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    let t = open_runner(&mut s, "users");
+    let path = data_file(&s, "bad.csv", "id,name\n1,Ann,extra\n");
+    set_data(&mut s, t, Some(path));
+    assert_eq!(
+        label(&mut s, "runner-data-error").as_deref(),
+        Some("Can't use this file: row 1 has 3 values but the header has 2")
+    );
+    assert!(!buttons(&mut s).0, "Run disabled");
+    // The file name still shows, so it can be cleared.
+    let info = label(&mut s, "runner-data-info").unwrap();
+    assert!(info.contains("bad.csv"), "{info}");
+    assert!(label(&mut s, "runner-data-preview-toggle").is_none());
+}
+
+#[gpui_kit::test]
+fn empty_file_message(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    let t = open_runner(&mut s, "users");
+    let path = data_file(&s, "empty.csv", "id,name\n");
+    set_data(&mut s, t, Some(path));
+    assert_eq!(
+        label(&mut s, "runner-data-error").as_deref(),
+        Some("No rows in this file")
+    );
+    assert!(!buttons(&mut s).0, "Run disabled");
+}
+
+#[gpui_kit::test]
+fn clear_restores_run(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    let t = open_runner(&mut s, "users");
+    let path = data_file(&s, "bad.csv", "id,name\n1,Ann,extra\n");
+    set_data(&mut s, t, Some(path));
+    assert!(!buttons(&mut s).0);
+    click(&mut s, "runner-data-clear");
+    assert!(label(&mut s, "runner-data-error").is_none());
+    assert!(label(&mut s, "runner-data-info").is_none());
+    assert!(
+        s.model
+            .read_with(s.vcx, |m, _| m.ws.runner(t).unwrap().data.is_none())
+    );
+    assert_eq!(buttons(&mut s), (true, false), "Run enabled");
+}
+
+#[gpui_kit::test]
+fn error_after_change_at_run_shows(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    let t = open_runner(&mut s, "users");
+    let path = data_file(&s, "users.csv", "id\n1\n");
+    set_data(&mut s, t, Some(path.clone()));
+    fs::write(&path, "id\n").unwrap();
+    click(&mut s, "runner-run");
+    assert!(!is_running(&mut s, t));
+    assert_eq!(
+        label(&mut s, "runner-data-error").as_deref(),
+        Some("No rows in this file")
+    );
+    assert!(!buttons(&mut s).0, "Run disabled");
+}
+
+#[gpui_kit::test]
+fn preview_first_ten_rows(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    let t = open_runner(&mut s, "users");
+    let text: String = std::iter::once("id,name\n".to_string())
+        .chain((1..=15).map(|i| format!("{i},user {i}\n")))
+        .collect();
+    let path = data_file(&s, "many.csv", &text);
+    set_data(&mut s, t, Some(path));
+    assert!(
+        label(&mut s, "runner-data-preview").is_none(),
+        "closed at first"
+    );
+    assert_eq!(
+        find(&mut s, "runner-data-preview-toggle")
+            .unwrap()
+            .expanded(),
+        Some(false)
+    );
+    click(&mut s, "runner-data-preview-toggle");
+    assert!(find(&mut s, "runner-data-preview").is_some());
+    assert_eq!(
+        label(&mut s, "runner-data-preview-header").as_deref(),
+        Some("id · name")
+    );
+    let rows: Vec<String> = (0..)
+        .map_while(|ix: usize| label(&mut s, ("runner-data-preview-row", ix)))
+        .collect();
+    assert_eq!(rows.len(), 10, "{rows:?}");
+    assert_eq!(rows[0], "1 · user 1");
+    assert_eq!(rows[9], "10 · user 10");
+    click(&mut s, "runner-data-preview-toggle");
+    assert!(find(&mut s, "runner-data-preview").is_none());
+}
+
+#[gpui_kit::test]
+fn iterations_clamp(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    let t = open_runner(&mut s, "users");
+    type_into(&mut s, "runner-iterations", "4");
+    assert_eq!(options(&mut s, t).iterations, 4);
+    for text in ["0", "", "abc"] {
+        type_into(&mut s, "runner-iterations", text);
+        assert_eq!(options(&mut s, t).iterations, 1, "after {text:?}");
+    }
+    assert_eq!(buttons(&mut s), (true, false), "Run enabled");
+    click(&mut s, "runner-run");
+    let (steps, reason) = wait_done(&mut s, t);
+    assert_eq!((steps, reason), (2, RunEndReason::Finished));
+}
+
+#[gpui_kit::test]
+fn delay_field_stored(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    let t = open_runner(&mut s, "users");
+    assert_eq!(find(&mut s, "runner-delay").unwrap().value(), Some("0"));
+    type_into(&mut s, "runner-delay", "250");
+    assert_eq!(options(&mut s, t).delay_ms, 250);
+    type_into(&mut s, "runner-delay", "x");
+    assert_eq!(options(&mut s, t).delay_ms, 0);
+}
+
+#[gpui_kit::test]
+fn options_fields_follow_the_tab(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    let a = open_runner(&mut s, "users");
+    type_into(&mut s, "runner-iterations", "5");
+    type_into(&mut s, "runner-delay", "30");
+    let b = open_runner(&mut s, "");
+    assert_ne!(a, b);
+    assert_eq!(
+        find(&mut s, "runner-iterations").unwrap().value(),
+        Some("1")
+    );
+    assert_eq!(find(&mut s, "runner-delay").unwrap().value(), Some("0"));
+    s.model.update(s.vcx, |m, cx| {
+        m.ws.activate_tab(a);
+        cx.notify();
+    });
+    s.vcx.run_until_parked();
+    assert_eq!(
+        find(&mut s, "runner-iterations").unwrap().value(),
+        Some("5")
+    );
+    assert_eq!(find(&mut s, "runner-delay").unwrap().value(), Some("30"));
+    let (o, ob) = (options(&mut s, a), options(&mut s, b));
+    assert_eq!((o.iterations, o.delay_ms), (5, 30));
+    assert_eq!((ob.iterations, ob.delay_ms), (1, 0));
+}

@@ -4,12 +4,14 @@
 //! `RunnerView` and shows it for whichever runner tab is active; what each
 //! tab's view remembers (selection, folded rows) is kept per tab.
 
+mod data;
 mod header;
 mod rows;
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, IconName, h_resizable, resizable_panel, v_flex};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable,
@@ -24,7 +26,7 @@ use zinne_workspace::workspace::{TabId, Workspace};
 use crate::model::WorkspaceModel;
 use crate::response::ResponseDock;
 use crate::ui::empty::{EmptyHint, empty_state};
-use header::Shown;
+use header::{Shown, parse_delay, parse_iterations};
 use rows::{detail_row, failure_count, failure_lines, step_row};
 
 /// The left part's starting width; the split is resizable.
@@ -49,6 +51,8 @@ struct TabView {
     /// The run these belong to: a new run clears them.
     run: Option<u64>,
     problems_open: bool,
+    /// The data file's preview is unfolded.
+    preview_open: bool,
     scroll: UniformListScrollHandle,
     /// The list's length when it last scrolled to the newest step.
     followed: usize,
@@ -61,6 +65,11 @@ pub struct RunnerView {
     views: HashMap<TabId, TabView>,
     /// The active tab's list lines, as last rendered.
     items: Vec<Item>,
+    /// The Iterations and Delay (ms) fields, shared by every runner tab.
+    iterations: Entity<InputState>,
+    delay: Entity<InputState>,
+    /// The tab whose options the two fields show.
+    fields_tab: Option<TabId>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -80,19 +89,34 @@ fn steps_of(state: &RunnerState) -> Option<&RunSteps> {
 impl RunnerView {
     pub fn new(model: Entity<WorkspaceModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let dock = cx.new(|cx| ResponseDock::detached(model.clone(), window, cx));
-        let subscriptions = vec![cx.observe(&model, |this, _, cx| {
-            this.sync(cx);
-            cx.notify();
-        })];
+        let iterations = cx.new(|cx| InputState::new(window, cx));
+        let delay = cx.new(|cx| InputState::new(window, cx));
+        let subscriptions = vec![
+            cx.observe_in(&model, window, |this, _, window, cx| {
+                this.sync(cx);
+                this.sync_fields(window, cx);
+                cx.notify();
+            }),
+            cx.subscribe_in(&iterations, window, |this, field, event, window, cx| {
+                this.on_field_event(field, event, window, cx)
+            }),
+            cx.subscribe_in(&delay, window, |this, field, event, window, cx| {
+                this.on_field_event(field, event, window, cx)
+            }),
+        ];
         let mut view = RunnerView {
             model,
             dock,
             focus: cx.focus_handle(),
             views: HashMap::new(),
             items: Vec::new(),
+            iterations,
+            delay,
+            fields_tab: None,
             _subscriptions: subscriptions,
         };
         view.sync(cx);
+        view.sync_fields(window, cx);
         view
     }
 
@@ -187,6 +211,66 @@ impl RunnerView {
                 cx.notify();
             }
         });
+    }
+
+    /// Show the active runner tab's iterations and delay in the two fields:
+    /// all over on a tab switch, otherwise only where the text doesn't
+    /// already stand for the stored number (so typing is left alone).
+    fn sync_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((tab, options)) =
+            active_runner(&self.model.read(cx).ws).map(|(t, r)| (t, r.options))
+        else {
+            return;
+        };
+        let switched = self.fields_tab != Some(tab);
+        self.fields_tab = Some(tab);
+        let fields = [
+            (
+                &self.iterations,
+                options.iterations as u64,
+                parse_iterations as fn(&str) -> u64,
+            ),
+            (&self.delay, options.delay_ms, parse_delay),
+        ];
+        for (field, value, parse) in fields {
+            field.update(cx, |s, cx| {
+                if switched || parse(&s.value()) != value {
+                    s.set_value(value.to_string(), window, cx);
+                }
+            });
+        }
+    }
+
+    /// Typing in a field stores its number for the tab it shows (empty or
+    /// non-numeric text stores the minimum); leaving it shows that number.
+    fn on_field_event(
+        &mut self,
+        field: &Entity<InputState>,
+        event: &InputEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self.fields_tab else {
+            return;
+        };
+        match event {
+            InputEvent::Change => {
+                let text = field.read(cx).value();
+                if field == &self.iterations {
+                    let iterations = parse_iterations(&text) as usize;
+                    self.set_options(tab, |o| o.iterations = iterations, cx);
+                } else {
+                    let delay_ms = parse_delay(&text);
+                    self.set_options(tab, |o| o.delay_ms = delay_ms, cx);
+                }
+            }
+            InputEvent::Blur => {
+                // Show the stored numbers again.
+                self.fields_tab = None;
+                self.sync_fields(window, cx);
+            }
+            _ => {}
+        }
     }
 
     /// The list's lines for the active tab: each step, and under a failed

@@ -928,6 +928,13 @@ impl WorkspaceModel {
         tab
     }
 
+    /// Choose (or with `None` clear) the runner tab's data file. It is read
+    /// and parsed now, for the row count, the preview and any error line.
+    pub fn set_run_data(&mut self, tab: TabId, path: Option<PathBuf>, cx: &mut Context<Self>) {
+        self.ws.set_run_data(tab, path);
+        cx.notify();
+    }
+
     /// Run the runner tab's folder on the [`RunnerGlobal`] runtime. Each
     /// step lands in the tab on the UI thread as it arrives; at the end the
     /// kept values are written to `.local/state.toml` off it. A missing
@@ -953,6 +960,8 @@ impl WorkspaceModel {
             join,
         }) = self.ws.start_collection_run(tab, &rt)
         else {
+            // A data file read again at Run may now be unusable: show why.
+            cx.notify();
             return;
         };
         cx.notify();

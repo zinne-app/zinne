@@ -3,12 +3,13 @@
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::input::Input;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, h_flex, v_flex,
 };
 use gpui_kit::{
     AnyElement, App, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div,
+    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, px,
 };
 use zinne_core::collection::LoadProblem;
 use zinne_core::run_plan::plan;
@@ -16,7 +17,26 @@ use zinne_runner::RunEndReason;
 use zinne_workspace::runner::{RunOptions, RunSteps, RunnerState, RunnerTab};
 use zinne_workspace::workspace::{TabId, Workspace};
 
+use super::data::DataShown;
 use super::{RunnerView, steps_of};
+
+/// The width of the Iterations and Delay (ms) fields.
+const NUMBER_FIELD_WIDTH: f32 = 72.;
+
+/// The Iterations field's number: at least 1, and 1 for empty or
+/// non-numeric text.
+pub(super) fn parse_iterations(text: &str) -> u64 {
+    text.trim()
+        .parse::<u64>()
+        .ok()
+        .filter(|&n| n > 0)
+        .unwrap_or(1)
+}
+
+/// The Delay (ms) field's number: 0 for empty or non-numeric text.
+pub(super) fn parse_delay(text: &str) -> u64 {
+    text.trim().parse().unwrap_or(0)
+}
 
 /// `{f} failed · {p} passed · {t} tests`.
 fn counts(steps: &RunSteps) -> String {
@@ -83,12 +103,15 @@ pub(super) struct Shown {
     pub(super) has_steps: bool,
     skipped: Vec<LoadProblem>,
     summary: Vec<String>,
+    /// The chosen data file, if any.
+    data: Option<DataShown>,
 }
 
 impl Shown {
-    /// Run works when nothing runs and the plan has requests.
+    /// Run works when nothing runs, the plan has requests and any chosen
+    /// data file can be used.
     pub(super) fn run_enabled(&self) -> bool {
-        !self.running && !self.empty
+        !self.running && !self.empty && self.data.as_ref().is_none_or(|d| d.error.is_none())
     }
 
     /// Cancel works while a run is going.
@@ -134,8 +157,22 @@ impl Shown {
             has_steps: steps_of(&runner.state).is_some_and(|s| !s.steps().is_empty()),
             skipped,
             summary: summary_lines(&runner.state),
+            data: runner.data.as_ref().map(DataShown::of),
         }
     }
+}
+
+/// `label` and a small number field after it.
+fn number_field(
+    label: &'static str,
+    id: &'static str,
+    state: &gpui_kit::Entity<gpui_kit::component::input::InputState>,
+) -> impl IntoElement {
+    h_flex().gap_2().child(label).child(
+        div()
+            .w(px(NUMBER_FIELD_WIDTH))
+            .child(Input::new(state).id(id).small().aria_label(label)),
+    )
 }
 
 impl RunnerView {
@@ -185,6 +222,18 @@ impl RunnerView {
                                 this.set_options(tab, |o| o.stop_on_failure = *checked, cx)
                             })),
                     ),
+            )
+            .child(self.render_data(tab, shown.data.as_ref(), cx))
+            .child(
+                h_flex()
+                    .gap_4()
+                    .text_sm()
+                    .child(number_field(
+                        "Iterations",
+                        "runner-iterations",
+                        &self.iterations,
+                    ))
+                    .child(number_field("Delay (ms)", "runner-delay", &self.delay)),
             )
             .child(
                 h_flex()
