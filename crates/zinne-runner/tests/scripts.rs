@@ -1058,7 +1058,15 @@ async fn no_data_is_send() {
     let srv = zinne_testserver::spawn().await;
     let (_d, c) = make_collection(
         &srv.base_url,
-        &[("r.toml", &request_toml("/echo?id={{id}}", "", "", ""))],
+        &[(
+            "r.toml",
+            &request_toml(
+                "/echo?id={{id}}",
+                r#"pm.test(pm.info.iteration + "/" + pm.info.iterationCount, () => {})"#,
+                "",
+                "",
+            ),
+        )],
     );
     let r = run_iter(
         &c,
@@ -1072,8 +1080,29 @@ async fn no_data_is_send() {
     )
     .await;
     assert_eq!(r.unresolved, ["id"]);
-    assert_eq!(
-        r.response.as_ref().map(|x| x.status).ok(),
-        None.or(r.response.as_ref().map(|x| x.status).ok())
-    );
+    assert_eq!(r.response.as_ref().unwrap().status, 200);
+    assert!(r.scripts.failures.is_empty(), "{:?}", r.scripts.failures);
+    assert_eq!(r.scripts.tests.len(), 1, "{:?}", r.scripts);
+    assert_eq!(r.scripts.tests[0].name, "0/1");
+}
+
+#[tokio::test]
+async fn data_row_resolves_in_bearer_auth() {
+    let srv = zinne_testserver::spawn().await;
+    let toml = "name = \"R\"\nurl = \"{{baseUrl}}/echo\"\n\n[auth]\ntype = \"bearer\"\ntoken = \"{{tok}}\"\n";
+    let (_d, c) = make_collection(&srv.base_url, &[("r.toml", toml)]);
+    let data = row(&[("tok", "T")]);
+    let r = run_iter(
+        &c,
+        "r.toml",
+        Some("local"),
+        &RuntimeVars::default(),
+        Limits::default(),
+        CancellationToken::new(),
+        Some(&data),
+        Iteration::default(),
+    )
+    .await;
+    assert!(r.unresolved.is_empty(), "{:?}", r.unresolved);
+    assert_eq!(echoed(&r)["headers"]["authorization"], "Bearer T");
 }
