@@ -3,11 +3,10 @@
 //! however the draft or environment changes afterwards.
 
 use std::collections::{HashMap, HashSet};
-
-use indexmap::IndexMap;
 use std::ops::Range;
 use std::path::Path;
 
+use indexmap::IndexMap;
 use zinne_core::collection::{Collection, RelPath};
 use zinne_core::inherit::resolve_effective;
 use zinne_core::model::{ApiKeyLocation, Auth, Body, PartValue, Request};

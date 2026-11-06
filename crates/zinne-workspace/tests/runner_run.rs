@@ -705,7 +705,10 @@ async fn data_file_changed_before_run() {
             .unwrap()
             .loaded
             .clone();
-    assert!(err.is_err_and(|e| !e.is_empty()));
+    assert!(
+        err.as_ref().is_err_and(|e| e.contains("No such file")),
+        "{err:?}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -805,4 +808,48 @@ async fn options_snapshot_includes_iterations() {
     );
     drain(&mut s.ws, &mut ticket).await;
     assert_eq!(done(&s.ws, t).0.steps().len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn valid_rewrite_refreshes_loaded() {
+    let mut s = setup(&[("flow/a.toml", &req("A", "GET", "/echo", "", ""))]).await;
+    let t = s.ws.open_runner(s.c, p("flow"));
+    let path = data_path(&s, "d.csv", "u\n1\n2\n");
+    s.ws.set_run_data(t, Some(path.clone()));
+    fs::write(&path, "u\n1\n2\n3\n").unwrap();
+    let mut ticket = start(&mut s.ws, t);
+    drain(&mut s.ws, &mut ticket).await;
+    let r = s.ws.runner(t).unwrap();
+    let loaded = r.data.as_ref().unwrap().loaded.as_ref().unwrap();
+    assert_eq!(loaded.rows.len(), 3);
+    // The user's count stands; only selection sets it.
+    assert_eq!(r.options.iterations, 2);
+    assert_eq!(done(&s.ws, t).0.steps().len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn secret_column_only_in_script_masked() {
+    let a = req(
+        "A",
+        "GET",
+        "/echo",
+        "console.log(pm.iterationData.get(\"password\"))",
+        "",
+    );
+    let mut s = setup(&[("flow/a.toml", &a)]).await;
+    let t = s.ws.open_runner(s.c, p("flow"));
+    s.ws.set_run_data(t, Some(data_path(&s, "d.csv", "password\nhunter22\n")));
+    let mut ticket = start(&mut s.ws, t);
+    drain(&mut s.ws, &mut ticket).await;
+    let (steps, _) = done(&s.ws, t);
+    let printed = console(&steps.steps()[0]);
+    assert_eq!(printed.len(), 1, "{printed:?}");
+    assert!(!printed[0].contains("hunter22"), "{printed:?}");
+    s.h.flush().recv().unwrap();
+    let rows = s.h.list(10).recv().unwrap().unwrap();
+    let stored = s.h.load(rows[0].id).recv().unwrap().unwrap().unwrap();
+    assert_eq!(stored.result.scripts.console.len(), 1);
+    for e in &stored.result.scripts.console {
+        assert!(!e.text.contains("hunter22"), "stored console: {}", e.text);
+    }
 }

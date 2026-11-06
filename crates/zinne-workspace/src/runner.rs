@@ -293,14 +293,13 @@ impl Workspace {
         let data = match &runner.data {
             None => None,
             Some(DataChoice { loaded: Err(_), .. }) => return None,
-            Some(choice) => match data_file::load(&choice.path) {
-                Ok(file) => Some(Arc::new(file)),
-                Err(e) => {
-                    let choice = self.runner_mut(tab)?.data.as_mut()?;
-                    choice.loaded = Err(e.to_string());
-                    return None;
-                }
-            },
+            Some(choice) => {
+                let loaded = data_file::load(&choice.path)
+                    .map(Arc::new)
+                    .map_err(|e| e.to_string());
+                self.runner_mut(tab)?.data.as_mut()?.loaded = loaded.clone();
+                Some(loaded.ok()?)
+            }
         };
         let t = self.tab(tab)?;
         let runner = t.runner.as_ref()?;
