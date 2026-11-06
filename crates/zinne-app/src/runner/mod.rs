@@ -27,7 +27,7 @@ use crate::model::WorkspaceModel;
 use crate::response::ResponseDock;
 use crate::ui::empty::{EmptyHint, empty_state};
 use header::{Shown, parse_delay, parse_iterations};
-use rows::{detail_row, failure_count, failure_lines, step_row};
+use rows::{detail_row, failure_count, failure_lines, iteration_row, step_row};
 
 /// The left part's starting width; the split is resizable.
 const LEFT_WIDTH: f32 = 440.;
@@ -35,6 +35,9 @@ const LEFT_WIDTH: f32 = 440.;
 /// One line of the result list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Item {
+    /// The header over iteration `iteration` (0-based), whose first step
+    /// is `first`.
+    Iteration { iteration: usize, first: usize },
     /// The row of step `.0`.
     Step(usize),
     /// Failure line `.1` of step `.0`.
@@ -84,6 +87,17 @@ fn steps_of(state: &RunnerState) -> Option<&RunSteps> {
         RunnerState::Idle => None,
         RunnerState::Running { steps, .. } | RunnerState::Done { steps, .. } => Some(steps),
     }
+}
+
+/// How many iterations the run has: taken at Run, so later option changes
+/// don't count. `None` before the first run.
+fn run_iterations(state: &RunnerState) -> Option<usize> {
+    let n = match state {
+        RunnerState::Idle => return None,
+        RunnerState::Running { snapshot, .. } => snapshot.options().iterations,
+        RunnerState::Done { end, .. } => end.iterations,
+    };
+    Some(n.max(1))
 }
 
 impl RunnerView {
@@ -274,7 +288,8 @@ impl RunnerView {
     }
 
     /// The list's lines for the active tab: each step, and under a failed
-    /// one that isn't folded, its failure lines.
+    /// one that isn't folded, its failure lines. With more than one
+    /// iteration, a header comes before each iteration's first step.
     fn list_items(&self, cx: &App) -> Vec<Item> {
         let ws = &self.model.read(cx).ws;
         let Some((tab, runner)) = active_runner(ws) else {
@@ -284,8 +299,17 @@ impl RunnerView {
             return Vec::new();
         };
         let folded = self.views.get(&tab).map(|v| &v.folded);
+        let grouped = run_iterations(&runner.state).is_some_and(|n| n > 1);
         let mut items = Vec::with_capacity(steps.steps().len());
+        let mut iteration = None;
         for (ix, step) in steps.steps().iter().enumerate() {
+            if grouped && iteration != Some(step.iteration) {
+                iteration = Some(step.iteration);
+                items.push(Item::Iteration {
+                    iteration: step.iteration,
+                    first: ix,
+                });
+            }
             items.push(Item::Step(ix));
             if folded.is_some_and(|f| f.contains(&ix)) {
                 continue;
@@ -300,23 +324,34 @@ impl RunnerView {
         let Some((tab, runner)) = active_runner(ws) else {
             return div().into_any_element();
         };
-        let Some(step) = steps_of(&runner.state).and_then(|s| s.steps().get(item_step(item)))
-        else {
+        let Some(steps) = steps_of(&runner.state).map(RunSteps::steps) else {
             return div().into_any_element();
         };
-        let step = step.clone();
         let folder = runner.folder.clone();
         match item {
+            Item::Iteration { iteration, first } => {
+                // Why the iteration ended early, if a script ended it.
+                let stop = steps
+                    .get(first..)
+                    .unwrap_or_default()
+                    .iter()
+                    .take_while(|s| s.iteration == iteration)
+                    .find_map(|s| s.ended_iteration.clone());
+                iteration_row(iteration, stop.as_ref(), cx)
+            }
             Item::Step(ix) => {
+                let Some(step) = steps.get(ix).cloned() else {
+                    return div().into_any_element();
+                };
                 let fold = (failure_count(&step) > 0)
                     .then(|| !self.views.get(&tab).is_some_and(|v| v.folded.contains(&ix)));
                 let selected = self.shown_step(cx) == Some(ix);
                 step_row(&step, ix, &folder, selected, fold, cx)
             }
             Item::Detail(ix, line) => {
-                let text = failure_lines(&step)
-                    .into_iter()
-                    .nth(line)
+                let text = steps
+                    .get(ix)
+                    .and_then(|step| failure_lines(step).into_iter().nth(line))
                     .unwrap_or_default();
                 detail_row(ix, line, text, cx)
             }
@@ -367,12 +402,6 @@ impl RunnerView {
         .track_scroll(&scroll)
         .size_full()
         .into_any_element()
-    }
-}
-
-fn item_step(item: Item) -> usize {
-    match item {
-        Item::Step(ix) | Item::Detail(ix, _) => ix,
     }
 }
 

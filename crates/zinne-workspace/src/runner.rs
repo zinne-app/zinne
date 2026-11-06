@@ -165,6 +165,8 @@ pub struct RunSummary {
     /// The run's environment, when it no longer existed at the end and its
     /// environment-scope changes were therefore not kept.
     pub env_dropped: Option<String>,
+    /// The run's iteration count, from the options taken at Run (at least 1).
+    pub iterations: usize,
 }
 
 /// What a run took when it started: later option toggles, runtime edits
@@ -470,6 +472,7 @@ impl Workspace {
             reason: end.reason,
             elapsed: snapshot.started.elapsed(),
             env_dropped,
+            iterations: snapshot.options.iterations.max(1),
         };
         let r = self.runner_mut(tab).expect("checked above");
         r.state = RunnerState::Done {
@@ -507,6 +510,7 @@ impl Workspace {
                 reason: RunEndReason::Cancelled,
                 elapsed: snapshot.started.elapsed(),
                 env_dropped: None,
+                iterations: snapshot.options.iterations.max(1),
             },
         };
         true

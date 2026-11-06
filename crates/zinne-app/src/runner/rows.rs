@@ -4,12 +4,12 @@
 
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
 use gpui_kit::{
-    AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement as _,
+    AnyElement, App, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
     SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, px,
 };
 use zinne_core::collection::RelPath;
 use zinne_http::HttpError;
-use zinne_runner::{RunError, RunResult, TestOutcome};
+use zinne_runner::{IterationStop, RunError, RunResult, TestOutcome};
 use zinne_workspace::runner::RunStep;
 
 use super::RunnerView;
@@ -244,4 +244,44 @@ pub(super) fn detail_row(ix: usize, line: usize, text: String, cx: &App) -> AnyE
             .child(text),
     )
     .into_any_element()
+}
+
+/// The header row's text: `Iteration {k}` (1-based) and, when a script
+/// ended the iteration, why.
+pub(super) fn iteration_label(iteration: usize, stop: Option<&IterationStop>) -> String {
+    let k = iteration + 1;
+    match stop {
+        None => format!("Iteration {k}"),
+        Some(IterationStop::ByScript) => {
+            format!("Iteration {k} · stopped by pm.setNextRequest(null)")
+        }
+        Some(IterationStop::UnknownNext(name)) => {
+            format!("Iteration {k} · setNextRequest: no request named \"{name}\" in this run")
+        }
+    }
+}
+
+/// The header over iteration `iteration` (0-based), before its first step.
+/// It can't be selected. Its id is `("runner-iteration", iteration)`.
+pub(super) fn iteration_row(
+    iteration: usize,
+    stop: Option<&IterationStop>,
+    cx: &App,
+) -> AnyElement {
+    let muted = cx.theme().muted_foreground;
+    let text = SharedString::from(iteration_label(iteration, stop));
+    list_row(("runner-iteration", iteration), false, cx)
+        .aria_label(text.clone())
+        .w_full()
+        .text_xs()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(muted)
+        .child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .text_ellipsis()
+                .child(text),
+        )
+        .into_any_element()
 }

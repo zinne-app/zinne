@@ -14,11 +14,11 @@ use gpui_kit::{
 use zinne_core::collection::LoadProblem;
 use zinne_core::run_plan::plan;
 use zinne_runner::RunEndReason;
-use zinne_workspace::runner::{RunOptions, RunSteps, RunnerState, RunnerTab};
+use zinne_workspace::runner::{RunOptions, RunStep, RunSteps, RunnerState, RunnerTab};
 use zinne_workspace::workspace::{TabId, Workspace};
 
 use super::data::DataShown;
-use super::{RunnerView, steps_of};
+use super::{RunnerView, run_iterations, steps_of};
 
 /// The width of the Iterations and Delay (ms) fields.
 const NUMBER_FIELD_WIDTH: f32 = 72.;
@@ -48,6 +48,55 @@ fn counts(steps: &RunSteps) -> String {
     )
 }
 
+/// ` · {n} iterations` when there is more than one, else nothing.
+fn iterations_suffix(iterations: usize) -> String {
+    if iterations > 1 {
+        format!(" · {iterations} iterations")
+    } else {
+        String::new()
+    }
+}
+
+/// `{folder} · {n} requests · env: {env}`, with the iterations suffix.
+fn header_line(name: &str, requests: usize, env: &str, iterations: usize) -> String {
+    format!(
+        "{name} · {requests} requests · env: {env}{}",
+        iterations_suffix(iterations)
+    )
+}
+
+/// The progress line: `Running {i} of {m}…`, the step that runs next (or
+/// is in flight) among the plan's `total`; with more than one iteration,
+/// counted within the current iteration and led by `Iteration {k} of {n} · `.
+/// A step that ended its iteration by script, or one that fills the plan,
+/// moves on to the next iteration.
+fn running_line(steps: &[RunStep], total: usize, iterations: usize) -> String {
+    if iterations <= 1 {
+        return format!("Running {} of {total}…", (steps.len() + 1).min(total));
+    }
+    let (iteration, done) = match steps.last() {
+        None => (0, 0),
+        Some(last) => {
+            let done = steps
+                .iter()
+                .rev()
+                .take_while(|s| s.iteration == last.iteration)
+                .count();
+            let ended = last.ended_iteration.is_some() || done >= total;
+            if ended && last.iteration + 1 < iterations {
+                (last.iteration + 1, 0)
+            } else {
+                (last.iteration, done)
+            }
+        }
+    };
+    format!(
+        "Iteration {} of {iterations} · Running {} of {total}…",
+        iteration + 1,
+        (done + 1).min(total)
+    )
+}
+
 /// The summary's lines: while running, the progress and (once a step is
 /// in) the counts; when done, the counts with the time, why it stopped
 /// early and any environment whose changes were dropped.
@@ -55,18 +104,19 @@ fn summary_lines(state: &RunnerState) -> Vec<String> {
     match state {
         RunnerState::Idle => Vec::new(),
         RunnerState::Running { steps, total, .. } => {
-            let done = steps.steps().len();
-            let mut lines = vec![format!("Running {} of {total}…", (done + 1).min(*total))];
-            if done > 0 {
+            let iterations = run_iterations(state).unwrap_or(1);
+            let mut lines = vec![running_line(steps.steps(), *total, iterations)];
+            if !steps.steps().is_empty() {
                 lines.push(counts(steps));
             }
             lines
         }
         RunnerState::Done { steps, end, .. } => {
             let mut lines = vec![format!(
-                "{} · {} ms",
+                "{} · {} ms{}",
                 counts(steps),
-                end.elapsed.as_millis()
+                end.elapsed.as_millis(),
+                iterations_suffix(end.iterations)
             )];
             let reason = match &end.reason {
                 RunEndReason::Finished => None,
@@ -148,9 +198,11 @@ impl Shown {
             }
         };
         let env = env.unwrap_or_else(|| "No environment".to_string());
+        let iterations =
+            run_iterations(&runner.state).unwrap_or_else(|| runner.options.iterations.max(1));
         Shown {
             tab,
-            header: format!("{name} · {n} requests · env: {env}"),
+            header: header_line(&name, n, &env, iterations),
             options: runner.options,
             running: matches!(runner.state, RunnerState::Running { .. }),
             empty,
@@ -358,13 +410,17 @@ mod tests {
     use zinne_core::collection::RelPath;
     use zinne_core::model::Method;
     use zinne_http::HttpError;
-    use zinne_runner::{RunError, RunResult};
+    use zinne_runner::{IterationStop, RunError, RunResult};
     use zinne_workspace::runner::{RunStep, RunSummary};
     use zinne_workspace::sent_mask::SentMask;
 
     use super::*;
 
     fn failed_step(index: usize) -> RunStep {
+        step_in(index, 0, None)
+    }
+
+    fn step_in(index: usize, iteration: usize, ended: Option<IterationStop>) -> RunStep {
         RunStep {
             index,
             location: RelPath::from("a.toml"),
@@ -384,12 +440,21 @@ mod tests {
             mask: Arc::new(SentMask::default()),
             passed: false,
             body_dropped: false,
-            iteration: 0,
-            ended_iteration: None,
+            iteration,
+            ended_iteration: ended,
         }
     }
 
     fn done(reason: RunEndReason, steps: usize, env_dropped: Option<&str>) -> Vec<String> {
+        done_with(reason, steps, env_dropped, 1)
+    }
+
+    fn done_with(
+        reason: RunEndReason,
+        steps: usize,
+        env_dropped: Option<&str>,
+        iterations: usize,
+    ) -> Vec<String> {
         let mut run_steps = RunSteps::default();
         for ix in 0..steps {
             run_steps.push(failed_step(ix));
@@ -401,6 +466,7 @@ mod tests {
                 reason,
                 elapsed: Duration::from_millis(42),
                 env_dropped: env_dropped.map(str::to_string),
+                iterations,
             },
         })
     }
@@ -449,5 +515,75 @@ mod tests {
     #[test]
     fn idle_has_no_summary() {
         assert!(summary_lines(&RunnerState::Idle).is_empty());
+    }
+
+    #[test]
+    fn header_suffix_only_for_more_than_one_iteration() {
+        assert_eq!(
+            header_line("users", 2, "local", 3),
+            "users · 2 requests · env: local · 3 iterations"
+        );
+        assert_eq!(
+            header_line("users", 2, "local", 1),
+            "users · 2 requests · env: local"
+        );
+    }
+
+    #[test]
+    fn running_line_counts_within_the_iteration() {
+        // One iteration: the existing copy.
+        assert_eq!(running_line(&[], 2, 1), "Running 1 of 2…");
+        assert_eq!(
+            running_line(&[step_in(0, 0, None)], 2, 1),
+            "Running 2 of 2…"
+        );
+        assert_eq!(
+            running_line(&[], 2, 3),
+            "Iteration 1 of 3 · Running 1 of 2…"
+        );
+        let first = [step_in(0, 0, None)];
+        assert_eq!(
+            running_line(&first, 2, 3),
+            "Iteration 1 of 3 · Running 2 of 2…"
+        );
+        // Iteration 1 done: iteration 2, step 1 of 2.
+        let one = [step_in(0, 0, None), step_in(1, 0, None)];
+        assert_eq!(
+            running_line(&one, 2, 3),
+            "Iteration 2 of 3 · Running 1 of 2…"
+        );
+        let more = [
+            step_in(0, 0, None),
+            step_in(1, 0, None),
+            step_in(2, 1, None),
+        ];
+        assert_eq!(
+            running_line(&more, 2, 3),
+            "Iteration 2 of 3 · Running 2 of 2…"
+        );
+        // A script ended iteration 1 after its first step.
+        let stopped = [step_in(0, 0, Some(IterationStop::ByScript))];
+        assert_eq!(
+            running_line(&stopped, 2, 3),
+            "Iteration 2 of 3 · Running 1 of 2…"
+        );
+        // The last iteration's last step is in: it stays there.
+        let last = [step_in(0, 1, None), step_in(1, 1, None)];
+        assert_eq!(
+            running_line(&last, 2, 2),
+            "Iteration 2 of 2 · Running 2 of 2…"
+        );
+    }
+
+    #[test]
+    fn finished_summary_names_the_iterations() {
+        assert_eq!(
+            done_with(RunEndReason::Finished, 6, None, 3),
+            ["6 failed · 0 passed · 0 tests · 42 ms · 3 iterations"]
+        );
+        assert_eq!(
+            done_with(RunEndReason::Finished, 2, None, 1),
+            ["2 failed · 0 passed · 0 tests · 42 ms"]
+        );
     }
 }

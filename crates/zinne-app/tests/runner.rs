@@ -944,3 +944,206 @@ fn options_fields_follow_the_tab(cx: &mut TestAppContext) {
     assert_eq!((o.iterations, o.delay_ms), (5, 30));
     assert_eq!((ob.iterations, ob.delay_ms), (1, 0));
 }
+
+// ---- Iterations in the header, summary and result list ----
+
+/// Set the tab's iterations and delay.
+fn set_iterations(s: &mut Setup, t: TabId, iterations: usize, delay_ms: u64) {
+    s.model.update(s.vcx, |m, cx| {
+        let mut o = m.ws.runner(t).unwrap().options;
+        o.iterations = iterations;
+        o.delay_ms = delay_ms;
+        m.ws.set_run_options(t, o);
+        cx.notify();
+    });
+    s.vcx.run_until_parked();
+}
+
+/// A folder `name` with requests A then B; `post` is A's post-response script.
+fn two_requests(root: &Path, name: &str, post: &str) {
+    fs::create_dir_all(root.join(name)).unwrap();
+    fs::write(
+        root.join(name).join("a.toml"),
+        format!(
+            "name = \"A\"\nurl = \"{{{{baseUrl}}}}/status/201\"\n\n[script]\npost = '''{post}'''\n"
+        ),
+    )
+    .unwrap();
+    fs::write(
+        root.join(name).join("b.toml"),
+        "name = \"B\"\nurl = \"{{baseUrl}}/status/202\"\n",
+    )
+    .unwrap();
+}
+
+/// The top edge of element `id`.
+fn top(s: &mut Setup, id: impl Into<gpui_kit::ElementId>) -> f32 {
+    let e = find(s, id).expect("element shown");
+    f32::from(e.bounds().origin.y)
+}
+
+#[gpui_kit::test]
+fn header_and_summary_show_iterations(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    let t = open_runner(&mut s, "users");
+    set_iterations(&mut s, t, 3, 0);
+    assert_eq!(
+        label(&mut s, "runner-header").as_deref(),
+        Some("users · 2 requests · env: local · 3 iterations")
+    );
+    click(&mut s, "runner-run");
+    let (steps, _) = wait_done(&mut s, t);
+    assert_eq!(steps, 6);
+    // The run's own count, not the options changed after it.
+    set_iterations(&mut s, t, 1, 0);
+    assert_eq!(
+        label(&mut s, "runner-header").as_deref(),
+        Some("users · 2 requests · env: local · 3 iterations")
+    );
+    let summary = label(&mut s, "runner-summary").unwrap();
+    assert!(
+        summary.starts_with("0 failed · 6 passed · 0 tests · "),
+        "{summary}"
+    );
+    assert!(summary.ends_with(" ms · 3 iterations"), "{summary}");
+}
+
+#[gpui_kit::test]
+fn grouped_rows_with_headers(cx: &mut TestAppContext) {
+    let mut s = open_with(cx, |root| two_requests(root, "two", ""));
+    let t = open_runner(&mut s, "two");
+    set_iterations(&mut s, t, 2, 0);
+    click(&mut s, "runner-run");
+    wait_done(&mut s, t);
+    assert_eq!(
+        label(&mut s, ("runner-iteration", 0usize)).as_deref(),
+        Some("Iteration 1")
+    );
+    assert_eq!(
+        label(&mut s, ("runner-iteration", 1usize)).as_deref(),
+        Some("Iteration 2")
+    );
+    assert!(find(&mut s, ("runner-iteration", 2usize)).is_none());
+    let order = [
+        top(&mut s, ("runner-iteration", 0usize)),
+        top(&mut s, ("runner-row", 0usize)),
+        top(&mut s, ("runner-row", 1usize)),
+        top(&mut s, ("runner-iteration", 1usize)),
+        top(&mut s, ("runner-row", 2usize)),
+        top(&mut s, ("runner-row", 3usize)),
+    ];
+    assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}");
+    // Every row is one height.
+    assert_eq!(order[1] - order[0], order[2] - order[1]);
+    let rows = row_labels(&mut s);
+    assert_eq!(rows.len(), 4, "{rows:?}");
+    assert!(
+        rows[0].contains(" A ") && rows[3].contains(" B "),
+        "{rows:?}"
+    );
+    // Pin step 0; a click on a header changes nothing.
+    click(&mut s, ("runner-row", 0usize));
+    assert!(label(&mut s, "response-status").unwrap().starts_with("201"));
+    click(&mut s, ("runner-iteration", 1usize));
+    assert!(label(&mut s, "response-status").unwrap().starts_with("201"));
+    assert!(find(&mut s, ("runner-row", 0usize)).is_some_and(|_| {
+        s.vcx.update(|window, cx| {
+            window.render_frame(cx);
+            window
+                .within(("runner-row", 0usize))
+                .try_find("row-accent")
+                .is_some()
+        })
+    }));
+}
+
+#[gpui_kit::test]
+fn no_headers_for_one_iteration(cx: &mut TestAppContext) {
+    let mut s = open_with(cx, |root| two_requests(root, "two", ""));
+    let t = open_runner(&mut s, "two");
+    click(&mut s, "runner-run");
+    wait_done(&mut s, t);
+    assert_eq!(row_labels(&mut s).len(), 2);
+    assert!(find(&mut s, ("runner-iteration", 0usize)).is_none());
+    assert_eq!(
+        label(&mut s, "runner-header").as_deref(),
+        Some("two · 2 requests · env: local")
+    );
+    let summary = label(&mut s, "runner-summary").unwrap();
+    assert!(!summary.contains("iterations"), "{summary}");
+}
+
+#[gpui_kit::test]
+fn header_notes_script_stop(cx: &mut TestAppContext) {
+    let mut s = open_with(cx, |root| {
+        two_requests(
+            root,
+            "stop",
+            "if (pm.info.iteration === 0) pm.setNextRequest(null);",
+        );
+        two_requests(
+            root,
+            "unknown",
+            "if (pm.info.iteration === 0) pm.setNextRequest(\"Nope\");",
+        );
+    });
+    for (folder, note) in [
+        ("stop", "Iteration 1 · stopped by pm.setNextRequest(null)"),
+        (
+            "unknown",
+            "Iteration 1 · setNextRequest: no request named \"Nope\" in this run",
+        ),
+    ] {
+        let t = open_runner(&mut s, folder);
+        set_iterations(&mut s, t, 2, 0);
+        click(&mut s, "runner-run");
+        let (steps, reason) = wait_done(&mut s, t);
+        assert_eq!((steps, reason), (3, RunEndReason::Finished), "{folder}");
+        assert_eq!(
+            label(&mut s, ("runner-iteration", 0usize)).as_deref(),
+            Some(note)
+        );
+        assert_eq!(
+            label(&mut s, ("runner-iteration", 1usize)).as_deref(),
+            Some("Iteration 2")
+        );
+    }
+}
+
+#[gpui_kit::test]
+fn detail_follows_newest_across_iterations(cx: &mut TestAppContext) {
+    let mut s = open_with(cx, |root| {
+        fs::create_dir_all(root.join("coded")).unwrap();
+        fs::write(
+            root.join("coded/a.toml"),
+            "name = \"A\"\nurl = \"{{baseUrl}}/status/{{code}}\"\n",
+        )
+        .unwrap();
+    });
+    let t = open_runner(&mut s, "coded");
+    let data = data_file(&s, "codes.csv", "code\n201\n203\n204\n");
+    set_data(&mut s, t, Some(data));
+    set_iterations(&mut s, t, 3, 1000);
+    click(&mut s, "runner-run");
+    wait_until(&mut s, "two steps never landed", |s| step_count(s, t) >= 2);
+    assert_eq!(step_count(&mut s, t), 2, "the delay ended too soon");
+    assert_eq!(
+        label(&mut s, "runner-summary")
+            .as_deref()
+            .map(|l| l.lines().next().unwrap().to_string()),
+        Some("Iteration 3 of 3 · Running 1 of 1…".to_string())
+    );
+    let status = label(&mut s, "response-status").unwrap();
+    assert!(status.starts_with("203"), "follows the newest: {status}");
+    assert_eq!(
+        label(&mut s, ("runner-iteration", 1usize)).as_deref(),
+        Some("Iteration 2")
+    );
+    click(&mut s, ("runner-row", 0usize));
+    let status = label(&mut s, "response-status").unwrap();
+    assert!(status.starts_with("201"), "{status}");
+    wait_done(&mut s, t);
+    assert_eq!(step_count(&mut s, t), 3);
+    let status = label(&mut s, "response-status").unwrap();
+    assert!(status.starts_with("201"), "stays pinned: {status}");
+}
