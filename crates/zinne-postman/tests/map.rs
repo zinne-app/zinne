@@ -1058,3 +1058,23 @@ fn set_next_request_not_reported() {
         c.report
     );
 }
+
+#[test]
+fn iteration_data_not_reported() {
+    let c = map_json(serde_json::json!({
+        "info": {"name": "iter", "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"},
+        "item": [
+            {"name": "A", "request": "https://a.test",
+             "event": [{"listen": "test", "script": {"exec": [
+                 "pm.test('t', () => { pm.expect(pm.iterationData.get(\"u\")).to.eql(data.u); });"
+             ]}}]}
+        ]
+    }));
+    assert!(
+        c.report
+            .iter()
+            .all(|i| !i.message.contains("iterationData") && !i.message.contains("data.")),
+        "{:?}",
+        c.report
+    );
+}

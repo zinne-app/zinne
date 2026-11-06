@@ -68,9 +68,17 @@ pub struct Vars {
     pub secrets: IndexMap<String, String>,
     pub environment: IndexMap<String, String>,
     pub collection: IndexMap<String, String>,
+    /// The current data row, typed. Sits between `local` and `runtime_env`.
+    pub data: IndexMap<String, serde_json::Value>,
 }
 
 impl Vars {
+    /// `self` plus the data row (typed); `from_layers` itself keeps `data` empty.
+    pub fn with_data(mut self, row: Option<&zinne_core::data_file::DataRow>) -> Vars {
+        self.data = row.map(|r| r.0.clone()).unwrap_or_default();
+        self
+    }
+
     /// The same layers `VarContext::new(c, env, runtime).with_locals(local)`
     /// reads, copied so a phase can run off-thread.
     pub fn from_layers(
@@ -91,6 +99,7 @@ impl Vars {
                     .map(|x| &x.vars),
             ),
             collection: c.meta.vars.clone(),
+            data: IndexMap::new(),
         }
     }
 }
@@ -161,6 +170,19 @@ pub struct ScriptFailure {
 
 pub type CancelCheck = Arc<dyn Fn() -> bool + Send + Sync>;
 
+/// Which iteration of a run a phase belongs to; a plain Send is `{0, 1}`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Iteration {
+    pub index: usize,
+    pub count: usize,
+}
+
+impl Default for Iteration {
+    fn default() -> Self {
+        Iteration { index: 0, count: 1 }
+    }
+}
+
 pub struct PhaseInput {
     pub phase: Phase,
     pub scripts: Vec<Script>,
@@ -169,6 +191,7 @@ pub struct PhaseInput {
     pub vars: Vars,
     pub limits: Limits,
     pub cancelled: CancelCheck,
+    pub iteration: Iteration,
 }
 
 /// What `pm.setNextRequest` asked for: a request by name, or `null` to stop.

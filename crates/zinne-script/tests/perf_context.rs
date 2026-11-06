@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use zinne_core::model::Request;
-use zinne_script::{Limits, Phase, PhaseInput, Script, Vars, run_phase};
+use zinne_script::{Iteration, Limits, Phase, PhaseInput, Script, Vars, run_phase};
 
 #[test]
 #[ignore = "perf job: run with --release"]
@@ -21,6 +21,7 @@ fn context_creation_perf() {
         vars: Vars::default(),
         limits: Limits::default(),
         cancelled: Arc::new(|| false),
+        iteration: Iteration::default(),
     };
     // Warm up: first runtime in the process.
     for _ in 0..5 {

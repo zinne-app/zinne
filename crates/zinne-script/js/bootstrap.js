@@ -194,6 +194,8 @@
   const layer = (pairs) => new Map(pairs);
   const vars = input.vars;
   const local = layer(vars.local);
+  const dataTyped = layer(vars.data);
+  const dataText = layer(vars.dataText);
   const runtimeEnv = layer(vars.runtimeEnv);
   const runtimeCollection = layer(vars.runtimeCollection);
   const secrets = layer(vars.secrets);
@@ -251,10 +253,33 @@
   const collectionVariables = scope([runtimeCollection, collectionFile], runtimeCollection, "collection");
   const globals = scope([runtimeCollection, collectionFile], runtimeCollection, "collection");
   const variables = scope(
-    [local, runtimeEnv, runtimeCollection, secrets, envFile, collectionFile],
+    [local, dataText, runtimeEnv, runtimeCollection, secrets, envFile, collectionFile],
     local,
     "local"
   );
+
+  // The current data row: read-only, typed values.
+  const iterationData = {
+    get(name) {
+      return dataTyped.get(String(name));
+    },
+    has(name) {
+      return dataTyped.has(String(name));
+    },
+    toObject() {
+      const out = {};
+      for (const [k, v] of dataTyped) Object.defineProperty(out, k, { value: v, enumerable: true, writable: true, configurable: true });
+      return out;
+    },
+    toJSON() {
+      return iterationData.toObject();
+    },
+    replaceIn(text) {
+      return typeof text === "string" ? expand(text, 0, (n) => dataText.get(n)) : text;
+    },
+  };
+  // Legacy `data`: a shallow copy of the row.
+  globalThis.data = iterationData.toObject();
 
   // `{{name}}` interpolation with the full priority, as zinne_core::vars does:
   // recursive to depth 10, unknown names kept, dynamic built-ins included.
@@ -594,13 +619,14 @@
     info: {
       eventName: isPre ? "prerequest" : "test",
       requestName: input.requestName,
-      iteration: 0,
-      iterationCount: 1,
+      iteration: input.iteration.index,
+      iterationCount: input.iteration.count,
     },
     environment,
     collectionVariables,
     globals,
     variables,
+    iterationData,
     request,
     response,
     setNextRequest,

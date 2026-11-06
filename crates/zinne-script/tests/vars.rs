@@ -80,6 +80,7 @@ fn from_layers_takes_the_active_environment() {
             secrets: map(&[("s", "dev-secret")]),
             environment: map(&[("e", "dev-env")]),
             collection: map(&[("c", "collection")]),
+            data: IndexMap::new(),
         }
     );
 }

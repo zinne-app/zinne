@@ -8,6 +8,7 @@ use std::rc::Rc;
 use indexmap::IndexMap;
 use rquickjs::{Ctx, Function};
 use serde_json::{Value as Json, json};
+use zinne_core::data_file::value_text;
 use zinne_core::model::{Body, KeyValue, Method, PartValue, Request};
 use zinne_core::path_params::path_param_rows;
 use zinne_core::vars::dynamic_value;
@@ -47,7 +48,7 @@ impl Bridge {
         }
     }
 
-    /// The one JSON string the bootstrap parses: `{phase, requestName, request, response, vars}`.
+    /// The one JSON string the bootstrap parses: `{phase, requestName, request, response, vars, iteration}`.
     pub(crate) fn input_json(&self, input: &PhaseInput) -> String {
         let phase = match input.phase {
             Phase::Pre => "pre",
@@ -59,6 +60,7 @@ impl Bridge {
             "request": self.request_json,
             "response": input.response.as_ref().map(response_json),
             "vars": vars_json(&input.vars),
+            "iteration": {"index": input.iteration.index, "count": input.iteration.count},
         })
         .to_string()
     }
@@ -235,6 +237,14 @@ fn vars_json(v: &Vars) -> Json {
         "secrets": pairs_json(&v.secrets),
         "environment": pairs_json(&v.environment),
         "collection": pairs_json(&v.collection),
+        // Typed pairs for `pm.iterationData`, and the `{{name}}` text of each
+        // value (one rule, `value_text`) for the variable layer.
+        "data": v.data.iter().map(|(k, x)| json!([k, x])).collect::<Json>(),
+        "dataText": v
+            .data
+            .iter()
+            .map(|(k, x)| json!([k, value_text(x)]))
+            .collect::<Json>(),
     })
 }
 

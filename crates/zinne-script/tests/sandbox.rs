@@ -3,8 +3,8 @@ use std::time::{Duration, Instant};
 
 use zinne_core::model::Request;
 use zinne_script::{
-    CancelCheck, ConsoleEntry, ConsoleLevel, FailureKind, Limits, Phase, PhaseInput, PhaseOutput,
-    Script, ScriptReport, Vars, run_phase,
+    CancelCheck, ConsoleEntry, ConsoleLevel, FailureKind, Iteration, Limits, Phase, PhaseInput,
+    PhaseOutput, Script, ScriptReport, Vars, run_phase,
 };
 
 fn script(origin: &str, code: &str) -> Script {
@@ -27,6 +27,7 @@ fn input(scripts: Vec<Script>) -> PhaseInput {
         vars: Vars::default(),
         limits: Limits::default(),
         cancelled: never(),
+        iteration: Iteration::default(),
     }
 }
 

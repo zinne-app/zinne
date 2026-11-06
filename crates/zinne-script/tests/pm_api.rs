@@ -6,8 +6,8 @@ use std::time::Duration;
 use indexmap::IndexMap;
 use zinne_core::model::{Body, KeyValue, Method, Part, PartValue, Request};
 use zinne_script::{
-    FailureKind, Limits, NextRequest, Phase, PhaseInput, PhaseOutput, Script, ScriptResponse,
-    TestOutcome, VarOp, VarTarget, Vars, run_phase,
+    FailureKind, Iteration, Limits, NextRequest, Phase, PhaseInput, PhaseOutput, Script,
+    ScriptResponse, TestOutcome, VarOp, VarTarget, Vars, run_phase,
 };
 
 fn map(pairs: &[(&str, &str)]) -> IndexMap<String, String> {
@@ -71,6 +71,7 @@ fn base_vars() -> Vars {
             ("sp", "coll"),
             ("ep", "coll"),
         ]),
+        data: IndexMap::new(),
     }
 }
 
@@ -94,6 +95,7 @@ fn input(phase: Phase, code: &str, request: Request, vars: Vars) -> PhaseInput {
         vars,
         limits: Limits::default(),
         cancelled: Arc::new(|| false),
+        iteration: Iteration::default(),
     }
 }
 
@@ -931,4 +933,151 @@ fn info_iteration_count_is_one() {
         &["pm.test(String(pm.info.iterationCount), () => {})"],
     );
     assert_eq!(out.tests[0].name, "1");
+}
+
+fn data_row(pairs: &[(&str, serde_json::Value)]) -> IndexMap<String, serde_json::Value> {
+    pairs
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), v.clone()))
+        .collect()
+}
+
+fn names_with_data(
+    data: IndexMap<String, serde_json::Value>,
+    iteration: Iteration,
+    code: &str,
+    vars: Vars,
+) -> Vec<String> {
+    let mut inp = input(Phase::Pre, code, base_request(), Vars { data, ..vars });
+    inp.iteration = iteration;
+    let out = run_phase(inp);
+    assert!(out.failures.is_empty(), "{:?}", out.failures);
+    out.tests.into_iter().map(|t| t.name).collect()
+}
+
+fn names_of(data: IndexMap<String, serde_json::Value>, code: &str) -> Vec<String> {
+    names_with_data(data, Iteration::default(), code, Vars::default())
+}
+
+#[test]
+fn iteration_data_get_typed() {
+    let d = data_row(&[("user", "a".into()), ("n", 2.into())]);
+    let names = names_of(
+        d,
+        r#"pm.test(typeof pm.iterationData.get("n") + ":" + pm.iterationData.get("user"), () => {})"#,
+    );
+    assert_eq!(names, ["number:a"]);
+}
+
+#[test]
+fn iteration_data_has_toobject_tojson() {
+    let d = data_row(&[("user", "a".into()), ("user name", "b".into())]);
+    let code = r#"
+pm.test(String(pm.iterationData.has("user")), () => {});
+pm.test(String(pm.iterationData.has("nope")), () => {});
+pm.test(String(JSON.stringify(pm.iterationData.toObject()) == JSON.stringify(pm.iterationData.toJSON())), () => {});
+pm.test(JSON.stringify(pm.iterationData.toObject()), () => {});
+pm.test(pm.iterationData.get("user name"), () => {});
+"#;
+    let names = names_of(d, code);
+    assert_eq!(names[..3], ["true", "false", "true"]);
+    assert!(names[3].contains(r#""user":"a""#), "{names:?}");
+    assert_eq!(names[4], "b");
+}
+
+#[test]
+fn iteration_data_replace_in() {
+    let d = data_row(&[("user", "a".into())]);
+    let vars = Vars {
+        environment: map(&[("env_only", "e")]),
+        ..Vars::default()
+    };
+    let names = names_with_data(
+        d,
+        Iteration::default(),
+        r#"pm.test(pm.iterationData.replaceIn("hi {{user}} {{env_only}}"), () => {})"#,
+        vars,
+    );
+    assert_eq!(names, ["hi a {{env_only}}"]);
+}
+
+#[test]
+fn legacy_data_object() {
+    let d = data_row(&[("user", "a".into()), ("user name", "b".into())]);
+    let names = names_of(d, r#"pm.test(data.user + data["user name"], () => {})"#);
+    assert_eq!(names, ["ab"]);
+}
+
+#[test]
+fn variables_get_sees_data() {
+    let vars = Vars {
+        environment: map(&[("user", "e")]),
+        ..Vars::default()
+    };
+    let d = data_row(&[
+        ("user", "a".into()),
+        ("n", 2.into()),
+        ("nil", serde_json::Value::Null),
+    ]);
+    let code = r#"
+pm.test(pm.variables.get("user"), () => {});
+pm.test(pm.variables.get("n") + typeof pm.variables.get("n"), () => {});
+pm.test("[" + pm.variables.get("nil") + "]", () => {});
+pm.variables.set("user", "l");
+pm.test(pm.variables.get("user"), () => {});
+"#;
+    let names = names_with_data(d, Iteration::default(), code, vars);
+    assert_eq!(names, ["a", "2string", "[]", "l"]);
+}
+
+#[test]
+fn data_layer_text_matches_value_text() {
+    let d = data_row(&[
+        ("f", serde_json::json!(1.0)),
+        ("o", serde_json::json!({"a": [1, 2]})),
+        ("b", serde_json::json!(true)),
+    ]);
+    let code = r#"pm.test(pm.variables.replaceIn("{{f}}|{{o}}|{{b}}"), () => {})"#;
+    let names = names_of(d, code);
+    assert_eq!(names, [r#"1.0|{"a":[1,2]}|true"#]);
+}
+
+#[test]
+fn environment_set_does_not_change_data() {
+    let d = data_row(&[("user", "a".into())]);
+    let vars = Vars {
+        env_name: Some("dev".into()),
+        ..Vars::default()
+    };
+    let code = r#"
+pm.environment.set("user", "z");
+pm.test(pm.variables.get("user") + pm.environment.get("user"), () => {});
+"#;
+    let names = names_with_data(d, Iteration::default(), code, vars);
+    assert_eq!(names, ["az"]);
+}
+
+#[test]
+fn info_iteration_values() {
+    let names = names_with_data(
+        IndexMap::new(),
+        Iteration { index: 2, count: 5 },
+        "pm.test(pm.info.iteration + '/' + pm.info.iterationCount, () => {})",
+        Vars::default(),
+    );
+    assert_eq!(names, ["2/5"]);
+}
+
+#[test]
+fn send_defaults() {
+    let code = r#"
+pm.test(String(pm.info.iteration === 0 && pm.info.iterationCount === 1), () => {});
+pm.test(String(pm.iterationData.get("x") === undefined), () => {});
+pm.test(JSON.stringify(pm.iterationData.toObject()), () => {});
+pm.test(typeof data + Object.keys(data).length, () => {});
+"#;
+    let out = run_phase(input(Phase::Post, code, base_request(), Vars::default()));
+    assert!(out.failures.is_empty(), "{:?}", out.failures);
+    let names: Vec<_> = out.tests.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(names, ["true", "true", "{}", "object0"]);
 }

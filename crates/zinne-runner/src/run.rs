@@ -13,8 +13,9 @@ use zinne_core::runtime::{RuntimeOp, RuntimeScope, RuntimeVars};
 use zinne_core::vars::VarContext;
 use zinne_http::{HttpEngine, HttpError, HttpResponse, HttpSettings, PreparedRequest};
 use zinne_script::{
-    CancelCheck, FailureKind, Limits, NextRequest, Phase, PhaseInput, PhaseOutput, Script,
-    ScriptFailure, ScriptReport, ScriptResponse, TestOutcome, VarOp, VarTarget, Vars, run_phase,
+    CancelCheck, FailureKind, Iteration, Limits, NextRequest, Phase, PhaseInput, PhaseOutput,
+    Script, ScriptFailure, ScriptReport, ScriptResponse, TestOutcome, VarOp, VarTarget, Vars,
+    run_phase,
 };
 
 use crate::assert::{AssertResult, check};
@@ -285,6 +286,7 @@ pub async fn run(
             vars: Vars::from_layers(c, env, &st.working, &st.locals),
             limits: input.limits,
             cancelled: Arc::clone(&cancelled),
+            iteration: Iteration::default(),
         })
         .await;
         match out {
@@ -340,6 +342,7 @@ pub async fn run(
             vars: Vars::from_layers(c, env, &st.working, &st.locals),
             limits: input.limits,
             cancelled,
+            iteration: Iteration::default(),
         })
         .await;
         match out {

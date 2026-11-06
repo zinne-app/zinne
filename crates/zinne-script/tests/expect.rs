@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use zinne_core::model::Request;
 use zinne_script::{
-    Limits, Phase, PhaseInput, Script, ScriptResponse, TestOutcome, Vars, run_phase,
+    Iteration, Limits, Phase, PhaseInput, Script, ScriptResponse, TestOutcome, Vars, run_phase,
 };
 
 use Expect::{Failed, Passed};
@@ -54,6 +54,7 @@ fn run_table(res: Option<ScriptResponse>, rows: &[(&str, Expect)]) {
         vars: Vars::default(),
         limits: Limits::default(),
         cancelled: Arc::new(|| false),
+        iteration: Iteration::default(),
     });
     assert!(out.failures.is_empty(), "{:?}", out.failures);
     assert_eq!(out.tests.len(), rows.len());

@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use zinne_core::model::Request;
 use zinne_script::{
-    Limits, Phase, PhaseInput, SUPPORTED, Script, ScriptResponse, TestOutcome, Vars, analyze,
-    run_phase,
+    Iteration, Limits, Phase, PhaseInput, SUPPORTED, Script, ScriptResponse, TestOutcome, Vars,
+    analyze, run_phase,
 };
 
 fn calls(code: &str) -> Vec<String> {
@@ -21,6 +21,8 @@ fn analyze_table() {
         ("pm.sendRequest({}, () => {})", &["pm.sendRequest@1"]),
         ("pm.cookies.get('a')", &["pm.cookies.get@1"]),
         ("pm.environment.get('a')", &[]),
+        ("pm.iterationData.get('x')", &[]),
+        ("data.x", &[]),
         ("pm.response.to.have.status(200)", &[]),
         ("pm.expect(1).to.equal(1)", &[]),
         ("pm.test.skip('x')", &[]),
@@ -48,7 +50,7 @@ fn analyze_table() {
             "xml2Json(r); cheerio.load(r); CryptoJS.MD5('a')",
             &["xml2Json@1", "cheerio@1", "CryptoJS@1"],
         ),
-        ("pm?.iterationData.get('a')", &["pm.iterationData.get@1"]),
+        ("pm?.vault.get('a')", &["pm.vault.get@1"]),
         // Unterminated strings end at the line; later lines stay right.
         (
             "var r = /\"/.test(x);\nvar y = 1;\npm.cookies.get('a')",
@@ -74,8 +76,8 @@ fn analyze_table() {
             &["pm.cookies.get@1"],
         ),
         (
-            "pm.test('a', () => {});\npm.iterationData.get('x');\n\npm.require('y')",
-            &["pm.iterationData.get@2", "pm.require@4"],
+            "pm.test('a', () => {});\npm.vault.get('x');\n\npm.require('y')",
+            &["pm.vault.get@2", "pm.require@4"],
         ),
     ];
     let mut bad = vec![];
@@ -123,6 +125,7 @@ fn supported_paths_exist() {
             },
             limits: Limits::default(),
             cancelled: Arc::new(|| false),
+            iteration: Iteration::default(),
         });
         assert!(out.failures.is_empty(), "{:?}", out.failures);
         assert_eq!(out.tests.len(), paths.len());
@@ -163,6 +166,7 @@ fn supported_covers_the_bootstrap() {
         },
         limits: Limits::default(),
         cancelled: Arc::new(|| false),
+        iteration: Iteration::default(),
     });
     assert!(out.failures.is_empty(), "{:?}", out.failures);
     let paths: Vec<String> = serde_json::from_str(&out.tests[0].name).unwrap();

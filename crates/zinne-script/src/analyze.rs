@@ -13,6 +13,8 @@ pub const SUPPORTED: &[&str] = &[
     "pm.request.*",
     "pm.info.*",
     "pm.setNextRequest",
+    "pm.iterationData.*",
+    "data.*",
     "pm.environment.get",
     "pm.environment.set",
     "pm.environment.unset",
