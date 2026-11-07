@@ -35,7 +35,7 @@ Legend: ✅ supported · ⚠️ partial · ❌ not supported
 |---|---|---|---|
 | Bearer, Basic, API key (header or query) | ✅ | ✅ | ✅ |
 | Auth inherited from folder or collection | ✅ | ✅ | ✅ |
-| OAuth 2.0 | ✅ Client credentials, authorization code with PKCE, password, refresh tokens (tokens kept in memory, masked); Postman import maps them | ✅ | ✅ |
+| OAuth 2.0 | ✅ Client credentials, authorization code with PKCE, password, refresh tokens (tokens kept in memory, masked); Postman import maps the grants | ✅ | ✅ |
 | Digest, AWS SigV4, NTLM, Hawk, etc. | ❌ | ✅ | ⚠️ Digest, AWS SigV4, NTLM, WSSE |
 | Cookie jar | ⚠️ View and clear only | ✅ Full editor | ✅ |
 | Proxy (system, manual, off) | ✅ (system mode reads env vars only) | ✅ | ✅ |

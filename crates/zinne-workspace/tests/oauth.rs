@@ -1,5 +1,6 @@
 use std::fs;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use tempfile::TempDir;
 use tokio::runtime::Handle;
@@ -8,6 +9,7 @@ use zinne_core::collection::RelPath;
 use zinne_http::{HttpEngine, HttpSettings, PreparedBody, PreparedRequest, ProxySetting};
 use zinne_runner::{BrowserOpener, TokenStatus};
 use zinne_testserver::TestServer;
+use zinne_workspace::runner::{RunnerEvent, RunnerState};
 use zinne_workspace::settings::{ProxyPref, Settings};
 use zinne_workspace::workspace::{CollectionId, TabId, Workspace};
 
@@ -25,6 +27,15 @@ client_id = "id"
 client_secret = "secret"
 username = "alice"
 password = "pw"
+"#;
+
+/// An authorization-code auth for a public client: a send needs the browser.
+const CODE_AUTH: &str = r#"[auth]
+type = "oauth2"
+grant = "authorization_code"
+token_url = "{{baseUrl}}/token"
+auth_url = "{{baseUrl}}/authorize"
+client_id = "public"
 "#;
 
 /// A collection with the password-grant auth on request `r` (own) and on
@@ -65,6 +76,11 @@ async fn setup() -> (TestServer, TempDir, Workspace, CollectionId) {
         "fail.toml",
         &format!("name = \"X\"\nurl = \"{{{{baseUrl}}}}/status/500\"\n\n{PASSWORD_AUTH}"),
     );
+    write(
+        &dir,
+        "ac/c.toml",
+        &format!("name = \"C\"\nurl = \"{{{{baseUrl}}}}/echo\"\n\n{CODE_AUTH}"),
+    );
     let mut settings = Settings::default();
     settings.http.proxy = ProxyPref::Off;
     let mut ws = Workspace::new(settings);
@@ -80,7 +96,14 @@ fn open(ws: &mut Workspace, c: CollectionId, rel: &str) -> TabId {
 /// A browser that follows the authorization URL's redirects, as a user
 /// approving at once would.
 fn headless() -> BrowserOpener {
-    Arc::new(|url: &str| {
+    recording(&Arc::new(AtomicUsize::new(0)))
+}
+
+/// [`headless`], counting its calls in `calls`.
+fn recording(calls: &Arc<AtomicUsize>) -> BrowserOpener {
+    let calls = Arc::clone(calls);
+    Arc::new(move |url: &str| {
+        calls.fetch_add(1, Ordering::SeqCst);
         let url = url.to_owned();
         tokio::spawn(async move {
             let engine = HttpEngine::new(HttpSettings {
@@ -211,4 +234,47 @@ async fn fetch_error_is_masked() {
     assert!(message.contains("token URL is invalid"), "{message}");
     assert!(!message.contains("ak-secret-1"), "{message}");
     assert!(!message.contains("pw-secret-1"), "{message}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn send_signs_in_with_the_browser_opener() {
+    let (_s, _d, mut ws, c) = setup().await;
+    let calls = Arc::new(AtomicUsize::new(0));
+    ws.set_browser_opener(recording(&calls));
+    let tab = open(&mut ws, c, "ac/c.toml");
+    let ticket = ws.start_run(tab, &Handle::current()).unwrap();
+    let finished = ticket.join.await.unwrap();
+    ws.finish_run(tab, ticket.run_id, ticket.env_at_send, finished);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert!(matches!(
+        ws.oauth_status(tab),
+        Some(TokenStatus::Held { .. })
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn collection_run_signs_in_with_the_browser_opener() {
+    let (_s, _d, mut ws, c) = setup().await;
+    let calls = Arc::new(AtomicUsize::new(0));
+    ws.set_browser_opener(recording(&calls));
+    let tab = ws.open_runner(c, RelPath::from("ac"));
+    let mut ticket = ws
+        .start_collection_run(tab, &Handle::current())
+        .expect("run started");
+    while let Some(event) = ticket.events.recv().await {
+        match event {
+            RunnerEvent::Step(step) => ws.apply_runner_step(ticket.tab, ticket.run_id, step),
+            RunnerEvent::Ended(end) => {
+                ws.finish_collection_run(ticket.tab, ticket.run_id, end);
+                break;
+            }
+        }
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let RunnerState::Done { steps, .. } = &ws.runner(tab).unwrap().state else {
+        panic!("run not done");
+    };
+    let step = &steps.steps()[0];
+    let response = step.result.response.as_ref().expect("signed in and sent");
+    assert_eq!(response.status, 200);
 }
