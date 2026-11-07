@@ -14,7 +14,7 @@ use zinne_history::{HistoryStore, MAX_BODY, Owner, SendMeta, StoredSend};
 use zinne_http::{HttpResponse, PreparedBody, PreparedRequest};
 use zinne_runner::RunResult;
 use zinne_testserver::TestServer;
-use zinne_workspace::history::{masked_for_disk, stored_send};
+use zinne_workspace::history::{collection_secrets, masked_for_disk, stored_send};
 use zinne_workspace::sent_mask::{MASK, SentMask};
 use zinne_workspace::settings::{ProxyPref, Settings};
 use zinne_workspace::workspace::{CollectionId, RunState, Workspace};
@@ -664,4 +664,129 @@ fn long_run_of_a_self_overlapping_secret_is_fast() {
     assert!(truncated);
     assert!(!contains(&body_of(&masked), "aa"));
     assert!(started.elapsed() < std::time::Duration::from_secs(5));
+}
+
+/// The runner's reference token script (spec §1), its token URL made to
+/// carry the client secret too.
+fn token_script() -> String {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../zinne-runner/tests/fixtures/token_script.js");
+    let script = fs::read_to_string(path).unwrap();
+    let from = r#"url: pm.environment.get("authUrl")"#;
+    assert!(script.contains(from), "the fixture changed");
+    script.replace(from, r#"url: "{{authUrl}}?s={{clientSecret}}""#)
+}
+
+/// A collection whose `local` declares `clientSecret` (`secret`, which the
+/// test server's `/token` expects) and `token` secret.
+async fn token_setup() -> (TestServer, TempDir, Workspace, CollectionId) {
+    let server = zinne_testserver::spawn().await;
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    let base = &server.base_url;
+    for (rel, text) in [
+        ("collection.toml", "version = 1\nname = \"T\"\n".to_string()),
+        (
+            "environments/local.toml",
+            format!(
+                "secrets = [\"clientSecret\", \"token\"]\n\n[vars]\nbaseUrl = \"{base}\"\n\
+                 authUrl = \"{base}/token\"\nclientId = \"id\"\n"
+            ),
+        ),
+        (
+            ".local/secrets/local.toml",
+            "[vars]\nclientSecret = \"secret\"\n".to_string(),
+        ),
+    ] {
+        let p = root.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, text).unwrap();
+    }
+    let mut settings = Settings::default();
+    settings.http.proxy = ProxyPref::Off;
+    let mut ws = Workspace::new(settings);
+    let c = ws.open_collection(root).unwrap();
+    ws.set_active_env(c, Some("local".to_string()));
+    (server, dir, ws, c)
+}
+
+/// §4.6: the client secret, the token it buys and the Basic credential
+/// built from them never reach the dock's script report or the history
+/// record through a `pm.sendRequest` call.
+#[tokio::test(flavor = "multi_thread")]
+async fn script_request_secrets_are_masked() {
+    let (_server, dir, mut ws, c) = token_setup().await;
+    let draft = Request {
+        url: "{{baseUrl}}/echo".into(),
+        auth: Auth::Bearer {
+            token: "{{token}}".into(),
+        },
+        scripts: zinne_core::model::Scripts {
+            pre: token_script(),
+            post: String::new(),
+        },
+        ..Request::default()
+    };
+    let t = ws.new_draft(c);
+    ws.update_draft(t, move |r| *r = draft);
+    let ticket = ws.start_run(t, &Handle::current()).unwrap();
+    let finished = ticket.join.await.unwrap();
+    ws.finish_run(t, ticket.run_id, ticket.env_at_send, finished);
+    let tab = ws.tab(t).unwrap();
+    let RunState::Done(result) = &tab.run else {
+        panic!("run did not finish")
+    };
+    let leaks = ["secret", "tok-123", "aWQ6c2VjcmV0"];
+
+    // The call really happened, and bought the token the request sent.
+    let [exchange] = result.scripts.requests.as_slice() else {
+        panic!("one script call expected: {:?}", result.scripts)
+    };
+    assert_eq!(exchange.outcome.as_ref().map(|s| s.status), Ok(200));
+    assert!(exchange.url.contains(MASK), "{}", exchange.url);
+    let sent = result.sent.as_ref().unwrap();
+    assert!(
+        sent.headers
+            .iter()
+            .any(|(n, v)| n.eq_ignore_ascii_case("authorization") && v == "Bearer tok-123"),
+        "{:?}",
+        sent.headers
+    );
+
+    // The dock: what `mask_result` covers (the rest is masked on render).
+    let dock = serde_json::to_string(&result.scripts).unwrap();
+    for s in leaks {
+        assert!(!dock.contains(s), "dock scripts hold `{s}`: {dock}");
+    }
+
+    // History, built the way the recorder builds it.
+    let open = ws.collection(c).unwrap();
+    let secrets = collection_secrets(&open.collection, Some("local"), &open.runtime);
+    let stored = stored_send(
+        meta(dir.path()),
+        &tab.draft,
+        result,
+        &tab.sent_mask,
+        &secrets,
+    );
+    let record = serde_json::to_string(&stored.result).unwrap();
+    for s in leaks {
+        assert!(!record.contains(s), "history holds `{s}`: {record}");
+        assert!(!stored.meta.url.contains(s));
+    }
+    let [exchange] = stored.result.scripts.requests.as_slice() else {
+        panic!("the call is stored")
+    };
+    assert!(exchange.url.contains(MASK), "{}", exchange.url);
+    assert_file_clean(&stored, &leaks);
+}
+
+/// A record stored before script calls were recorded still loads.
+#[test]
+fn old_history_record_loads() {
+    let mut json = serde_json::to_value(hand_result(vec![])).unwrap();
+    let scripts = json["scripts"].as_object_mut().unwrap();
+    assert!(scripts.remove("requests").is_some());
+    let result: RunResult = serde_json::from_value(json).unwrap();
+    assert!(result.scripts.requests.is_empty());
 }

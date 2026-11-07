@@ -16,7 +16,7 @@ use zinne_core::collection::{Collection, RelPath};
 use zinne_core::model::Request;
 use zinne_core::runtime::RuntimeVars;
 use zinne_core::vars::VarContext;
-use zinne_runner::{Iteration, RunInput, RunResult, TestOutcome, apply_captures, run};
+use zinne_runner::{Iteration, REDACTED, RunInput, RunResult, TestOutcome, apply_captures, run};
 
 use zinne_history::{Owner, SendMeta};
 
@@ -183,8 +183,9 @@ pub(crate) fn finish_send(
 }
 
 /// Mask in place everything a script or assert reports: console texts,
-/// test names and failure messages, script failure messages, and assert
-/// messages and their expected and actual values.
+/// test names and failure messages, script failure messages, script calls
+/// (URL, headers, error text, reason), and assert messages and their
+/// expected and actual values.
 pub fn mask_result(result: &mut RunResult, mask: &SentMask) {
     let masked = |s: &mut String| *s = mask.text(s);
     let scripts = &mut result.scripts;
@@ -199,6 +200,20 @@ pub fn mask_result(result: &mut RunResult, mask: &SentMask) {
     }
     for failure in &mut scripts.failures {
         masked(&mut failure.message);
+    }
+    for call in &mut scripts.requests {
+        masked(&mut call.url);
+        for (name, value) in &mut call.headers {
+            masked(name);
+            // Already hidden at the source; leave it as the runner wrote it.
+            if value != REDACTED {
+                masked(value);
+            }
+        }
+        match &mut call.outcome {
+            Ok(status) => masked(&mut status.reason),
+            Err(error) => masked(error),
+        }
     }
     for assert in &mut result.asserts {
         masked(&mut assert.message);

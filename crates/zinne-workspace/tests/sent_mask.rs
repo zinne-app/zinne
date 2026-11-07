@@ -244,6 +244,6 @@ fn self_overlapping_secret_masks_the_whole_run() {
 }
 
 #[test]
-fn script_exchanges_redact_with_the_same_mask() {
+fn redacted_equals_mask() {
     assert_eq!(zinne_runner::REDACTED, MASK);
 }
