@@ -672,7 +672,8 @@ async fn delay_between_steps_not_after_last() {
     .await;
     assert_eq!(end.steps, 2);
     assert!(elapsed >= Duration::from_millis(300), "{elapsed:?}");
-    assert!(elapsed < Duration::from_millis(550), "{elapsed:?}");
+    // One delay, not two, whatever the steps' own latency (2 x 300 ms).
+    assert!(elapsed < Duration::from_millis(600), "{elapsed:?}");
 }
 
 #[tokio::test]
@@ -681,7 +682,9 @@ async fn cancel_during_delay_is_immediate() {
     let (_d, c) = u_collection(&srv.base_url);
     let cancel = CancellationToken::new();
     let c2 = cancel.clone();
-    let (end, elapsed) = run_delayed(
+    let cancelled_at = std::sync::Arc::new(std::sync::Mutex::new(None::<Instant>));
+    let at = cancelled_at.clone();
+    let (end, _) = run_delayed(
         &c,
         &order(&["a.toml"]),
         100,
@@ -689,16 +692,24 @@ async fn cancel_during_delay_is_immediate() {
         cancel,
         move || {
             let c3 = c2.clone();
+            let at = at.clone();
             tokio::spawn(async move {
                 tokio::time::sleep(Duration::from_millis(100)).await;
+                *at.lock().unwrap() = Some(Instant::now());
                 c3.cancel();
             });
         },
     )
     .await;
+    let returned = Instant::now();
     assert_eq!(end.reason, RunEndReason::Cancelled);
     assert_eq!(end.steps, 1);
-    assert!(elapsed < Duration::from_millis(400), "{elapsed:?}");
+    let cancelled_at = cancelled_at.lock().unwrap().expect("cancel fired");
+    let after_cancel = returned.duration_since(cancelled_at);
+    assert!(
+        after_cancel < Duration::from_millis(200),
+        "{after_cancel:?}"
+    );
 }
 
 /// A Postman collection run once per CSV row: the data row reaches the body
