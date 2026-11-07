@@ -1,5 +1,7 @@
 //! Local axum servers used by integration tests. No external network access.
 
+mod oauth;
+
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -39,7 +41,8 @@ pub fn router() -> Router {
         .route("/redirect-to", any(redirect_to))
         .route("/set-cookie/{name}/{value}", any(set_cookie))
         .route("/login", any(login))
-        .route("/token", post(token))
+        .route("/token", post(oauth::token))
+        .route("/authorize", get(oauth::authorize))
         .route("/gzip", get(gzip))
         .layer(axum::middleware::from_fn(handle_time))
 }
@@ -74,36 +77,6 @@ async fn gzip() -> Response {
 /// `/login`: always answers `{"access_token":"T1"}`.
 async fn login() -> Response {
     axum::Json(json!({"access_token": "T1"})).into_response()
-}
-
-/// `POST /token`: an OAuth client-credentials endpoint for client `id` with
-/// secret `secret`. With `Authorization: Basic aWQ6c2VjcmV0` and the form
-/// field `grant_type=client_credentials` it answers
-/// `200 {"access_token":"tok-123","expires_in":3600}`, otherwise
-/// `401 {"error":"invalid_client"}`. `?slow=<ms>` delays the answer.
-async fn token(
-    Query(q): Query<HashMap<String, String>>,
-    headers: header::HeaderMap,
-    body: String,
-) -> Response {
-    if let Some(ms) = q.get("slow").and_then(|s| s.parse::<u64>().ok()) {
-        tokio::time::sleep(Duration::from_millis(ms)).await;
-    }
-    let basic_ok = headers
-        .get(header::AUTHORIZATION)
-        .is_some_and(|v| v.as_bytes() == b"Basic aWQ6c2VjcmV0");
-    let grant_ok = body
-        .split('&')
-        .any(|pair| pair == "grant_type=client_credentials");
-    if basic_ok && grant_ok {
-        axum::Json(json!({"access_token": "tok-123", "expires_in": 3600})).into_response()
-    } else {
-        (
-            StatusCode::UNAUTHORIZED,
-            axum::Json(json!({"error": "invalid_client"})),
-        )
-            .into_response()
-    }
 }
 
 /// Serve `app` on `127.0.0.1:0` and return its handle.
