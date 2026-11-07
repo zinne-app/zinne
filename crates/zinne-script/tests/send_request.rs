@@ -521,3 +521,88 @@ fn report_absorbs_exchanges_and_reads_old_records() {
     let report: ScriptReport = serde_json::from_str(old).unwrap();
     assert!(report.requests.is_empty());
 }
+
+#[test]
+fn exchange_redacts_header_names_with_whitespace() {
+    let (out, calls) = run(
+        "pm.sendRequest({url: 'https://a/x', header: {'Authorization ': 'Basic raw', ' cookie': 'sid=raw'}}, () => {})",
+    );
+    no_failures(&out);
+    assert_eq!(calls[0].headers[0].1, "Basic raw");
+    assert_eq!(
+        out.exchanges[0].headers,
+        vec![pair("Authorization ", REDACTED), pair(" cookie", REDACTED)]
+    );
+}
+
+/// A sender that sleeps for `wait`, then answers `ok()`.
+fn slow(wait: Duration) -> ScriptSender {
+    Arc::new(move |_| {
+        std::thread::sleep(wait);
+        ok()
+    })
+}
+
+fn short_timeout(code: &str, sender: ScriptSender) -> PhaseOutput {
+    let mut inp = input(vec![script("request", code)], Some(sender));
+    inp.limits = Limits {
+        timeout: Duration::from_millis(200),
+        ..Limits::default()
+    };
+    run_phase(inp)
+}
+
+#[test]
+fn network_wait_is_not_script_time() {
+    let out = short_timeout(
+        "pm.sendRequest('https://a/x', (e, r) => console.log('got', r.code))",
+        slow(Duration::from_millis(400)),
+    );
+    no_failures(&out);
+    assert_eq!(texts(&out), ["got 200"]);
+}
+
+#[test]
+fn slow_js_after_wait_still_times_out() {
+    let out = short_timeout(
+        "pm.sendRequest('https://a/x', () => { const t = Date.now(); while (Date.now() - t < 500) {} })",
+        slow(Duration::from_millis(400)),
+    );
+    assert_eq!(out.failures.len(), 1, "{:?}", out.failures);
+    assert_eq!(out.failures[0].kind, FailureKind::Timeout);
+}
+
+#[test]
+fn cancel_during_call_ends_phase() {
+    let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let f = flag.clone();
+    let sender: ScriptSender = Arc::new(move |_| {
+        f.store(true, std::sync::atomic::Ordering::SeqCst);
+        Err(ScriptHttpError::Cancelled)
+    });
+    let mut inp = input(
+        vec![
+            script(
+                "request",
+                "pm.sendRequest('https://a/x', (e) => console.log('callback', e))",
+            ),
+            script("next", "console.log('never')"),
+        ],
+        Some(sender),
+    );
+    let c = flag.clone();
+    inp.cancelled = Arc::new(move || c.load(std::sync::atomic::Ordering::SeqCst));
+    let out = run_phase(inp);
+    assert!(out.cancelled);
+    assert!(out.console.is_empty(), "{:?}", texts(&out));
+    assert_eq!(out.failures.len(), 2, "{:?}", out.failures);
+    assert_eq!(out.failures[0].kind, FailureKind::Cancelled);
+    assert_eq!(out.failures[0].message, "cancelled");
+    assert_eq!(out.failures[1].kind, FailureKind::Skipped);
+    assert_eq!(
+        out.failures[1].message,
+        "skipped: an earlier script was cancelled"
+    );
+    assert_eq!(out.exchanges.len(), 1);
+    assert_eq!(out.exchanges[0].outcome, Err("cancelled".to_string()));
+}

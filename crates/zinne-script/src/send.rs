@@ -74,7 +74,7 @@ pub(crate) fn done_json(r: &Result<ScriptHttpResponse, String>) -> String {
 fn is_secret_header(name: &str) -> bool {
     ["authorization", "proxy-authorization", "cookie"]
         .iter()
-        .any(|h| name.eq_ignore_ascii_case(h))
+        .any(|h| name.trim().eq_ignore_ascii_case(h))
 }
 
 /// The call as recorded for the user, with auth and cookie values `REDACTED`.

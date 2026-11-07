@@ -55,6 +55,15 @@ impl Guard {
         self.deadline.store(nanos, Ordering::Relaxed);
     }
 
+    /// Move the current deadline `by` later (saturating), so time spent
+    /// outside JS, such as a network wait, isn't script time.
+    fn extend(&self, by: Duration) {
+        let by = u64::try_from(by.as_nanos()).unwrap_or(u64::MAX);
+        // Only the host thread writes the deadline; the handler just reads it.
+        let at = self.deadline.load(Ordering::Relaxed).saturating_add(by);
+        self.deadline.store(at, Ordering::Relaxed);
+    }
+
     /// True once the script must stop; records why.
     fn should_stop(&self) -> bool {
         if self.stop.load(Ordering::Relaxed) != RUNNING {
@@ -343,8 +352,10 @@ impl Sandbox {
         })
     }
 
-    /// Run one script, then its promise jobs, each under a fresh deadline,
-    /// then its queued `pm.sendRequest` calls (§4.3). Returns its failures:
+    /// Run one script, then its promise jobs and its queued `pm.sendRequest`
+    /// calls (§4.3). The top-level code gets its own `limits.timeout`; the
+    /// jobs, callbacks and their jobs share a second one, which each call's
+    /// network wait extends, so only JS time counts. Returns its failures:
     /// thrown errors, then unhandled rejections; or the one failure that
     /// ends the phase.
     fn run(
@@ -404,7 +415,9 @@ impl Sandbox {
     /// Send the script's queued calls in FIFO order, each followed by its
     /// callback and the promise jobs it started; calls queued meanwhile join
     /// the back of the queue. A throwing callback adds a failure to
-    /// `failures` and the rest still run; `Err` ends the phase.
+    /// `failures` and the rest still run; `Err` ends the phase. The time
+    /// spent in the sender moves the deadline forward, and a cancelled call
+    /// ends the phase without calling its callback.
     fn drain(
         &self,
         origin: &str,
@@ -439,18 +452,24 @@ impl Sandbox {
             };
             let (request, result) = match next {
                 Next::Request(request) => {
-                    let result = match sender(request.clone()) {
-                        Ok(response) => Ok(response),
-                        Err(ScriptHttpError::Failed(e)) => Err(e),
-                        // Task 3 ends the phase here instead.
-                        Err(ScriptHttpError::Cancelled) => Err("cancelled".to_string()),
+                    let started = Instant::now();
+                    let sent = sender(request.clone());
+                    guard.extend(started.elapsed());
+                    let (result, cancelled) = match sent {
+                        Ok(response) => (Ok(response), false),
+                        Err(ScriptHttpError::Failed(e)) => (Err(e), false),
+                        Err(ScriptHttpError::Cancelled) => (Err("cancelled".to_string()), true),
                     };
+                    // The call happened, even if it was cut short.
                     bridge.exchanges.borrow_mut().push(send::exchange(
                         bridge.phase(),
                         origin,
                         &request,
                         &result,
                     ));
+                    if cancelled {
+                        return Err((FailureKind::Cancelled, "cancelled".into()));
+                    }
                     (Some(request), result)
                 }
                 Next::Error(e) => (None, Err(e)),
