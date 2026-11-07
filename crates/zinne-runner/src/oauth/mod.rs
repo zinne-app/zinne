@@ -192,10 +192,13 @@ pub(crate) struct Fetched {
     pub secrets: Vec<String>,
 }
 
-/// A failed token fetch, and the requests sent for it.
+/// A failed token fetch, the requests sent for it, and the secrets they
+/// carried (as for [`Fetched`]): an error message from the server may echo
+/// them.
 pub(crate) struct Failed {
     pub error: RunError,
     pub exchanges: Vec<ScriptExchange>,
+    pub secrets: Vec<String>,
 }
 
 /// How a token is fetched: the token requests' transport and the browser
@@ -232,7 +235,11 @@ pub(crate) async fn token(
                 secrets,
             })
         }
-        Err(error) => Err(Box::new(Failed { error, exchanges })),
+        Err(error) => Err(Box::new(Failed {
+            error,
+            exchanges,
+            secrets,
+        })),
     }
 }
 

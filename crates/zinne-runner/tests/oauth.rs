@@ -763,3 +763,44 @@ async fn fetch_new_token_ignores_cache() {
         "the new token is used"
     );
 }
+
+#[tokio::test]
+async fn failed_code_exchange_masks_code_and_verifier() {
+    let srv = zinne_testserver::spawn().await;
+    // Client `id` with the wrong secret: the sign-in works, the exchange is
+    // refused.
+    let (_d, c) = collection(
+        &srv.base_url,
+        "wrong",
+        &[("r.toml", &code_request("id", ""))],
+    );
+    let calls = Arc::new(AtomicUsize::new(0));
+    let r = send_with(
+        &c,
+        "r.toml",
+        "local",
+        Some(headless(&calls)),
+        CancellationToken::new(),
+    )
+    .await;
+    assert!(r.sent.is_none());
+    assert!(
+        matches!(&r.response, Err(RunError::Auth(m)) if m.contains("401")),
+        "{:?}",
+        r.response
+    );
+    assert_eq!(origins(&r), [AUTHORIZE_ORIGIN, TOKEN_ORIGIN]);
+    assert!(
+        r.secret_values.iter().any(|v| v.starts_with("code-")),
+        "{:?}",
+        r.secret_values
+    );
+    // The PKCE verifier: 43 base64url characters.
+    assert!(
+        r.secret_values
+            .iter()
+            .any(|v| v.len() == 43 && !v.starts_with("code-")),
+        "{:?}",
+        r.secret_values
+    );
+}

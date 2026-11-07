@@ -388,6 +388,11 @@ pub async fn run(
             }
             Err(failed) => {
                 st.report.requests.extend(failed.exchanges);
+                for s in failed.secrets {
+                    if !st.secret_values.contains(&s) {
+                        st.secret_values.push(s);
+                    }
+                }
                 return st.finish(unresolved, None, Err(failed.error), Vec::new(), Vec::new());
             }
         }
