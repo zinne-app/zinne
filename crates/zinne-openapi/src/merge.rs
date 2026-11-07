@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 
-use zinne_core::model::{ApiKeyLocation, Auth, Body, KeyValue, PartValue, Request};
+use zinne_core::model::{ApiKeyLocation, Auth, Body, KeyValue, OAuth2Grant, PartValue, Request};
 use zinne_core::path_params::{path_param_names, path_param_rows};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -234,19 +234,30 @@ fn auth_display(a: &Auth) -> String {
         Auth::None => "None".into(),
         Auth::Bearer { token } => format!("Bearer {token}"),
         Auth::Basic { username, password } => format!("Basic {username}:{password}"),
-        Auth::OAuth2(o) => format!(
-            "OAuth2 {} {} id={} secret={} scope={} extra={:?} ({})",
-            o.grant.id(),
-            o.token_url,
-            o.client_id,
-            o.client_secret,
-            o.scope,
-            o.grant,
-            match o.client_auth {
+        Auth::OAuth2(o) => {
+            let client_auth = match o.client_auth {
                 zinne_core::model::ClientAuth::Basic => "basic",
                 zinne_core::model::ClientAuth::Body => "body",
-            }
-        ),
+            };
+            // The grant's own fields; never the password.
+            let grant = match &o.grant {
+                OAuth2Grant::ClientCredentials => String::new(),
+                OAuth2Grant::AuthorizationCode {
+                    auth_url,
+                    redirect_uri,
+                    pkce,
+                } => format!(" auth_url={auth_url} redirect_uri={redirect_uri} pkce={pkce}"),
+                OAuth2Grant::Password { username, .. } => format!(" username={username}"),
+            };
+            format!(
+                "OAuth2 {} {} id={} secret={} scope={} ({client_auth}){grant}",
+                o.grant.id(),
+                o.token_url,
+                o.client_id,
+                o.client_secret,
+                o.scope,
+            )
+        }
         Auth::ApiKey {
             key,
             value,
@@ -386,4 +397,49 @@ pub fn merge(
         &mut diffs,
     );
     Merge { merged, diffs }
+}
+
+#[cfg(test)]
+mod tests {
+    use zinne_core::model::{ClientAuth, OAuth2};
+
+    use super::*;
+
+    fn oauth(grant: OAuth2Grant) -> Auth {
+        Auth::OAuth2(OAuth2 {
+            grant,
+            token_url: "https://h/token".into(),
+            client_id: "{{id}}".into(),
+            client_secret: "{{secret}}".into(),
+            scope: "read".into(),
+            client_auth: ClientAuth::Basic,
+        })
+    }
+
+    #[test]
+    fn oauth2_display_per_grant() {
+        assert_eq!(
+            auth_display(&oauth(OAuth2Grant::ClientCredentials)),
+            "OAuth2 client_credentials https://h/token id={{id}} secret={{secret}} scope=read (basic)"
+        );
+        assert_eq!(
+            auth_display(&oauth(OAuth2Grant::AuthorizationCode {
+                auth_url: "https://h/auth".into(),
+                redirect_uri: String::new(),
+                pkce: true,
+            })),
+            "OAuth2 authorization_code https://h/token id={{id}} secret={{secret}} scope=read \
+             (basic) auth_url=https://h/auth redirect_uri= pkce=true"
+        );
+        let shown = auth_display(&oauth(OAuth2Grant::Password {
+            username: "alice".into(),
+            password: "pw-plain-1".into(),
+        }));
+        assert_eq!(
+            shown,
+            "OAuth2 password https://h/token id={{id}} secret={{secret}} scope=read (basic) \
+             username=alice"
+        );
+        assert!(!shown.contains("pw-plain-1"));
+    }
 }
