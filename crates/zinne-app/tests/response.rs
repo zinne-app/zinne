@@ -1333,3 +1333,53 @@ fn docked_runner_tab_shows_empty_state(cx: &mut TestAppContext) {
     s.vcx.run_until_parked();
     assert!(exists(s.vcx, "response-empty"));
 }
+
+#[gpui_kit::test]
+fn waiting_for_sign_in_while_the_browser_is_open(cx: &mut TestAppContext) {
+    use zinne_core::model::{OAuth2, OAuth2Grant};
+
+    let mut s = open(cx);
+    // A browser nobody signs in with: the send waits on the sign-in.
+    s.model.update(s.vcx, |m, _| {
+        m.ws.set_browser_opener(Arc::new(|_: &str| Ok(())))
+    });
+    let t = open_tab(&mut s, "users/list.toml");
+    edit(&mut s, t, |r| {
+        r.auth = Auth::OAuth2(OAuth2 {
+            grant: OAuth2Grant::AuthorizationCode {
+                auth_url: "{{baseUrl}}/authorize".into(),
+                redirect_uri: String::new(),
+                pkce: true,
+            },
+            token_url: "{{baseUrl}}/token".into(),
+            client_id: "public".into(),
+            ..OAuth2::default()
+        });
+    });
+    send(&mut s, t);
+    let waiting = "Waiting for sign-in in your browser…";
+    let start = Instant::now();
+    loop {
+        s.vcx.run_until_parked();
+        if label(s.vcx, "response-status").as_deref() == Some(waiting) {
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "status {:?}",
+            label(s.vcx, "response-status")
+        );
+        std::thread::sleep(Duration::from_millis(20));
+        // The dock's tick, which reads the token status again.
+        s.vcx.executor().advance_clock(Duration::from_millis(100));
+    }
+    assert!(exists(s.vcx, "response-spinner"));
+
+    // Cancel ends the wait.
+    s.model.update(s.vcx, |m, cx| {
+        m.ws.cancel_run(t);
+        cx.notify();
+    });
+    wait_done(&mut s, t);
+    assert_ne!(label(s.vcx, "response-status").as_deref(), Some(waiting));
+}

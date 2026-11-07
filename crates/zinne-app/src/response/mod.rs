@@ -23,7 +23,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, Window,
     div, prelude::FluentBuilder as _,
 };
-use zinne_runner::{RunResult, TestOutcome};
+use zinne_runner::{RunResult, TestOutcome, TokenStatus, token_generation};
 use zinne_workspace::body::status_line;
 use zinne_workspace::commands::CommandId;
 use zinne_workspace::history::SessionSend;
@@ -40,6 +40,10 @@ use history_tab::{HistoryList, format_time};
 
 /// How often the elapsed time of a running request is redrawn.
 const TICK: Duration = Duration::from_millis(100);
+
+/// What a run in flight shows while its OAuth 2.0 browser sign-in is under
+/// way (spec §4.2).
+pub const WAITING_FOR_SIGN_IN: &str = "Waiting for sign-in in your browser…";
 
 /// The copy shown in place of a body the runner no longer keeps (§5.5a).
 pub const BODY_NOT_KEPT: &str = "Body not kept: this run keeps the newest 200 MB of responses. The global History panel has a copy (up to 1 MB).";
@@ -217,6 +221,10 @@ pub struct ResponseDock {
     starts: HashMap<TabId, (u64, Instant)>,
     /// Redraws the elapsed time while the active tab's run is in flight.
     ticker: Option<Task<()>>,
+    /// The active tab, when its run is in flight and waiting on a browser
+    /// sign-in, as of the token cache's `generation`.
+    signing_in: Option<TabId>,
+    generation: u64,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -262,6 +270,8 @@ impl ResponseDock {
             latest: None,
             starts: HashMap::new(),
             ticker: None,
+            signing_in: None,
+            generation: 0,
             _subscriptions: subscriptions,
         };
         if mode == DockMode::Docked {
@@ -493,13 +503,20 @@ impl ResponseDock {
         };
         self.history.refresh(key, sends);
 
+        self.read_signing_in(cx);
         if !running {
             self.ticker = None;
         } else if self.ticker.is_none() {
             self.ticker = Some(cx.spawn(async move |this, cx| {
                 loop {
                     cx.background_executor().timer(TICK).await;
-                    if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    let ticked = this.update(cx, |this, cx| {
+                        if token_generation() != this.generation {
+                            this.read_signing_in(cx);
+                        }
+                        cx.notify();
+                    });
+                    if ticked.is_err() {
                         break;
                     }
                 }
@@ -520,6 +537,16 @@ impl ResponseDock {
             self.set_shown(target, false, cx);
         }
         cx.notify();
+    }
+
+    /// Note whether the active tab's run waits on a browser sign-in.
+    fn read_signing_in(&mut self, cx: &App) {
+        self.generation = token_generation();
+        let ws = &self.model.read(cx).ws;
+        self.signing_in = ws.active_tab().filter(|t| {
+            matches!(ws.tab(*t).map(|t| &t.run), Some(RunState::Running { .. }))
+                && ws.oauth_status(*t) == Some(TokenStatus::SigningIn)
+        });
     }
 
     /// Hand `target` to the body view and console and keep it as shown.
@@ -553,7 +580,11 @@ impl ResponseDock {
         let theme = cx.theme();
         let row = h_flex().gap_2().px_2().py_1().text_sm();
         if let Some((_, start)) = tab.and_then(|t| self.starts.get(&t)) {
-            let text = format!("Running · {:.1} s", start.elapsed().as_secs_f32());
+            let text = if tab.is_some() && tab == self.signing_in {
+                WAITING_FOR_SIGN_IN.to_string()
+            } else {
+                format!("Running · {:.1} s", start.elapsed().as_secs_f32())
+            };
             return row
                 .child(
                     div()
