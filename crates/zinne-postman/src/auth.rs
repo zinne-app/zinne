@@ -57,9 +57,52 @@ pub(crate) fn map_auth(
             }
         }
         // Newer exports say `grant_type`, older ones `grantType`.
-        "oauth2" if oauth2_grant(auth) == "client_credentials" => {
+        "oauth2"
+            if matches!(
+                oauth2_grant(auth).as_str(),
+                "client_credentials"
+                    | "authorization_code"
+                    | "authorization_code_with_pkce"
+                    | "password_credentials"
+            ) =>
+        {
             let client_secret = param("clientSecret");
             literal("OAuth 2.0 client secret", &client_secret);
+            let grant = match oauth2_grant(auth).as_str() {
+                "client_credentials" => OAuth2Grant::ClientCredentials,
+                "password_credentials" => {
+                    let password = param("password");
+                    literal("OAuth 2.0 password", &password);
+                    OAuth2Grant::Password {
+                        username: param("username"),
+                        password,
+                    }
+                }
+                // Plain authorization code is imported with PKCE on: providers
+                // that ignore it lose nothing, and public clients need it.
+                _ => {
+                    let mut callback = param("redirect_uri");
+                    if callback.is_empty() {
+                        callback = param("callbackUrl");
+                    }
+                    let redirect_uri = if callback.is_empty() || is_loopback(&callback) {
+                        callback
+                    } else {
+                        note(
+                            ReportKind::UnsupportedAuth,
+                            format!(
+                                "oauth2 callback {callback} isn't a loopback address; using http://127.0.0.1:0/callback \u{2014} register a loopback redirect URI with the provider"
+                            ),
+                        );
+                        String::new()
+                    };
+                    OAuth2Grant::AuthorizationCode {
+                        auth_url: param("authUrl"),
+                        redirect_uri,
+                        pkce: true,
+                    }
+                }
+            };
             // `client_authentication` (newer) or `clientAuth` (older); Postman
             // defaults to a Basic header.
             let mut place = param("client_authentication");
@@ -67,7 +110,7 @@ pub(crate) fn map_auth(
                 place = param("clientAuth");
             }
             Auth::OAuth2(OAuth2 {
-                grant: OAuth2Grant::ClientCredentials,
+                grant,
                 token_url: param("accessTokenUrl"),
                 client_id: param("clientId"),
                 client_secret,
@@ -82,7 +125,7 @@ pub(crate) fn map_auth(
             note(
                 ReportKind::UnsupportedAuth,
                 format!(
-                    "oauth2 auth with the `{}` grant isn't supported (only client credentials); set to no auth",
+                    "oauth2 auth with the `{}` grant isn't supported; set to no auth",
                     oauth2_grant(auth)
                 ),
             );
@@ -135,4 +178,14 @@ fn is_literal(value: &str) -> bool {
         rest.replace_range(range, "");
     }
     !rest.trim().is_empty()
+}
+
+/// An `http` URL on 127.0.0.1, localhost or [::1] with an explicit port.
+fn is_loopback(uri: &str) -> bool {
+    let Ok(url) = url::Url::parse(uri.trim()) else {
+        return false;
+    };
+    url.scheme() == "http"
+        && url.port().is_some()
+        && matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"))
 }

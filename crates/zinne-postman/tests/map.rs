@@ -1095,7 +1095,7 @@ fn oauth2_client_credentials_is_mapped() {
         "info": {"name": "oauth"},
         "item": [
             {"name": "CC", "request": {"url": "https://a.test", "auth": oauth("client_credentials", "body")}},
-            {"name": "Code", "request": {"url": "https://a.test", "auth": oauth("authorization_code", "header")}}
+            {"name": "Code", "request": {"url": "https://a.test", "auth": oauth("implicit", "header")}}
         ]
     }));
     assert_eq!(
@@ -1116,5 +1116,142 @@ fn oauth2_client_credentials_is_mapped() {
         .filter(|i| i.kind == ReportKind::UnsupportedAuth)
         .collect();
     assert_eq!(unsupported.len(), 1, "{unsupported:?}");
-    assert!(unsupported[0].message.contains("authorization_code"));
+    assert!(unsupported[0].message.contains("implicit"));
+}
+
+fn oauth_params(pairs: &[(&str, &str)]) -> Value {
+    let list: Vec<Value> = pairs
+        .iter()
+        .map(|(k, v)| serde_json::json!({"key": k, "value": v}))
+        .collect();
+    serde_json::json!({"type": "oauth2", "oauth2": list})
+}
+
+fn map_oauth(pairs: &[(&str, &str)]) -> PmCollection {
+    map_json(serde_json::json!({
+        "info": {"name": "oauth"},
+        "item": [{"name": "R", "request": {"url": "https://a.test", "auth": oauth_params(pairs)}}]
+    }))
+}
+
+fn code_pairs<'a>(grant: &'a str, callback: &'a str) -> Vec<(&'a str, &'a str)> {
+    vec![
+        ("grant_type", grant),
+        ("authUrl", "https://idp.test/authorize"),
+        ("accessTokenUrl", "https://idp.test/token"),
+        ("clientId", "{{clientId}}"),
+        ("clientSecret", "{{clientSecret}}"),
+        ("scope", "read"),
+        ("redirect_uri", callback),
+    ]
+}
+
+fn code_grant(c: &PmCollection) -> (String, bool, zinne_core::model::OAuth2) {
+    match request(c, "R").request.auth.clone() {
+        Auth::OAuth2(o) => match o.grant.clone() {
+            zinne_core::model::OAuth2Grant::AuthorizationCode {
+                redirect_uri, pkce, ..
+            } => (redirect_uri, pkce, o),
+            g => panic!("{g:?}"),
+        },
+        a => panic!("{a:?}"),
+    }
+}
+
+#[test]
+fn maps_authorization_code_with_pkce() {
+    let c = map_oauth(&code_pairs(
+        "authorization_code_with_pkce",
+        "http://127.0.0.1:9000/callback",
+    ));
+    let (redirect, pkce, o) = code_grant(&c);
+    assert!(pkce);
+    assert_eq!(redirect, "http://127.0.0.1:9000/callback");
+    assert_eq!(o.token_url, "https://idp.test/token");
+    assert_eq!(o.client_id, "{{clientId}}");
+    assert_eq!(o.scope, "read");
+    assert_eq!(
+        request(&c, "R").request.auth,
+        Auth::OAuth2(zinne_core::model::OAuth2 {
+            grant: zinne_core::model::OAuth2Grant::AuthorizationCode {
+                auth_url: "https://idp.test/authorize".into(),
+                redirect_uri: "http://127.0.0.1:9000/callback".into(),
+                pkce: true,
+            },
+            ..o
+        })
+    );
+    assert!(c.report.is_empty(), "{:?}", c.report);
+}
+
+#[test]
+fn maps_plain_authorization_code_with_pkce_on() {
+    let c = map_oauth(&code_pairs("authorization_code", "http://[::1]:9000/cb"));
+    let (redirect, pkce, _) = code_grant(&c);
+    assert!(pkce);
+    assert_eq!(redirect, "http://[::1]:9000/cb");
+}
+
+#[test]
+fn keeps_loopback_callback() {
+    let mut pairs = code_pairs("authorization_code", "");
+    pairs.retain(|(k, _)| *k != "redirect_uri");
+    pairs.push(("callbackUrl", "http://localhost:8765/cb"));
+    let c = map_oauth(&pairs);
+    assert_eq!(code_grant(&c).0, "http://localhost:8765/cb");
+    assert!(c.report.is_empty(), "{:?}", c.report);
+}
+
+#[test]
+fn drops_postman_callback_with_note() {
+    let c = map_oauth(&code_pairs(
+        "authorization_code",
+        "https://oauth.pstmn.io/v1/callback",
+    ));
+    assert_eq!(code_grant(&c).0, "");
+    let notes: Vec<_> = c
+        .report
+        .iter()
+        .filter(|i| i.kind == ReportKind::UnsupportedAuth)
+        .collect();
+    assert_eq!(notes.len(), 1, "{:?}", c.report);
+    assert_eq!(
+        notes[0].message,
+        "oauth2 callback https://oauth.pstmn.io/v1/callback isn't a loopback address; using http://127.0.0.1:0/callback \u{2014} register a loopback redirect URI with the provider"
+    );
+}
+
+#[test]
+fn maps_password_credentials() {
+    let c = map_oauth(&[
+        ("grant_type", "password_credentials"),
+        ("accessTokenUrl", "https://idp.test/token"),
+        ("clientId", "id"),
+        ("username", "me"),
+        ("password", "hunter2"),
+    ]);
+    match &request(&c, "R").request.auth {
+        Auth::OAuth2(o) => assert_eq!(
+            o.grant,
+            zinne_core::model::OAuth2Grant::Password {
+                username: "me".into(),
+                password: "hunter2".into()
+            }
+        ),
+        a => panic!("{a:?}"),
+    }
+    assert_eq!(
+        kinds_for(&c, Some("R")),
+        [ReportKind::LiteralCredential],
+        "{:?}",
+        c.report
+    );
+    assert!(c.report[0].message.contains("password"));
+}
+
+#[test]
+fn implicit_still_unsupported() {
+    let c = map_oauth(&[("grant_type", "implicit")]);
+    assert_eq!(request(&c, "R").request.auth, Auth::None);
+    assert_eq!(kinds_for(&c, Some("R")), [ReportKind::UnsupportedAuth]);
 }
