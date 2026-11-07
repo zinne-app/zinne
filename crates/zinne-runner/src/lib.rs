@@ -4,6 +4,7 @@ mod collection_run;
 mod prepare;
 mod response_view;
 mod run;
+mod script_send;
 
 pub use assert::{AssertResult, check};
 pub use capture::{CaptureResult, capture};

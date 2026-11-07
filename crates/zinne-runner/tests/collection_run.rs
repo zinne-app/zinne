@@ -129,6 +129,40 @@ fn echoed(step: &StepDone) -> Value {
     serde_json::from_slice(&resp.body).expect("echo json")
 }
 
+/// The token script at folder level: the first step fetches the token and
+/// the second reuses it from the same run.
+#[tokio::test]
+async fn collection_run_fetches_once() {
+    let srv = zinne_testserver::spawn().await;
+    let script = include_str!("fixtures/token_script.js");
+    let env = format!(
+        "[vars]\nbaseUrl = \"{base}\"\nauthUrl = \"{{{{baseUrl}}}}/token\"\n\
+         clientId = \"id\"\nclientSecret = \"secret\"\n",
+        base = srv.base_url
+    );
+    let me = "name = \"Me\"\nurl = \"{{baseUrl}}/echo\"\n\n\
+              [auth]\ntype = \"bearer\"\ntoken = \"{{token}}\"\n";
+    let (_d, c) = make_collection(
+        &srv.base_url,
+        &[
+            ("environments/local.toml", &env),
+            (
+                "api/_folder.toml",
+                &format!("[script]\npre = '''{script}'''\n"),
+            ),
+            ("api/a.toml", me),
+            ("api/b.toml", me),
+        ],
+    );
+    let out = go(&c, &order(&["api/a.toml", "api/b.toml"])).await;
+    assert_eq!(out.steps.len(), 2);
+    assert_eq!(out.steps[0].result.scripts.requests.len(), 1);
+    assert!(out.steps[1].result.scripts.requests.is_empty());
+    for step in &out.steps {
+        assert_eq!(echoed(step)["headers"]["authorization"], "Bearer tok-123");
+    }
+}
+
 #[tokio::test]
 async fn runs_in_order() {
     let srv = zinne_testserver::spawn().await;

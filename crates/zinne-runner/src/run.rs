@@ -23,6 +23,7 @@ use crate::assert::{AssertResult, check};
 use crate::capture::{CaptureResult, capture};
 use crate::prepare::{PrepareError, prepare};
 use crate::response_view::ResponseView;
+use crate::script_send::run_phase_serving;
 
 pub struct RunInput<'a> {
     pub collection: &'a Collection,
@@ -211,7 +212,7 @@ fn phase_scripts(
 
 /// Runs a non-empty phase on a blocking thread. A panic there comes back
 /// as one `Error` failure naming the phase, with no other output.
-async fn run_blocking(input: PhaseInput) -> Result<PhaseOutput, ScriptFailure> {
+pub(crate) async fn run_blocking(input: PhaseInput) -> Result<PhaseOutput, ScriptFailure> {
     let phase = input.phase;
     let origin = input
         .scripts
@@ -290,17 +291,23 @@ pub async fn run(
     }
 
     if !pre.is_empty() {
-        let out = run_blocking(PhaseInput {
-            phase: Phase::Pre,
-            scripts: pre,
-            request: eff.request.clone(),
-            response: None,
-            vars: Vars::from_layers(c, env, &st.working, &st.locals).with_data(input.data),
-            limits: input.limits,
-            cancelled: Arc::clone(&cancelled),
-            iteration: input.iteration,
-            sender: None,
-        })
+        let out = run_phase_serving(
+            PhaseInput {
+                phase: Phase::Pre,
+                scripts: pre,
+                request: eff.request.clone(),
+                response: None,
+                vars: Vars::from_layers(c, env, &st.working, &st.locals).with_data(input.data),
+                limits: input.limits,
+                cancelled: Arc::clone(&cancelled),
+                iteration: input.iteration,
+                // `run_phase_serving` sets it.
+                sender: None,
+            },
+            engine,
+            defaults,
+            &cancel,
+        )
         .await;
         match out {
             Ok(out) => {
@@ -331,7 +338,7 @@ pub async fn run(
     let unresolved = prepared.unresolved;
     let sent = Some(prepared.request.clone());
 
-    let resp = match engine.send(prepared.request, cancel).await {
+    let resp = match engine.send(prepared.request, cancel.clone()).await {
         Ok(resp) => resp,
         Err(e) => {
             let err = Err(RunError::Http(e));
@@ -340,24 +347,30 @@ pub async fn run(
     };
 
     if !post.is_empty() {
-        let out = run_blocking(PhaseInput {
-            phase: Phase::Post,
-            scripts: post,
-            request: eff.request,
-            response: Some(ScriptResponse {
-                status: resp.status,
-                reason: resp.reason.clone(),
-                headers: resp.headers.clone(),
-                // `Bytes`: shared, not copied.
-                body: resp.body.clone(),
-                elapsed: resp.elapsed,
-            }),
-            vars: Vars::from_layers(c, env, &st.working, &st.locals).with_data(input.data),
-            limits: input.limits,
-            cancelled,
-            iteration: input.iteration,
-            sender: None,
-        })
+        let out = run_phase_serving(
+            PhaseInput {
+                phase: Phase::Post,
+                scripts: post,
+                request: eff.request,
+                response: Some(ScriptResponse {
+                    status: resp.status,
+                    reason: resp.reason.clone(),
+                    headers: resp.headers.clone(),
+                    // `Bytes`: shared, not copied.
+                    body: resp.body.clone(),
+                    elapsed: resp.elapsed,
+                }),
+                vars: Vars::from_layers(c, env, &st.working, &st.locals).with_data(input.data),
+                limits: input.limits,
+                cancelled,
+                iteration: input.iteration,
+                // `run_phase_serving` sets it.
+                sender: None,
+            },
+            engine,
+            defaults,
+            &cancel,
+        )
         .await;
         match out {
             // T7b: a cancelled phase's writes never land; the response is kept.
