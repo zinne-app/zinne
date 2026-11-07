@@ -2,6 +2,8 @@ use std::cell::RefCell;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
 
 use gpui_kit::base::Root;
 use gpui_kit::test::TestWindowExt as _;
@@ -11,17 +13,20 @@ use gpui_kit::{
 use serde_json::json;
 use tempfile::TempDir;
 use zinne_app::actions::{default_key, keymap};
-use zinne_app::model::{ModelEvent, WorkspaceModel};
+use zinne_app::model::{ModelEvent, RunnerGlobal, WorkspaceModel};
 use zinne_app::request::asserts::parse_assert_value;
+use zinne_app::request::auth::{AuthEditor, token_status_text};
 use zinne_app::request::body::collection_relative;
 use zinne_app::request::{RequestEditor, SubTab};
 use zinne_app::shell::Shell;
 use zinne_app::theme::load_themes;
 use zinne_core::collection::RelPath;
 use zinne_core::model::{
-    Assert, AssertOp, Auth, Body, KeyValue, Part, PartValue, Request, Scripts,
+    Assert, AssertOp, Auth, Body, KeyValue, OAuth2Grant, Part, PartValue, Request, Scripts,
 };
+use zinne_runner::TokenStatus;
 use zinne_workspace::commands::{COMMANDS, CommandId};
+use zinne_workspace::runs::Runner;
 use zinne_workspace::settings::Settings;
 use zinne_workspace::workspace::{CollectionId, TabId, Workspace};
 
@@ -1006,4 +1011,313 @@ fn oauth2_fields_show_and_save(cx: &mut TestAppContext) {
         file.contains("client_secret = \"{{clientSecret}}\""),
         "{file}"
     );
+}
+
+const CLIENT_CREDENTIALS_AUTH: &str = "type = \"oauth2\"\ntoken_url = \"{{baseUrl}}/token\"\n\
+     client_id = \"{{clientId}}\"\nclient_secret = \"{{clientSecret}}\"";
+
+fn oauth2_me(root: &Path) {
+    rewrite(
+        root,
+        "auth/me.toml",
+        "type = \"bearer\"\ntoken = \"{{token}}\"",
+        CLIENT_CREDENTIALS_AUTH,
+    );
+}
+
+fn auth_editor(s: &mut Setup) -> Entity<AuthEditor> {
+    s.vcx.update(|_, cx| s.editor.read(cx).auth().clone())
+}
+
+fn choose_grant(s: &mut Setup, grant: &str) {
+    let auth = auth_editor(s);
+    auth.update_in(s.vcx, |a, window, cx| a.choose_grant(grant, window, cx));
+    s.vcx.run_until_parked();
+}
+
+fn oauth2_grant(s: &mut Setup, t: TabId) -> OAuth2Grant {
+    match draft(s, t).auth {
+        Auth::OAuth2(o) => o.grant,
+        other => panic!("not OAuth 2.0: {other:?}"),
+    }
+}
+
+/// Click the auth field `ix` and type `text` into it (it starts empty).
+fn type_in_field(s: &mut Setup, ix: usize, text: &str) {
+    click(s, "auth", ("auth-field", ix));
+    input(s, text);
+}
+
+fn present(s: &mut Setup, id: &'static str) -> bool {
+    s.vcx.update(|window, cx| {
+        window.render_frame(cx);
+        window.try_find(id).is_some()
+    })
+}
+
+#[gpui_kit::test]
+fn oauth2_grant_switch_shows_grant_fields(cx: &mut TestAppContext) {
+    let mut s = open(cx, oauth2_me);
+    let t = open_tab(&mut s, "auth/me.toml");
+    select(&mut s, SubTab::Auth);
+    assert_eq!(
+        label(&mut s, "auth-grant").as_deref(),
+        Some("Client credentials")
+    );
+    assert!(!present(&mut s, "auth-pkce"));
+    assert_eq!(
+        label(&mut s, "auth-token-status").as_deref(),
+        Some("No token")
+    );
+    assert!(present(&mut s, "auth-get-token"));
+    assert!(present(&mut s, "auth-clear-token"));
+
+    choose_grant(&mut s, "authorization_code");
+    assert_eq!(
+        label(&mut s, "auth-grant").as_deref(),
+        Some("Authorization code")
+    );
+    let auth = auth_editor(&mut s);
+    assert_eq!(
+        auth.read_with(s.vcx, |a, cx| a.visible_fields(cx)),
+        [
+            ("Auth URL", String::new()),
+            ("Token URL", "{{baseUrl}}/token".to_string()),
+            ("Client ID", "{{clientId}}".to_string()),
+            ("Client Secret", "{{clientSecret}}".to_string()),
+            ("Scope", String::new()),
+            ("Redirect URI", String::new()),
+        ]
+    );
+    assert!(present(&mut s, "auth-pkce"));
+    assert_eq!(
+        oauth2_grant(&mut s, t),
+        OAuth2Grant::AuthorizationCode {
+            auth_url: String::new(),
+            redirect_uri: String::new(),
+            pkce: true,
+        }
+    );
+    assert_eq!(
+        label(&mut s, "auth-oauth2-note").as_deref(),
+        Some(
+            "Sign in happens in your browser. Register http://127.0.0.1/callback (any port) \
+             as a redirect URI with the provider. Tokens are kept in memory until Zinne quits."
+        )
+    );
+
+    choose_grant(&mut s, "password");
+    assert_eq!(label(&mut s, "auth-grant").as_deref(), Some("Password"));
+    assert_eq!(
+        auth.read_with(s.vcx, |a, cx| a.visible_fields(cx)),
+        [
+            ("Token URL", "{{baseUrl}}/token".to_string()),
+            ("Client ID", "{{clientId}}".to_string()),
+            ("Client Secret", "{{clientSecret}}".to_string()),
+            ("Username", String::new()),
+            ("Password", String::new()),
+            ("Scope", String::new()),
+        ]
+    );
+    assert!(!present(&mut s, "auth-pkce"));
+    assert_eq!(
+        label(&mut s, "auth-oauth2-note").as_deref(),
+        Some(
+            "The username and password are sent to the token URL. \
+             Tokens are kept in memory until Zinne quits."
+        )
+    );
+
+    choose_grant(&mut s, "client_credentials");
+    assert_eq!(oauth2_grant(&mut s, t), OAuth2Grant::ClientCredentials);
+    assert_eq!(
+        auth.read_with(s.vcx, |a, cx| a.visible_fields(cx)),
+        [
+            ("Token URL", "{{baseUrl}}/token".to_string()),
+            ("Client ID", "{{clientId}}".to_string()),
+            ("Client Secret", "{{clientSecret}}".to_string()),
+            ("Scope", String::new()),
+        ]
+    );
+}
+
+#[gpui_kit::test]
+fn oauth2_editor_emits_grant(cx: &mut TestAppContext) {
+    let mut s = open(cx, oauth2_me);
+    let t = open_tab(&mut s, "auth/me.toml");
+    select(&mut s, SubTab::Auth);
+
+    choose_grant(&mut s, "authorization_code");
+    type_in_field(&mut s, 0, "https://login.example.com/authorize");
+    type_in_field(&mut s, 5, "http://127.0.0.1:8765/callback");
+    assert_eq!(
+        oauth2_grant(&mut s, t),
+        OAuth2Grant::AuthorizationCode {
+            auth_url: "https://login.example.com/authorize".to_string(),
+            redirect_uri: "http://127.0.0.1:8765/callback".to_string(),
+            pkce: true,
+        }
+    );
+    assert_eq!(
+        label(&mut s, "auth-oauth2-note").as_deref(),
+        Some(
+            "Sign in happens in your browser. Register http://127.0.0.1:8765/callback \
+             as a redirect URI with the provider. Tokens are kept in memory until Zinne quits."
+        )
+    );
+    s.vcx.update(|window, cx| window.click("auth-pkce", cx));
+    s.vcx.run_until_parked();
+    assert_eq!(
+        oauth2_grant(&mut s, t),
+        OAuth2Grant::AuthorizationCode {
+            auth_url: "https://login.example.com/authorize".to_string(),
+            redirect_uri: "http://127.0.0.1:8765/callback".to_string(),
+            pkce: false,
+        }
+    );
+    let file = save(&mut s, t, "auth/me.toml");
+    assert!(file.contains("grant = \"authorization_code\""), "{file}");
+    assert!(file.contains("pkce = false"), "{file}");
+
+    choose_grant(&mut s, "password");
+    type_in_field(&mut s, 3, "alice");
+    type_in_field(&mut s, 4, "pw");
+    assert_eq!(
+        oauth2_grant(&mut s, t),
+        OAuth2Grant::Password {
+            username: "alice".to_string(),
+            password: "pw".to_string(),
+        }
+    );
+    let auth = auth_editor(&mut s);
+    assert!(auth.read_with(s.vcx, |a, cx| a.password_masked(cx)));
+    let file = save(&mut s, t, "auth/me.toml");
+    assert!(file.contains("grant = \"password\""), "{file}");
+    assert!(file.contains("username = \"alice\""), "{file}");
+}
+
+#[test]
+fn oauth2_status_line_text() {
+    let held = |secs: Option<u64>, refresh_token: bool| TokenStatus::Held {
+        expires_in: secs.map(Duration::from_secs),
+        refresh_token,
+    };
+    assert_eq!(token_status_text(&TokenStatus::None), "No token");
+    assert_eq!(
+        token_status_text(&held(Some(42 * 60 + 59), false)),
+        "Token expires in 42 min"
+    );
+    assert_eq!(
+        token_status_text(&held(Some(3600), true)),
+        "Token expires in 60 min · refresh token held"
+    );
+    assert_eq!(
+        token_status_text(&held(Some(59), false)),
+        "Token expires in < 1 min"
+    );
+    assert_eq!(
+        token_status_text(&held(Some(60), false)),
+        "Token expires in 1 min"
+    );
+    assert_eq!(
+        token_status_text(&held(None, false)),
+        "Token held (no expiry given)"
+    );
+    assert_eq!(
+        token_status_text(&held(None, true)),
+        "Token held (no expiry given) · refresh token held"
+    );
+    assert_eq!(
+        token_status_text(&TokenStatus::RefreshOnly),
+        "Token expired · refresh token held"
+    );
+    assert_eq!(
+        token_status_text(&TokenStatus::SigningIn),
+        "Signing in in your browser…"
+    );
+}
+
+fn click_auth(s: &mut Setup, id: &'static str) {
+    s.vcx
+        .update(|window, cx| window.within("auth").click(id, cx));
+    s.vcx.run_until_parked();
+}
+
+/// Wait until the token status line reads `want`.
+fn wait_for_status(s: &mut Setup, want: &str) {
+    let start = std::time::Instant::now();
+    loop {
+        s.vcx.run_until_parked();
+        let got = label(s, "auth-token-status");
+        if got.as_deref() == Some(want) {
+            return;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "status line {got:?}, want {want:?}"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[gpui_kit::test]
+fn oauth2_get_and_clear_token(cx: &mut TestAppContext) {
+    let runner = Arc::new(Runner::new().unwrap());
+    let server = runner.handle().block_on(zinne_testserver::spawn());
+    let base = server.base_url.clone();
+    let mut s = open(cx, |root| {
+        rewrite(
+            root,
+            "auth/me.toml",
+            "type = \"bearer\"\ntoken = \"{{token}}\"",
+            &format!(
+                "type = \"oauth2\"\ngrant = \"password\"\ntoken_url = \"{base}/token\"\n\
+                 client_id = \"id\"\nclient_secret = \"secret\"\n\
+                 username = \"alice\"\npassword = \"pw\""
+            ),
+        );
+    });
+    s.vcx.executor().allow_parking();
+    s.vcx
+        .update(|_, cx| cx.set_global(RunnerGlobal(Arc::clone(&runner))));
+    let t = open_tab(&mut s, "auth/me.toml");
+    select(&mut s, SubTab::Auth);
+    assert_eq!(
+        label(&mut s, "auth-token-status").as_deref(),
+        Some("No token")
+    );
+
+    click_auth(&mut s, "auth-get-token");
+    wait_for_status(&mut s, "Token expires in 59 min · refresh token held");
+
+    click_auth(&mut s, "auth-clear-token");
+    wait_for_status(&mut s, "No token");
+
+    // A refused grant shows the error in the status line.
+    let auth = auth_editor(&mut s);
+    s.model.update(s.vcx, |m, cx| {
+        m.ws.update_draft(t, |r| {
+            if let Auth::OAuth2(o) = &mut r.auth {
+                o.grant = OAuth2Grant::Password {
+                    username: "alice".to_string(),
+                    password: "wrong".to_string(),
+                };
+            }
+        });
+        cx.notify();
+    });
+    s.vcx.run_until_parked();
+    auth.update(s.vcx, |a, cx| a.get_token(cx));
+    let start = std::time::Instant::now();
+    loop {
+        s.vcx.run_until_parked();
+        let got = label(&mut s, "auth-token-status").unwrap();
+        if got != "No token" {
+            assert!(got.contains("invalid_grant"), "{got}");
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(10), "no error shown");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    drop(server);
 }

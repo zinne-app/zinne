@@ -1,5 +1,10 @@
-//! The Auth sub-tab: a type select and the fields of that type.
+//! The Auth sub-tab: a type select and the fields of that type. For OAuth
+//! 2.0 also a grant select, the token status line and the Get new token and
+//! Clear token buttons; the request view that hosts the editor feeds the
+//! status and acts on the buttons ([`TokenAction`]).
 
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::{ActiveTheme as _, IndexPath, Sizable as _, h_flex, v_flex};
@@ -9,7 +14,8 @@ use gpui_kit::{
     Subscription, TestSupportExt as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use zinne_core::inherit::InheritLevel;
-use zinne_core::model::{ApiKeyLocation, Auth, ClientAuth, OAuth2};
+use zinne_core::model::{ApiKeyLocation, Auth, ClientAuth, OAuth2, OAuth2Grant};
+use zinne_runner::TokenStatus;
 
 use super::choice::{Choice, label_of};
 
@@ -43,6 +49,103 @@ pub fn auth_kind(auth: &Auth) -> &'static str {
         Auth::Basic { .. } => "basic",
         Auth::ApiKey { .. } => "apikey",
         Auth::OAuth2(_) => "oauth2",
+    }
+}
+
+/// The OAuth 2.0 grants: the id the file stores and the name the select shows.
+const GRANTS: [Choice; 3] = [
+    Choice::new("client_credentials", "Client credentials"),
+    Choice::new("authorization_code", "Authorization code"),
+    Choice::new("password", "Password"),
+];
+
+/// The redirect URI an empty field means (the runner's default).
+const DEFAULT_REDIRECT_URI: &str = "http://127.0.0.1:0/callback";
+
+const CLIENT_SECRET: &str = "Client Secret";
+const PUBLIC_CLIENT_SECRET: &str = "Optional for public clients";
+
+/// What the OAuth 2.0 buttons ask the hosting view to do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TokenAction {
+    /// Run the grant now, ignoring cached tokens.
+    Get,
+    /// Drop the access and refresh token.
+    Clear,
+}
+
+/// The token status line's text for `status`.
+pub fn token_status_text(status: &TokenStatus) -> String {
+    const REFRESH: &str = " · refresh token held";
+    match status {
+        TokenStatus::None => "No token".to_string(),
+        TokenStatus::SigningIn => "Signing in in your browser…".to_string(),
+        TokenStatus::RefreshOnly => "Token expired · refresh token held".to_string(),
+        TokenStatus::Held {
+            expires_in,
+            refresh_token,
+        } => {
+            let held = match expires_in.map(|d| d.as_secs() / 60) {
+                Some(0) => "Token expires in < 1 min".to_string(),
+                Some(min) => format!("Token expires in {min} min"),
+                None => "Token held (no expiry given)".to_string(),
+            };
+            if *refresh_token { held + REFRESH } else { held }
+        }
+    }
+}
+
+/// An empty grant of type `id`.
+fn empty_grant(id: &str) -> OAuth2Grant {
+    match id {
+        "authorization_code" => OAuth2Grant::AuthorizationCode {
+            auth_url: String::new(),
+            redirect_uri: String::new(),
+            pkce: true,
+        },
+        "password" => OAuth2Grant::Password {
+            username: String::new(),
+            password: String::new(),
+        },
+        _ => OAuth2Grant::ClientCredentials,
+    }
+}
+
+/// The redirect URI to register for `redirect_uri` (empty means the
+/// default): port 0 means any port, so it is shown without one.
+fn redirect_to_register(redirect_uri: &str) -> String {
+    let uri = match redirect_uri.trim() {
+        "" => DEFAULT_REDIRECT_URI,
+        uri => uri,
+    };
+    let after_scheme = uri.find("://").map_or(0, |i| i + 3);
+    let authority_end = uri[after_scheme..]
+        .find(['/', '?', '#'])
+        .map_or(uri.len(), |i| after_scheme + i);
+    match uri[after_scheme..authority_end].strip_suffix(":0") {
+        Some(host) => format!(
+            "{}{host}{} (any port)",
+            &uri[..after_scheme],
+            &uri[authority_end..]
+        ),
+        None => uri.to_string(),
+    }
+}
+
+/// The note under the OAuth 2.0 fields.
+fn oauth2_note(o: &OAuth2) -> String {
+    match &o.grant {
+        OAuth2Grant::ClientCredentials => "Client credentials grant. The token is fetched \
+             before sending, kept in memory until it expires, and never saved."
+            .to_string(),
+        OAuth2Grant::AuthorizationCode { redirect_uri, .. } => format!(
+            "Sign in happens in your browser. Register {} as a redirect URI with the \
+             provider. Tokens are kept in memory until Zinne quits.",
+            redirect_to_register(redirect_uri)
+        ),
+        OAuth2Grant::Password { .. } => "The username and password are sent to the token \
+             URL. Tokens are kept in memory until Zinne quits."
+            .to_string(),
     }
 }
 
@@ -90,6 +193,12 @@ pub struct AuthEditor {
     client_secret: Entity<InputState>,
     scope: Entity<InputState>,
     client_auth: Entity<SelectState<Vec<Choice>>>,
+    grant: Entity<SelectState<Vec<Choice>>>,
+    auth_url: Entity<InputState>,
+    redirect_uri: Entity<InputState>,
+    /// The OAuth 2.0 token status line, `None` when the effective auth
+    /// isn't OAuth 2.0. Set by the hosting view.
+    token_status: Option<SharedString>,
     /// What the editor holds: the last auth emitted or set.
     auth: Auth,
     /// The auth an inheriting request gets, and where from.
@@ -98,6 +207,7 @@ pub struct AuthEditor {
 }
 
 impl EventEmitter<Auth> for AuthEditor {}
+impl EventEmitter<TokenAction> for AuthEditor {}
 
 impl AuthEditor {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -123,7 +233,7 @@ impl AuthEditor {
         // Plain like the token: normally `{{clientSecret}}`.
         let token_url = input("https://auth.example.com/oauth/token", window, cx);
         let client_id = input("Client ID", window, cx);
-        let client_secret = input("Client Secret", window, cx);
+        let client_secret = input(CLIENT_SECRET, window, cx);
         let scope = input("Space-separated scopes (optional)", window, cx);
         let client_auth = cx.new(|cx| {
             SelectState::new(
@@ -133,7 +243,16 @@ impl AuthEditor {
                 cx,
             )
         });
+        let grant =
+            cx.new(|cx| SelectState::new(GRANTS.to_vec(), Some(IndexPath::default()), window, cx));
+        let auth_url = input("https://auth.example.com/authorize", window, cx);
+        let redirect_uri = input(DEFAULT_REDIRECT_URI, window, cx);
         let mut subscriptions = vec![
+            cx.subscribe_in(&grant, window, |this, _, event, window, cx| {
+                if let SelectEvent::Confirm(Some(grant)) = event {
+                    this.choose_grant(grant, window, cx);
+                }
+            }),
             cx.subscribe_in(&kind, window, |this, _, event, window, cx| {
                 let SelectEvent::Confirm(Some(kind)) = event else {
                     return;
@@ -161,6 +280,8 @@ impl AuthEditor {
             &client_id,
             &client_secret,
             &scope,
+            &auth_url,
+            &redirect_uri,
         ] {
             subscriptions.push(cx.subscribe(field, |this, _, event, cx| {
                 if let InputEvent::Change = event {
@@ -181,6 +302,10 @@ impl AuthEditor {
             client_secret,
             scope,
             client_auth,
+            grant,
+            auth_url,
+            redirect_uri,
+            token_status: None,
             auth: Auth::Inherit,
             inherited: None,
             _subscriptions: subscriptions,
@@ -224,13 +349,58 @@ impl AuthEditor {
             Auth::Bearer { .. } => vec![("Token", &self.token)],
             Auth::Basic { .. } => vec![("Username", &self.username), ("Password", &self.password)],
             Auth::ApiKey { .. } => vec![("Key", &self.key), ("Value", &self.value)],
-            Auth::OAuth2(_) => vec![
-                ("Token URL", &self.token_url),
-                ("Client ID", &self.client_id),
-                ("Client Secret", &self.client_secret),
-                ("Scope", &self.scope),
-            ],
+            Auth::OAuth2(ref o) => {
+                let token_url = ("Token URL", &self.token_url);
+                let client_id = ("Client ID", &self.client_id);
+                let client_secret = ("Client Secret", &self.client_secret);
+                let scope = ("Scope", &self.scope);
+                match o.grant {
+                    OAuth2Grant::ClientCredentials => {
+                        vec![token_url, client_id, client_secret, scope]
+                    }
+                    OAuth2Grant::AuthorizationCode { .. } => vec![
+                        ("Auth URL", &self.auth_url),
+                        token_url,
+                        client_id,
+                        client_secret,
+                        scope,
+                        ("Redirect URI", &self.redirect_uri),
+                    ],
+                    OAuth2Grant::Password { .. } => vec![
+                        token_url,
+                        client_id,
+                        client_secret,
+                        ("Username", &self.username),
+                        ("Password", &self.password),
+                        scope,
+                    ],
+                }
+            }
         }
+    }
+
+    /// The OAuth 2.0 token status line, `None` when not shown.
+    pub fn token_status(&self) -> Option<&str> {
+        self.token_status.as_deref()
+    }
+
+    /// Show `status` as the token status line, or hide it with `None`.
+    pub fn set_token_status(&mut self, status: Option<String>, cx: &mut Context<Self>) {
+        let status = status.map(SharedString::from);
+        if self.token_status != status {
+            self.token_status = status;
+            cx.notify();
+        }
+    }
+
+    /// Ask the hosting view to run the grant now (Get new token).
+    pub fn get_token(&mut self, cx: &mut Context<Self>) {
+        cx.emit(TokenAction::Get);
+    }
+
+    /// Ask the hosting view to drop the tokens (Clear token).
+    pub fn clear_token(&mut self, cx: &mut Context<Self>) {
+        cx.emit(TokenAction::Clear);
     }
 
     /// Show `auth`. Emits nothing.
@@ -273,8 +443,32 @@ impl AuthEditor {
                     ClientAuth::Basic => "basic",
                     ClientAuth::Body => "body",
                 };
+                match &o.grant {
+                    OAuth2Grant::ClientCredentials => {}
+                    OAuth2Grant::AuthorizationCode {
+                        auth_url,
+                        redirect_uri,
+                        ..
+                    } => {
+                        set(&self.auth_url, auth_url);
+                        set(&self.redirect_uri, redirect_uri);
+                    }
+                    OAuth2Grant::Password { username, password } => {
+                        set(&self.username, username);
+                        set(&self.password, password);
+                    }
+                }
                 self.client_auth
                     .update(cx, |s, cx| s.set_selected_value(&place, window, cx));
+                let id = o.grant.id();
+                self.grant
+                    .update(cx, |s, cx| s.set_selected_value(&id, window, cx));
+                let secret = match o.grant {
+                    OAuth2Grant::AuthorizationCode { .. } => PUBLIC_CLIENT_SECRET,
+                    _ => CLIENT_SECRET,
+                };
+                self.client_secret
+                    .update(cx, |s, cx| s.set_placeholder(secret, window, cx));
             }
         }
         cx.notify();
@@ -303,6 +497,41 @@ impl AuthEditor {
         cx.emit(auth);
     }
 
+    /// Switch the OAuth 2.0 grant to `grant` (an id of [`GRANTS`]), keeping
+    /// the shared fields and starting the grant's own empty. Picking the
+    /// current grant, or any grant when the auth isn't OAuth 2.0, changes
+    /// nothing.
+    pub fn choose_grant(&mut self, grant: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Auth::OAuth2(o) = &self.auth else {
+            return;
+        };
+        if o.grant.id() == grant {
+            return;
+        }
+        let auth = Auth::OAuth2(OAuth2 {
+            grant: empty_grant(grant),
+            ..o.clone()
+        });
+        self.set_auth(&auth, window, cx);
+        cx.emit(auth);
+    }
+
+    /// Turn PKCE on or off for the authorization code grant.
+    pub fn set_pkce(&mut self, on: bool, cx: &mut Context<Self>) {
+        let Auth::OAuth2(OAuth2 {
+            grant: OAuth2Grant::AuthorizationCode { pkce, .. },
+            ..
+        }) = &mut self.auth
+        else {
+            return;
+        };
+        if *pkce != on {
+            *pkce = on;
+            cx.emit(self.auth.clone());
+            cx.notify();
+        }
+    }
+
     fn fields_changed(&mut self, cx: &mut Context<Self>) {
         let text = |input: &Entity<InputState>| input.read(cx).value().to_string();
         let auth = match self.auth {
@@ -324,9 +553,18 @@ impl AuthEditor {
                 },
             },
             Auth::OAuth2(ref o) => Auth::OAuth2(OAuth2 {
-                // The editor only builds client credentials until it grows
-                // the other grants; keep whatever it was given.
-                grant: o.grant.clone(),
+                grant: match o.grant {
+                    OAuth2Grant::ClientCredentials => OAuth2Grant::ClientCredentials,
+                    OAuth2Grant::AuthorizationCode { pkce, .. } => OAuth2Grant::AuthorizationCode {
+                        auth_url: text(&self.auth_url),
+                        redirect_uri: text(&self.redirect_uri),
+                        pkce,
+                    },
+                    OAuth2Grant::Password { .. } => OAuth2Grant::Password {
+                        username: text(&self.username),
+                        password: text(&self.password),
+                    },
+                },
                 token_url: text(&self.token_url),
                 client_id: text(&self.client_id),
                 client_secret: text(&self.client_secret),
@@ -372,7 +610,15 @@ impl Render for AuthEditor {
             })
             .collect();
         let api_key = matches!(self.auth, Auth::ApiKey { .. });
-        let oauth2 = matches!(self.auth, Auth::OAuth2(_));
+        let oauth2 = match &self.auth {
+            Auth::OAuth2(o) => Some(o.clone()),
+            _ => None,
+        };
+        let grant = oauth2.as_ref().map(|o| label_of(&GRANTS, o.grant.id()));
+        let pkce = oauth2.as_ref().and_then(|o| match o.grant {
+            OAuth2Grant::AuthorizationCode { pkce, .. } => Some(pkce),
+            _ => None,
+        });
         v_flex()
             .id("auth")
             .gap_2()
@@ -395,7 +641,35 @@ impl Render for AuthEditor {
                         .child(note),
                 )
             })
+            .when_some(grant, |el, grant| {
+                el.child(
+                    h_flex()
+                        .gap_2()
+                        .child(div().w(px(120.)).flex_none().child("Grant type"))
+                        .child(
+                            div()
+                                .id("auth-grant")
+                                .aria_label(grant)
+                                .test_support()
+                                .w(px(200.))
+                                .child(Select::new(&self.grant).small()),
+                        ),
+                )
+            })
             .children(fields)
+            .when_some(pkce, |el, pkce| {
+                el.child(
+                    h_flex().gap_2().child(div().w(px(120.)).flex_none()).child(
+                        Checkbox::new("auth-pkce")
+                            .small()
+                            .label("PKCE")
+                            .checked(pkce)
+                            .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                this.set_pkce(*checked, cx)
+                            })),
+                    ),
+                )
+            })
             .when(api_key, |el| {
                 el.child(
                     h_flex()
@@ -404,7 +678,8 @@ impl Render for AuthEditor {
                         .child(div().w(px(200.)).child(Select::new(&self.location).small())),
                 )
             })
-            .when(oauth2, |el| {
+            .when_some(oauth2, |el, o| {
+                let note = SharedString::from(oauth2_note(&o));
                 el.child(
                     h_flex()
                         .gap_2()
@@ -417,10 +692,46 @@ impl Render for AuthEditor {
                                 .child(Select::new(&self.client_auth).small()),
                         ),
                 )
-                .child(div().id("auth-oauth2-note").text_color(muted).child(
-                    "Client credentials grant. The token is fetched before sending, \
-                             kept in memory until it expires, and never saved.",
-                ))
+                .child(
+                    div()
+                        .id("auth-oauth2-note")
+                        .aria_label(note.clone())
+                        .test_support()
+                        .text_color(muted)
+                        .child(note),
+                )
+            })
+            .when_some(self.token_status.clone(), |el, status| {
+                el.child(
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            div()
+                                .id("auth-token-status")
+                                .aria_label(status.clone())
+                                .test_support()
+                                .flex_1()
+                                .text_color(muted)
+                                .child(status),
+                        )
+                        .child(
+                            div().id("auth-get-token").test_support().child(
+                                Button::new("get-token")
+                                    .label("Get new token")
+                                    .small()
+                                    .on_click(cx.listener(|this, _, _, cx| this.get_token(cx))),
+                            ),
+                        )
+                        .child(
+                            div().id("auth-clear-token").test_support().child(
+                                Button::new("clear-token")
+                                    .label("Clear token")
+                                    .small()
+                                    .ghost()
+                                    .on_click(cx.listener(|this, _, _, cx| this.clear_token(cx))),
+                            ),
+                        ),
+                )
             })
     }
 }

@@ -12,6 +12,7 @@ pub mod scripts;
 pub mod url_bar;
 
 use std::collections::HashSet;
+use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
@@ -27,23 +28,25 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window, div,
     prelude::FluentBuilder as _, px,
 };
+use tokio::task::AbortHandle;
 use zinne_core::inherit::{InheritedHeader, inherited_auth, inherited_headers, inherited_scripts};
-use zinne_core::model::{KeyValue, Request};
+use zinne_core::model::{Auth, KeyValue, Request};
 use zinne_core::path_params::{path_param_names, path_param_rows};
+use zinne_runner::{TokenStatus, token_generation};
 use zinne_workspace::commands::CommandId;
 use zinne_workspace::env_edit::EnvEdit;
 use zinne_workspace::workspace::{CloseOutcome, Tab, TabId, Workspace, WorkspaceError};
 
 use crate::actions::{CloseTab, CopyAsCurl};
 use crate::dialogs::LOST_IF_NOT_SAVED;
-use crate::model::{ModelEvent, WorkspaceModel};
+use crate::model::{ModelEvent, RunnerGlobal, WorkspaceModel};
 use crate::ui::TabTitle;
 use crate::ui::badge::method_badge;
 use crate::ui::dialog::{DialogSize, error_note, info_note, message_element};
 use crate::ui::empty::keystroke;
 use crate::ui::header::section_header;
 use asserts::{AssertsEditor, AssertsEvent};
-use auth::AuthEditor;
+use auth::{AuthEditor, TokenAction, token_status_text};
 use body::BodyEditor;
 use kv_table::KvTable;
 use path_params::PathParamsTable;
@@ -463,6 +466,35 @@ pub fn inherited_label(header: &InheritedHeader) -> String {
     format!("Inherited from {}", header.level.label())
 }
 
+/// How often the OAuth 2.0 token status is checked for changes made
+/// elsewhere (a send fetching, refreshing or dropping a token) and, while a
+/// token has an expiry, re-read so "expires in" stays current.
+const TOKEN_STATUS_TICK: Duration = Duration::from_secs(1);
+
+/// A Get new token in flight. Dropping it aborts the task, which cancels a
+/// pending browser sign-in.
+struct TokenFetch {
+    tab: TabId,
+    /// Tells this fetch's result from a later one's.
+    seq: u64,
+    abort: AbortHandle,
+}
+
+impl Drop for TokenFetch {
+    fn drop(&mut self) {
+        self.abort.abort();
+    }
+}
+
+/// A failed Get new token's message, shown in place of the status line
+/// until the status changes.
+struct TokenError {
+    tab: TabId,
+    message: String,
+    /// The status line text when the fetch failed.
+    status: String,
+}
+
 /// The active tab's request below the URL bar: Params, Headers, Body, Auth,
 /// Script, and Asserts & Captures. Each sub-tab's editor keeps its own
 /// inputs; they are refilled from the draft only when the tab changes or the
@@ -483,6 +515,13 @@ pub struct RequestEditor {
     auth: Entity<AuthEditor>,
     scripts: Entity<ScriptsEditor>,
     asserts: Entity<AssertsEditor>,
+    /// The OAuth 2.0 token status last read for the shown tab.
+    token_status: Option<TokenStatus>,
+    /// The token cache generation that status was read at.
+    token_generation: u64,
+    token_fetch: Option<TokenFetch>,
+    token_fetch_seq: u64,
+    token_error: Option<TokenError>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -514,9 +553,13 @@ impl RequestEditor {
                 let b = b.clone();
                 this.edit(cx, |r| r.body = b)
             }),
-            cx.subscribe(&auth, |this, _, a, cx| {
+            cx.subscribe(&auth, |this, _, a: &Auth, cx| {
                 let a = a.clone();
                 this.edit(cx, |r| r.auth = a)
+            }),
+            cx.subscribe(&auth, |this, _, action: &TokenAction, cx| match action {
+                TokenAction::Get => this.get_token(cx),
+                TokenAction::Clear => this.clear_token(cx),
             }),
             cx.subscribe(&scripts, |this, _, s, cx| {
                 let s = s.clone();
@@ -546,10 +589,132 @@ impl RequestEditor {
             auth,
             scripts,
             asserts,
+            token_status: None,
+            token_generation: 0,
+            token_fetch: None,
+            token_fetch_seq: 0,
+            token_error: None,
             _subscriptions: subscriptions,
         };
         editor.sync(window, cx);
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(TOKEN_STATUS_TICK).await;
+                if this
+                    .update(cx, |this, cx| this.tick_token_status(cx))
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        })
+        .detach();
         editor
+    }
+
+    /// Re-read the token status when the cache changed, or while the token
+    /// has an expiry.
+    fn tick_token_status(&mut self, cx: &mut Context<Self>) {
+        let expiring = matches!(
+            self.token_status,
+            Some(TokenStatus::Held {
+                expires_in: Some(_),
+                ..
+            })
+        );
+        if expiring || token_generation() != self.token_generation {
+            self.refresh_token_status(cx);
+        }
+    }
+
+    /// Read the shown tab's OAuth 2.0 token status and show it in the auth
+    /// editor (or a failed fetch's message, until the status changes).
+    fn refresh_token_status(&mut self, cx: &mut Context<Self>) {
+        self.token_generation = token_generation();
+        let status = self
+            .shown
+            .and_then(|t| self.model.read(cx).ws.oauth_status(t));
+        let text = status.as_ref().map(token_status_text);
+        if let Some(e) = &self.token_error
+            && (Some(e.tab) != self.shown || text.as_ref() != Some(&e.status))
+        {
+            self.token_error = None;
+        }
+        let line = match &self.token_error {
+            Some(e) => Some(e.message.clone()),
+            None => text,
+        };
+        self.token_status = status;
+        self.auth.update(cx, |a, cx| a.set_token_status(line, cx));
+    }
+
+    /// Get new token: run the shown tab's grant now on the [`RunnerGlobal`]
+    /// runtime. Replaces (aborts) a fetch already running.
+    fn get_token(&mut self, cx: &mut Context<Self>) {
+        let Some(tab) = self.shown else {
+            return;
+        };
+        self.token_error = None;
+        let Some(rt) = cx.try_global::<RunnerGlobal>().map(|r| r.0.handle()) else {
+            self.token_error = Some(TokenError {
+                tab,
+                message: "the HTTP runtime is not running".to_string(),
+                status: self
+                    .token_status
+                    .as_ref()
+                    .map_or_else(String::new, token_status_text),
+            });
+            self.refresh_token_status(cx);
+            return;
+        };
+        let Some(join) = self.model.read(cx).ws.oauth_fetch(tab, &rt) else {
+            return;
+        };
+        self.token_fetch_seq += 1;
+        let seq = self.token_fetch_seq;
+        self.token_fetch = Some(TokenFetch {
+            tab,
+            seq,
+            abort: join.abort_handle(),
+        });
+        cx.spawn(async move |this, cx| {
+            let joined = join.await;
+            this.update(cx, |this, cx| {
+                if this.token_fetch.as_ref().is_some_and(|f| f.seq == seq) {
+                    this.token_fetch = None;
+                }
+                // An aborted fetch was cleared or replaced: nothing to say.
+                if let Ok(Err(e)) = joined {
+                    let status = this
+                        .model
+                        .read(cx)
+                        .ws
+                        .oauth_status(tab)
+                        .as_ref()
+                        .map_or_else(String::new, token_status_text);
+                    this.token_error = Some(TokenError {
+                        tab,
+                        message: e.to_string(),
+                        status,
+                    });
+                }
+                this.refresh_token_status(cx);
+            })
+            .ok();
+        })
+        .detach();
+        self.refresh_token_status(cx);
+    }
+
+    /// Clear token: cancel a running fetch and drop the shown tab's tokens.
+    fn clear_token(&mut self, cx: &mut Context<Self>) {
+        let Some(tab) = self.shown else {
+            return;
+        };
+        self.token_fetch = None;
+        self.token_error = None;
+        self.model.read(cx).ws.oauth_clear(tab);
+        self.refresh_token_status(cx);
     }
 
     pub fn params(&self) -> &Entity<KvTable> {
@@ -633,8 +798,17 @@ impl RequestEditor {
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let model = self.model.read(cx);
         let ws = &model.ws;
+        // A closed tab's sign-in is cancelled.
+        if self
+            .token_fetch
+            .as_ref()
+            .is_some_and(|f| ws.tab(f.tab).is_none())
+        {
+            self.token_fetch = None;
+        }
         let Some(tab) = ws.active_tab().and_then(|t| ws.tab(t)) else {
             self.shown = None;
+            self.refresh_token_status(cx);
             return;
         };
         let switched = self.shown != Some(tab.id);
@@ -708,6 +882,9 @@ impl RequestEditor {
             self.scripts
                 .update(cx, |e, cx| e.set_inherited(scripts, cx));
         }
+        // The draft, the environment or the tab may have changed what the
+        // status is read for.
+        self.refresh_token_status(cx);
         cx.notify();
     }
 

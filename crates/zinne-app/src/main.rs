@@ -6,6 +6,7 @@ use gpui_kit::{
     App, AppContext as _, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size,
 };
 use zinne_app::actions::{Quit, keymap};
+use zinne_app::browser::system_browser;
 use zinne_app::model::{RunnerGlobal, WorkspaceModel};
 use zinne_app::shell::Shell;
 use zinne_app::startup::{StartupEnv, StartupProbe, startup_settings};
@@ -44,6 +45,7 @@ fn main() {
                 cx.set_global(StartupProbe::new(started, env.open.is_some()));
             }
             let mut workspace = Workspace::new(start.settings);
+            workspace.set_browser_opener(system_browser());
             // Only the path is wired here: the file is opened on first use,
             // after the first frame.
             if let Some(path) = default_history_path() {

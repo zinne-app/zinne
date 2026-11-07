@@ -9823,6 +9823,7 @@ dependencies = [
  "image",
  "serde_json",
  "tempfile",
+ "tokio",
  "zinne-core",
  "zinne-curl",
  "zinne-history",
