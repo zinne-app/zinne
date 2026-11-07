@@ -37,7 +37,7 @@ brew trust --cask zinne-app/zinne/zinne      # Homebrew 7 refuses casks from unt
 brew install --cask zinne
 ```
 
-The cask also links a `zinne` command into Homebrew's `bin`. `brew uninstall --cask zinne` removes the app and the command. `brew uninstall --zap --cask zinne` also deletes `~/.config/zinne` (settings) and `~/.local/share/zinne` (history).
+The cask also links the `zinne` command and the headless [`zinne-cli`](#headless-cli) into Homebrew's `bin`; both live inside `Zinne.app`. `brew uninstall --cask zinne` removes the app and both commands. An existing cask gets the `zinne-cli` line added on the next release. `brew uninstall --zap --cask zinne` also deletes `~/.config/zinne` (settings) and `~/.local/share/zinne` (history).
 
 An app opened from Finder, the Dock or Spotlight doesn't get your shell's environment variables. `ZINNE_OPEN`, `XDG_CONFIG_HOME`/`XDG_DATA_HOME` and `HTTP(S)_PROXY`/`NO_PROXY` only take effect when you start it with the `zinne` command. The "System" proxy setting reads only those variables, not the macOS proxy settings or PAC files, so an app opened from the Dock connects directly.
 
@@ -49,7 +49,7 @@ An app opened from Finder, the Dock or Spotlight doesn't get your shell's enviro
 
 Keep the `.dmg` the cask points to in `dist/` until you've installed or upgraded. Older ones can be deleted.
 
-`scripts/check-bundle.sh` builds the bundle into a temporary directory, so `dist/` is never touched, and checks the app inside the mounted `.dmg`: layout, `Info.plist`, arm64, the signature, and a startup run under a throwaway home folder. It needs an unlocked screen. `scripts/test-update-cask.sh` tests the cask updates against throwaway taps.
+`scripts/check-bundle.sh` builds the bundle into a temporary directory, so `dist/` is never touched, and checks the app inside the mounted `.dmg`: layout, `Info.plist`, arm64, the signatures, `zinne-cli --version`, and a startup run under a throwaway home folder. It needs an unlocked screen. `scripts/test-update-cask.sh` tests the cask updates against throwaway taps.
 
 ## Default keys
 
@@ -143,7 +143,7 @@ A file that can't be used shows `Can't use this file: <reason>` under the picker
 `zinne-cli` runs a collection, or one folder of it, without the app, for CI. It is its own binary, so it doesn't need a display or GPUI's system libraries.
 
 ```sh
-cargo build -p zinne-cli --release        # target/release/zinne-cli
+cargo build -p zinne-cli --release        # target/release/zinne-cli (the Homebrew cask also installs it)
 
 zinne-cli run path/to/collection --env dev \
   --secret apiKey \

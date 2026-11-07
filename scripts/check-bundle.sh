@@ -26,10 +26,20 @@ mnt="$tmp/mnt"
 out_dir="$tmp/out"
 mkdir "$mnt"
 pid=
+# The .dmg is attached at $mnt: its device differs from its parent's.
+mounted() { [ -d "$mnt" ] && [ "$(stat -f %d "$mnt")" != "$(stat -f %d "$tmp")" ]; }
 cleanup() {
   [ -n "$pid" ] && kill -9 "$pid" 2>/dev/null
-  hdiutil detach -quiet "$mnt" 2>/dev/null || true
-  rm -rf "$tmp"
+  # Just after the app exits the volume can still be busy for a moment.
+  if mounted; then
+    for _ in 1 2 3 4 5; do
+      hdiutil detach -quiet "$mnt" 2>/dev/null && break
+      sleep 1
+    done
+    mounted && hdiutil detach -quiet -force "$mnt" 2>/dev/null
+  fi
+  # Never recurse into a volume that is still attached.
+  mounted || rm -rf "$tmp"
 }
 trap cleanup EXIT
 
@@ -66,6 +76,7 @@ ok dmg_contents
 # layout
 [ -f "$app/Contents/Info.plist" ] || fail layout "no Contents/Info.plist"
 [ -x "$app/Contents/MacOS/zinne" ] || fail layout "no executable Contents/MacOS/zinne"
+[ -x "$app/Contents/MacOS/zinne-cli" ] || fail layout "no executable Contents/MacOS/zinne-cli"
 [ -f "$app/Contents/Resources/zinne.icns" ] || fail layout "no Contents/Resources/zinne.icns"
 ok layout
 
@@ -91,13 +102,21 @@ minos=$(plutil -extract LSMinimumSystemVersion raw "$plist" 2>/dev/null) || fail
 ok plist
 
 # arch
-archs=$(lipo -archs "$app/Contents/MacOS/zinne")
-[ "$archs" = arm64 ] || fail arch "lipo -archs printed '$archs', want 'arm64'"
+for exe in zinne zinne-cli; do
+  archs=$(lipo -archs "$app/Contents/MacOS/$exe")
+  [ "$archs" = arm64 ] || fail arch "$exe: lipo -archs printed '$archs', want 'arm64'"
+done
 ok arch
 
 # signature
 codesign --verify --strict "$app" 2>/dev/null || fail signature "codesign --verify --strict failed"
+codesign --verify --strict "$app/Contents/MacOS/zinne-cli" 2>/dev/null || fail signature "zinne-cli: codesign --verify --strict failed"
 ok signature
+
+# cli: runs without a display and reports the release version.
+cli_version=$("$app/Contents/MacOS/zinne-cli" --version 2>&1) || fail cli "zinne-cli --version exited $?: $cli_version"
+[ "$cli_version" = "zinne-cli $version" ] || fail cli "zinne-cli --version printed '$cli_version', want 'zinne-cli $version'"
+ok cli
 
 # startup
 home="$tmp/home"

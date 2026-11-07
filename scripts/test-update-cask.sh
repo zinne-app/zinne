@@ -62,6 +62,7 @@ cask "zinne" do
   # ~/Applications: copying into /Applications needs sudo on the owner's Mac.
   app "Zinne.app", target: "~/Applications/Zinne.app"
   binary "#{Dir.home}/Applications/Zinne.app/Contents/MacOS/zinne"
+  binary "#{Dir.home}/Applications/Zinne.app/Contents/MacOS/zinne-cli"
 
   # Homebrew quarantines the download; an ad-hoc signed app is then blocked.
   postflight_steps do
@@ -252,7 +253,46 @@ t_template_clears_quarantine() {
   pass $c
 }
 
+t_old_cask_gets_cli_binary() {
+  local c=old_cask_gets_cli_binary
+  setup $c
+  local dmg
+  dmg=$(fake_dmg 0.9.0 one)
+  run 0.9.0 "$dmg"
+  local cli_line='  binary "#{Dir.home}/Applications/Zinne.app/Contents/MacOS/zinne-cli"'
+  # A cask written before zinne-cli shipped.
+  grep -vxF "$cli_line" "$tap/Casks/zinne.rb" >"$work/$c.rb"
+  mv "$work/$c.rb" "$tap/Casks/zinne.rb"
+  tgit commit -qam "cask without zinne-cli"
+  # Same version and .dmg: the only change is the added line.
+  run 0.9.0 "$dmg"
+  check $c "exit 0" test "$status" -eq 0 || return
+  check $c "cask matches the template" test "$(cask)" = "$(expected_cask 0.9.0 "$(sha "$dmg")" "$dist")" || return
+  check $c "one more commit" test "$(commits)" -eq 3 || return
+  run 0.9.0 "$dmg"
+  check $c "then already current" grep -q "already current" <<<"$stdout" || return
+  check $c "line added once" test "$(grep -cxF "$cli_line" "$tap/Casks/zinne.rb")" -eq 1 || return
+  pass $c
+}
+
+t_old_cask_without_app_binary_refuses() {
+  local c=old_cask_without_app_binary_refuses
+  setup $c
+  run 0.9.0 "$(fake_dmg 0.9.0 one)"
+  grep -v '^  binary ' "$tap/Casks/zinne.rb" >"$work/$c.rb"
+  mv "$work/$c.rb" "$tap/Casks/zinne.rb"
+  tgit commit -qam "no binary lines"
+  local before
+  before=$(cask)
+  run 0.9.1 "$(fake_dmg 0.9.1 two)"
+  check $c "exit 1" test "$status" -eq 1 || return
+  check $c "cask unchanged" test "$(cask)" = "$before" || return
+  pass $c
+}
+
 t_missing_tap_is_created
+t_old_cask_gets_cli_binary
+t_old_cask_without_app_binary_refuses
 t_template_clears_quarantine
 t_check_refuses_before_a_build
 t_update_bumps_three_lines

@@ -8,7 +8,8 @@
 # byte-reproducible, so a rebuild would break the cask's sha256.
 # Tap: $ZINNE_TAP_DIR, default ~/homebrew-zinne; created with
 # `git init` if missing. Only the cask's version, sha256 and url lines are
-# rewritten; every other line is kept.
+# rewritten, and a missing zinne-cli `binary` line is added after the zinne
+# one; every other line is kept.
 # Exit: 0 updated or already current, 1 refused, 2 usage error.
 set -euo pipefail
 
@@ -71,6 +72,8 @@ mkdir -p "$tap/Casks"
 version_line="  version \"$version\""
 sha_line="  sha256 \"$sha\""
 url_line="  url \"file://$dmg_dir/Zinne-#{version}-arm64.dmg\""
+app_bin_line='  binary "#{Dir.home}/Applications/Zinne.app/Contents/MacOS/zinne"'
+cli_bin_line='  binary "#{Dir.home}/Applications/Zinne.app/Contents/MacOS/zinne-cli"'
 
 tmp=$(mktemp)
 trap 'rm -f "$tmp"' EXIT
@@ -82,17 +85,24 @@ if [ -f "$cask" ]; then
   current_version=$(sed -n 's/^  version "\(.*\)"$/\1/p' "$cask" | head -n 1)
   current_sha=$(sed -n 's/^  sha256 "\(.*\)"$/\1/p' "$cask" | head -n 1)
   current_url=$(grep -m 1 '^  url "' "$cask")
-  if [ "$current_version" = "$version" ] && [ "$current_sha" = "$sha" ] && [ "$current_url" = "$url_line" ]; then
+  add_cli=0
+  if ! grep -qxF "$cli_bin_line" "$cask"; then
+    grep -qxF "$app_bin_line" "$cask" || refuse "$cask has no zinne binary line to add the zinne-cli one after; fix it by hand"
+    add_cli=1
+  fi
+  if [ "$current_version" = "$version" ] && [ "$current_sha" = "$sha" ] && [ "$current_url" = "$url_line" ] && [ "$add_cli" -eq 0 ]; then
     echo "cask: zinne $version already current"
     exit 0
   fi
   if [ "$current_version" = "$version" ] && [ "$current_sha" != "$sha" ] && [ "$force" -eq 0 ]; then
     refuse "$(bump_message "$version")"
   fi
-  awk -v v="$version_line" -v s="$sha_line" -v u="$url_line" '
+  awk -v v="$version_line" -v s="$sha_line" -v u="$url_line" \
+    -v app_bin="$app_bin_line" -v cli_bin="$cli_bin_line" -v add_cli="$add_cli" '
     /^  version "/ { print v; next }
     /^  sha256 "/ { print s; next }
     /^  url "/ { print u; next }
+    $0 == app_bin && add_cli == 1 { print; print cli_bin; next }
     { print }
   ' "$cask" >"$tmp"
 else
@@ -111,6 +121,7 @@ $url_line
   # ~/Applications: copying into /Applications needs sudo on the owner's Mac.
   app "Zinne.app", target: "~/Applications/Zinne.app"
   binary "#{Dir.home}/Applications/Zinne.app/Contents/MacOS/zinne"
+  binary "#{Dir.home}/Applications/Zinne.app/Contents/MacOS/zinne-cli"
 
   # Homebrew quarantines the download; an ad-hoc signed app is then blocked.
   postflight_steps do

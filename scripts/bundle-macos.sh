@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Build Zinne.app (Apple Silicon, ad-hoc signed) and an unsigned .dmg.
+# The app carries the headless `zinne-cli` next to `zinne` in Contents/MacOS.
 #   bundle-macos.sh [output dir]   (default: dist/ in the repo)
 # Only the .dmg is written there; the .app is assembled in a temporary
 # directory, so no second Zinne.app shows up in Spotlight or Open With.
@@ -20,8 +21,9 @@ dmg="$out_dir/Zinne-$version-arm64.dmg"
 if ! rustup target list --installed | grep -qx "$target"; then
   rustup target add "$target"
 fi
-cargo build --release -p zinne-app --target "$target" --manifest-path "$root/Cargo.toml" >&2
+cargo build --release -p zinne-app -p zinne-cli --target "$target" --manifest-path "$root/Cargo.toml" >&2
 bin="$root/target/$target/release/zinne"
+cli="$root/target/$target/release/zinne-cli"
 
 # Zinne.app, staged next to an Applications link: the .dmg's contents.
 stage=$(mktemp -d)
@@ -29,6 +31,7 @@ trap 'rm -rf "$stage"' EXIT
 app="$stage/Zinne.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 ditto "$bin" "$app/Contents/MacOS/zinne"
+ditto "$cli" "$app/Contents/MacOS/zinne-cli"
 ditto "$root/assets/icon/zinne.icns" "$app/Contents/Resources/zinne.icns"
 
 # The deployment target the binary was linked with.
@@ -67,6 +70,8 @@ cat >"$app/Contents/Info.plist" <<EOF
 EOF
 plutil -lint -s "$app/Contents/Info.plist"
 
+# The extra executable is signed first; signing the app seals it in.
+codesign --force -s - "$app/Contents/MacOS/zinne-cli" >&2
 codesign --force -s - "$app" >&2
 codesign --verify --strict "$app"
 
