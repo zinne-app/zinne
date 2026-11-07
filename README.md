@@ -79,7 +79,18 @@ On Linux, Ctrl replaces ⌘. Every command, including those without a key, is in
 
 ## OAuth 2.0
 
-The **OAuth 2.0** auth type supports the client credentials grant. Set the token URL, client ID, client secret (normally a `{{clientSecret}}` secret variable) and optional scopes, and choose whether the credentials go in a Basic auth header (the default) or in the request body. Like other auth types, it can be set on a folder or the collection and inherited.
+The **OAuth 2.0** auth type supports the client credentials, authorization code (with PKCE) and password grants, and refresh tokens. Pick the **Grant type**, then fill in the fields it shows: the token URL, client ID, client secret (normally a `{{clientSecret}}` secret variable, optional for public clients) and optional scopes, and whether the credentials go in a Basic auth header (the default) or in the request body. Like other auth types, it can be set on a folder or the collection and inherited.
+
+Keys per grant. `grant` defaults to `client_credentials` when missing, so existing files are unchanged. Keys that don't belong to the chosen grant are rejected.
+
+| Key | Grant | Notes |
+|---|---|---|
+| `grant` | all | `client_credentials`, `authorization_code` or `password` |
+| `token_url`, `client_id`, `client_secret`, `client_auth`, `scope` | all | `client_auth` is `basic` (default) or `body` |
+| `auth_url` | authorization code | the authorization endpoint |
+| `redirect_uri` | authorization code | optional, default `http://127.0.0.1:0/callback` |
+| `pkce` | authorization code | optional, on by default; written only when `false` |
+| `username`, `password` | password | |
 
 ```toml
 [auth]
@@ -92,7 +103,26 @@ scope = "read write"   # optional
 client_auth = "body"   # optional; "basic" is the default
 ```
 
-The token is fetched after the pre-request scripts run, so a script can set the variables it uses. It is sent as `Authorization: Bearer <token>`, unless the request already has an enabled `Authorization` header. The token is kept in memory only, never written to disk, and is reused until 30 seconds before its `expires_in`. A 401 response drops it, so the next send fetches a new one. The token and the client secret are masked like any secret. The token call is listed in the Timeline under "Script requests". If the token request fails, the request is not sent and the error says why. *Copy as cURL* copies such a request without the token. `zinne-cli` fetches tokens the same way, once per run.
+```toml
+[auth]
+type = "oauth2"
+grant = "authorization_code"
+auth_url = "https://login.example.com/authorize"
+token_url = "https://login.example.com/oauth/token"
+client_id = "{{clientId}}"
+scope = "openid profile orders:read"
+redirect_uri = "http://127.0.0.1:8765/callback"   # optional
+```
+
+**Authorization code.** When a request needs a token, pressing Send (or Run, or **Get new token**) opens your system browser at the sign-in page and the response pane waits ("Waiting for sign-in in your browser…"; Cancel stops it). Zinne never opens the browser on its own. The provider redirects back to a loopback address on your machine, the browser shows "Signed in. You can close this tab", and the request is sent with the new token. A sign-in that gets no answer within 5 minutes fails. The default redirect URI is `http://127.0.0.1:0/callback`, where port `0` means any free port, which suits providers that accept any loopback port. For a provider that needs the exact redirect URI registered, set `redirect_uri` with a fixed port, such as `http://127.0.0.1:8765/callback`, and register that URI. The note under the fields shows the URI to register. PKCE is on by default (untick **PKCE** to turn it off). Only loopback redirect URIs are supported.
+
+**Refresh tokens.** When a token has expired and the provider gave a refresh token, Zinne uses it for a new access token without opening the browser. If the refresh fails, the full grant runs again. A 401 response drops the access token only, so the next send refreshes.
+
+The token is fetched after the pre-request scripts run, so a script can set the variables it uses. It is sent as `Authorization: Bearer <token>`, unless the request already has an enabled `Authorization` header. Tokens and refresh tokens are kept in memory only, never written to disk, and a token is reused until 30 seconds before its `expires_in`. The tokens, the authorization code, the password and the client secret are masked like any secret. The token calls are listed in the Timeline under "Script requests". If the token request fails, the request is not sent and the error says why. *Copy as cURL* copies such a request without the token.
+
+Under the fields, a status line shows the state for the active environment: "No token", "Token expires in 42 min · refresh token held", "Token held (no expiry given)" or "Signing in in your browser…". **Get new token** runs the grant now without sending the request, ignoring any held token, and **Clear token** drops the access and refresh tokens. A request that inherits OAuth 2.0 shows the inherited settings read-only with the same status line and buttons. In the collection runner, the first request that needs a sign-in opens the browser and the run waits for it; later requests reuse the token.
+
+`zinne-cli` fetches tokens the same way, once per run, for client credentials and password. It does not support the authorization code grant, because it can't open a browser: a request that needs a sign-in fails with a message saying so, and the run carries on. Use the password or client credentials grant, or set the `Authorization` header from an environment variable.
 
 ## cURL and OpenAPI
 
@@ -259,7 +289,7 @@ QuickJS cannot interrupt a single long native call (a huge `'x'.repeat(n)`, for 
 
 **Console.** The Console panel shows every `console.*` call of a run with its level, phase and origin (collection, folder or request). It keeps at most 5000 entries, 64 KiB per entry and 1 MiB per run. Past a limit, one last warning reads `... n more console messages dropped`. The Console and the test results are masked: every value bound to a name the active environment declares secret (from any layer, including values a script set) is replaced, and so is anything the Timeline already masks. A secret a script derives itself (`btoa(user + ':' + pass)`) is not recognised by value.
 
-**Import Postman Collection.** *Import Postman Collection...* turns a Postman Collection v2.0 or v2.1 file into a new collection: folders, requests, auth, bodies, variables, scripts, tests and the environments you add in the same dialog. Before anything is written, the dialog lists every value that looks like a secret (marked secret in an environment, or a name containing token, password, secret, apikey, ...) with a **Keep secret** toggle, on by default. A secret you keep goes to `.local/secrets/<env>.toml` (never committed) and its name to the environment's `secrets` list; one you switch off is written as a normal variable. A collection-level secret is added to every environment the import writes. The report lists what was skipped or approximated: unsupported auth types such as OAuth 1.0, Digest and OAuth2 grants other than client credentials, unsupported script calls such as `require`, `pm.cookies` and CryptoJS members outside the subset, file bodies and file parts (the import copies no files: a relative path is looked up in the new collection's folder when sending, so copy the file there; an absolute path or one outside the collection is cleared), unimplemented dynamic variables, disabled scripts, variable conflicts, and each secret moved. Nothing is fatal. A Postman Collection v1 file or a JSON file that isn't a collection is refused with a message; re-export v1 collections from Postman as v2.1.
+**Import Postman Collection.** *Import Postman Collection...* turns a Postman Collection v2.0 or v2.1 file into a new collection: folders, requests, auth (including OAuth 2.0 authorization code and password grants; a callback URL that isn't a loopback address is dropped, so register the default loopback redirect URI with the provider), bodies, variables, scripts, tests and the environments you add in the same dialog. Before anything is written, the dialog lists every value that looks like a secret (marked secret in an environment, or a name containing token, password, secret, apikey, ...) with a **Keep secret** toggle, on by default. A secret you keep goes to `.local/secrets/<env>.toml` (never committed) and its name to the environment's `secrets` list; one you switch off is written as a normal variable. A collection-level secret is added to every environment the import writes. The report lists what was skipped or approximated: unsupported auth types such as OAuth 1.0, Digest and the OAuth2 implicit grant, unsupported script calls such as `require`, `pm.cookies` and CryptoJS members outside the subset, file bodies and file parts (the import copies no files: a relative path is looked up in the new collection's folder when sending, so copy the file there; an absolute path or one outside the collection is cleared), unimplemented dynamic variables, disabled scripts, variable conflicts, and each secret moved. Nothing is fatal. A Postman Collection v1 file or a JSON file that isn't a collection is refused with a message; re-export v1 collections from Postman as v2.1.
 
 **Import Postman Environment.** *Import Postman Environment...* adds an environment or a globals file to the open collection, with the same secrets toggles and report. Globals go into the collection's variables; a name that both define keeps the collection's value and is reported.
 
