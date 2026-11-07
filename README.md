@@ -142,14 +142,40 @@ A file that can't be used shows `Can't use this file: <reason>` under the picker
 
 **Where scripts run.** A request, a folder and the collection can each have a pre-request and a post-response script (the `[script]` table of the request, folder or collection file, with `pre` and `post` fields). A run goes: pre scripts (collection, then each folder from the outside in, then the request), the request is prepared and sent, post scripts (same order), asserts, captures. Asserts see the variables after the post scripts, and a capture wins over a script write of the same name. A run without scripts creates no script runtime at all.
 
-**Supported `pm.*` subset.** Scripts run in an embedded QuickJS with no network, file or timer access. The subset is the list in `zinne_script::SUPPORTED`:
+**Supported `pm.*` subset.** Scripts run in an embedded QuickJS with no file or timer access. The only network access is `pm.sendRequest`. The subset is the list in `zinne_script::SUPPORTED`:
 - Tests: `pm.test`, `pm.test.skip`, `pm.expect` (Chai-style assertions).
 - Context: `pm.response.*`, `pm.request.*` (editable in the pre phase, read-only after), `pm.info.*`.
 - Data rows in a run: `pm.iterationData.*` and the legacy `data` object (see Data files and iterations).
 - Variables, each with `get`, `set`, `unset`, `has`, `toObject` and `replaceIn`: `pm.environment` (plus `pm.environment.name`), `pm.collectionVariables`, `pm.globals` and `pm.variables`.
 - Legacy globals: `postman.setEnvironmentVariable`, `getEnvironmentVariable`, `clearEnvironmentVariable`, `setGlobalVariable`, `getGlobalVariable`, `clearGlobalVariable`.
 
-Everything else (`pm.sendRequest`, `require`, `setTimeout`, `setInterval`, `xml2Json`, `cheerio`, `CryptoJS`, `pm.cookies`, ...) is not available. The Postman importer lists each such call per request.
+- `pm.sendRequest` and the helpers `btoa`, `atob` and `CryptoJS` (see below).
+
+Everything else (`require`, `setTimeout`, `setInterval`, `xml2Json`, `cheerio`, the rest of `CryptoJS`, `pm.cookies`, ...) is not available. The Postman importer lists each such call per request.
+
+**`pm.sendRequest`.** Call it in callback style, with a URL or a Postman request object (`{{var}}` is replaced). A script that fetches a token and keeps it until it expires runs as it is in Postman:
+
+```js
+const exp = Number(pm.environment.get("tokenExpiry") || 0);
+if (!pm.environment.get("token") || Date.now() >= exp) {
+  const basic = btoa(pm.environment.get("clientId") + ":" + pm.environment.get("clientSecret"));
+  pm.sendRequest({
+    url: pm.environment.get("authUrl"),
+    method: "POST",
+    header: [{ key: "Authorization", value: "Basic " + basic }],
+    body: { mode: "urlencoded", urlencoded: [{ key: "grant_type", value: "client_credentials" }] },
+  }, (err, res) => {
+    if (err) { console.error(err); return; }
+    const j = res.json();
+    pm.environment.set("token", j.access_token);
+    pm.environment.set("tokenExpiry", String(Date.now() + j.expires_in * 1000));
+  });
+}
+```
+
+A phase can make at most 20 calls. Time spent waiting on the network does not count toward the script timeout (the HTTP timeout and Cancel still stop a call). Calls use the collection's proxy, TLS settings and cookie jar, and are listed in the Timeline under "Script requests" with auth headers masked. A failed call reaches the callback as `err` and the main request is still sent. The Promise form (no callback) is not supported.
+
+**Helpers.** `btoa` and `atob`, and `CryptoJS` with `enc.Utf8`, `enc.Latin1`, `enc.Hex`, `enc.Base64`, `SHA256`, `SHA1`, `MD5`, `HmacSHA256` and `HmacSHA1`.
 
 **Variable scopes.** `get` returns the raw, uninterpolated value, as in Postman. `replaceIn` on `pm.environment`, `pm.collectionVariables` and `pm.globals` interpolates with that scope's own view only; `pm.variables.replaceIn` uses the full priority, dynamic variables included. `pm.environment` writes the active environment's runtime values and `pm.collectionVariables` and `pm.globals` write the collection's runtime values; nothing a script sets is ever written to a committed file. `pm.variables.set` is run-local: the value lives for this run only (pre, request, post) and is never persisted. `unset` removes only the runtime value, so a value from a committed file shows through again.
 
