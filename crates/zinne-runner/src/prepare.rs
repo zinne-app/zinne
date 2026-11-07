@@ -128,7 +128,8 @@ pub fn prepare(
     // Auth never overrides an explicit enabled header or param.
     let mut query_extra: Option<(String, String)> = None;
     match &req.auth {
-        Auth::Inherit | Auth::None => {}
+        // OAuth 2.0's token is fetched and added by `run`.
+        Auth::Inherit | Auth::None | Auth::OAuth2(_) => {}
         Auth::Bearer { token } => {
             let v = format!("Bearer {}", it.text(token));
             if !has_name(&headers, "Authorization") {

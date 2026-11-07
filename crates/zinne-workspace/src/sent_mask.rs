@@ -143,6 +143,13 @@ impl SentMask {
                     headers.insert(name_of(key));
                 }
             }
+            Auth::OAuth2(o) => {
+                for text in [&o.token_url, &o.client_id, &o.client_secret, &o.scope] {
+                    f.secret(text, 0);
+                }
+                // The fetched token is always a secret.
+                headers.insert("authorization".to_string());
+            }
         }
         match &req.body {
             Body::None => {}

@@ -234,6 +234,17 @@ fn auth_display(a: &Auth) -> String {
         Auth::None => "None".into(),
         Auth::Bearer { token } => format!("Bearer {token}"),
         Auth::Basic { username, password } => format!("Basic {username}:{password}"),
+        Auth::OAuth2(o) => format!(
+            "OAuth2 client_credentials {} id={} secret={} scope={} ({})",
+            o.token_url,
+            o.client_id,
+            o.client_secret,
+            o.scope,
+            match o.client_auth {
+                zinne_core::model::ClientAuth::Basic => "basic",
+                zinne_core::model::ClientAuth::Body => "body",
+            }
+        ),
         Auth::ApiKey {
             key,
             value,

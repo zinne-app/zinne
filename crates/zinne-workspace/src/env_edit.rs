@@ -457,7 +457,8 @@ pub enum EnvEdit {
 /// One file an edit writes, in order.
 #[derive(Debug)]
 enum EnvWrite {
-    Meta(CollectionMeta),
+    /// Boxed: much larger than the other writes.
+    Meta(Box<CollectionMeta>),
     Env(Environment),
     Secrets(String, IndexMap<String, String>),
     RemoveEnv(String),
@@ -716,7 +717,7 @@ fn plan(
                     vars: IndexMap::new(),
                     secret_names: Vec::new(),
                 }),
-                EnvWrite::Meta(meta_with_order(col, order)),
+                EnvWrite::Meta(Box::new(meta_with_order(col, order))),
             ];
             return Ok((writes, Some(RuntimeClear::All { env: Some(name) })));
         }
@@ -736,7 +737,7 @@ fn plan(
             if let Some(secrets) = col.secrets.get(&from) {
                 writes.push(EnvWrite::Secrets(to.clone(), secrets.clone()));
             }
-            writes.push(EnvWrite::Meta(meta_with_order(col, order)));
+            writes.push(EnvWrite::Meta(Box::new(meta_with_order(col, order))));
             return Ok((writes, Some(RuntimeClear::All { env: Some(to) })));
         }
         EnvEdit::MoveEnvironment { name, to_index } => {
@@ -750,7 +751,10 @@ fn plan(
             if order == col.environment_order() {
                 return Ok((Vec::new(), None));
             }
-            return Ok((vec![EnvWrite::Meta(meta_with_order(col, order))], None));
+            return Ok((
+                vec![EnvWrite::Meta(Box::new(meta_with_order(col, order)))],
+                None,
+            ));
         }
         EnvEdit::RemoveLeftovers { name } => {
             // Only secrets-only leftovers may go: an environment file never.
@@ -775,7 +779,7 @@ fn plan(
                 .into_iter()
                 .map(|n| if n == from { to.clone() } else { n })
                 .collect();
-            let meta = EnvWrite::Meta(meta_with_order(col, order));
+            let meta = EnvWrite::Meta(Box::new(meta_with_order(col, order)));
             let clear = RuntimeClear::Rename {
                 from: from.clone(),
                 to: to.clone(),
@@ -817,7 +821,7 @@ fn plan(
             writes.push(EnvWrite::RemoveEnv(name.clone()));
             let mut order = col.environment_order();
             order.retain(|n| *n != name);
-            writes.push(EnvWrite::Meta(meta_with_order(col, order)));
+            writes.push(EnvWrite::Meta(Box::new(meta_with_order(col, order))));
             return Ok((writes, Some(RuntimeClear::Drop { env: name })));
         }
     };
@@ -825,7 +829,7 @@ fn plan(
         VarScope::Collection => {
             let mut meta = col.meta.clone();
             apply(&mut meta.vars, &name, value);
-            (vec![EnvWrite::Meta(meta)], None)
+            (vec![EnvWrite::Meta(Box::new(meta))], None)
         }
         VarScope::Environment(env) => {
             let mut environment = environment(&env)?;

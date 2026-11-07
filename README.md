@@ -77,6 +77,23 @@ On Linux, Ctrl replaces ⌘. Every command, including those without a key, is in
 | Quit | `cmd-q` | `ctrl-q` |
 | Move Up / Down (sidebar focused) | `alt-up` / `alt-down` | `alt-up` / `alt-down` |
 
+## OAuth 2.0
+
+The **OAuth 2.0** auth type supports the client credentials grant. Set the token URL, client ID, client secret (normally a `{{clientSecret}}` secret variable) and optional scopes, and choose whether the credentials go in a Basic auth header (the default) or in the request body. Like other auth types, it can be set on a folder or the collection and inherited.
+
+```toml
+[auth]
+type = "oauth2"
+grant = "client_credentials"
+token_url = "{{baseUrl}}/oauth/token"
+client_id = "{{clientId}}"
+client_secret = "{{clientSecret}}"
+scope = "read write"   # optional
+client_auth = "body"   # optional; "basic" is the default
+```
+
+The token is fetched after the pre-request scripts run, so a script can set the variables it uses. It is sent as `Authorization: Bearer <token>`, unless the request already has an enabled `Authorization` header. The token is kept in memory only, never written to disk, and is reused until 30 seconds before its `expires_in`. A 401 response drops it, so the next send fetches a new one. The token and the client secret are masked like any secret. The token call is listed in the Timeline under "Script requests". If the token request fails, the request is not sent and the error says why. *Copy as cURL* copies such a request without the token. `zinne-cli` fetches tokens the same way, once per run.
+
 ## cURL and OpenAPI
 
 **Paste cURL.** Paste a `curl ...` command into the URL bar and it fills in the method, URL, query parameters, headers, auth and body of the current tab. The tab stays an unsaved draft. Anything the importer ignored is listed. A pasted URL that starts with the base URL of the active environment is rewritten to `{{baseUrl}}`.
@@ -85,7 +102,7 @@ On Linux, Ctrl replaces ⌘. Every command, including those without a key, is in
 - *New request from cURL...* opens a new draft tab from a pasted command.
 - *Copy as cURL* copies the active tab as a `curl` command, with variables resolved, inherited headers and auth applied, and file paths made absolute. When the result contains a secret value, it asks once per session: "This copies secret values in plain text."
 
-**Import OpenAPI.** *Import OpenAPI...* turns an OpenAPI 3.0/3.1 spec (JSON or YAML) into a new collection: one folder per first tag, one request per operation with sample bodies and parameters, one environment per `servers` entry, and empty secrets under `.local/` for the security schemes. A report lists what was skipped or approximated (remote `$ref`s, OAuth2, callbacks, webhooks, cookie parameters). Swagger 2.0 is refused. Import never writes into an existing folder.
+**Import OpenAPI.** *Import OpenAPI...* turns an OpenAPI 3.0/3.1 spec (JSON or YAML) into a new collection: one folder per first tag, one request per operation with sample bodies and parameters, one environment per `servers` entry, and empty secrets under `.local/` for the security schemes. A report lists what was skipped or approximated (remote `$ref`s, OAuth2 security schemes, callbacks, webhooks, cookie parameters). Swagger 2.0 is refused. Import never writes into an existing folder.
 
 **Update from OpenAPI.** *Update from OpenAPI...* re-reads a spec (a changed file or a new version) and shows a preview before anything is written: added, changed and removed operations, new environments and secrets. Requests are matched through their `[source]` table, so renamed or moved requests still get updates. Fields you edited and the spec also changed are conflicts, and you pick mine or theirs for each. A removed operation is kept by default (only its link to the spec is dropped) or can be deleted. *Apply* is all-or-nothing: if any target file changed on disk since the preview, nothing is written, the collection reloads and the conflicting files are listed.
 
@@ -236,7 +253,7 @@ QuickJS cannot interrupt a single long native call (a huge `'x'.repeat(n)`, for 
 
 **Console.** The Console panel shows every `console.*` call of a run with its level, phase and origin (collection, folder or request). It keeps at most 5000 entries, 64 KiB per entry and 1 MiB per run. Past a limit, one last warning reads `... n more console messages dropped`. The Console and the test results are masked: every value bound to a name the active environment declares secret (from any layer, including values a script set) is replaced, and so is anything the Timeline already masks. A secret a script derives itself (`btoa(user + ':' + pass)`) is not recognised by value.
 
-**Import Postman Collection.** *Import Postman Collection...* turns a Postman Collection v2.0 or v2.1 file into a new collection: folders, requests, auth, bodies, variables, scripts, tests and the environments you add in the same dialog. Before anything is written, the dialog lists every value that looks like a secret (marked secret in an environment, or a name containing token, password, secret, apikey, ...) with a **Keep secret** toggle, on by default. A secret you keep goes to `.local/secrets/<env>.toml` (never committed) and its name to the environment's `secrets` list; one you switch off is written as a normal variable. A collection-level secret is added to every environment the import writes. The report lists what was skipped or approximated: unsupported auth types such as OAuth2, unsupported script calls such as `require`, `pm.cookies` and CryptoJS members outside the subset, file bodies and file parts (the import copies no files: a relative path is looked up in the new collection's folder when sending, so copy the file there; an absolute path or one outside the collection is cleared), unimplemented dynamic variables, disabled scripts, variable conflicts, and each secret moved. Nothing is fatal. A Postman Collection v1 file or a JSON file that isn't a collection is refused with a message; re-export v1 collections from Postman as v2.1.
+**Import Postman Collection.** *Import Postman Collection...* turns a Postman Collection v2.0 or v2.1 file into a new collection: folders, requests, auth, bodies, variables, scripts, tests and the environments you add in the same dialog. Before anything is written, the dialog lists every value that looks like a secret (marked secret in an environment, or a name containing token, password, secret, apikey, ...) with a **Keep secret** toggle, on by default. A secret you keep goes to `.local/secrets/<env>.toml` (never committed) and its name to the environment's `secrets` list; one you switch off is written as a normal variable. A collection-level secret is added to every environment the import writes. The report lists what was skipped or approximated: unsupported auth types such as OAuth 1.0, Digest and OAuth2 grants other than client credentials, unsupported script calls such as `require`, `pm.cookies` and CryptoJS members outside the subset, file bodies and file parts (the import copies no files: a relative path is looked up in the new collection's folder when sending, so copy the file there; an absolute path or one outside the collection is cleared), unimplemented dynamic variables, disabled scripts, variable conflicts, and each secret moved. Nothing is fatal. A Postman Collection v1 file or a JSON file that isn't a collection is refused with a message; re-export v1 collections from Postman as v2.1.
 
 **Import Postman Environment.** *Import Postman Environment...* adds an environment or a globals file to the open collection, with the same secrets toggles and report. Globals go into the collection's variables; a name that both define keeps the collection's value and is reported.
 

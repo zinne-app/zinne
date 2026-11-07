@@ -67,6 +67,18 @@ pub(crate) struct FileAuth {
     pub key: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub value: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grant: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub token_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client_secret: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client_auth: Option<String>,
     #[serde(rename = "in", skip_serializing_if = "Option::is_none")]
     pub location: Option<String>,
 }
@@ -275,10 +287,38 @@ impl FileAuth {
                     }
                 },
             },
+            "oauth2" => {
+                match self.grant.as_deref() {
+                    None | Some("") | Some(GRANT_CLIENT_CREDENTIALS) => {}
+                    Some(other) => {
+                        return Err(FormatError::new(format!(
+                            "unsupported oauth2 grant `{other}`"
+                        )));
+                    }
+                }
+                Auth::OAuth2(OAuth2 {
+                    token_url: s(self.token_url),
+                    client_id: s(self.client_id),
+                    client_secret: s(self.client_secret),
+                    scope: s(self.scope),
+                    client_auth: match self.client_auth.as_deref() {
+                        None | Some("basic") => ClientAuth::Basic,
+                        Some("body") => ClientAuth::Body,
+                        Some(other) => {
+                            return Err(FormatError::new(format!(
+                                "unknown oauth2 client_auth `{other}`"
+                            )));
+                        }
+                    },
+                })
+            }
             other => return Err(FormatError::new(format!("unknown auth type `{other}`"))),
         })
     }
 }
+
+/// The only OAuth 2.0 grant supported so far.
+const GRANT_CLIENT_CREDENTIALS: &str = "client_credentials";
 
 impl FileBody {
     fn into_model(self) -> Result<Body, FormatError> {
@@ -423,6 +463,16 @@ impl FileAuth {
                 ),
                 ..kind("apikey")
             },
+            Auth::OAuth2(o) => FileAuth {
+                grant: Some(GRANT_CLIENT_CREDENTIALS.to_string()),
+                token_url: Some(o.token_url.clone()),
+                client_id: Some(o.client_id.clone()),
+                client_secret: Some(o.client_secret.clone()),
+                // Optional keys stay out of the file at their defaults.
+                scope: (!o.scope.is_empty()).then(|| o.scope.clone()),
+                client_auth: (o.client_auth == ClientAuth::Body).then(|| "body".to_string()),
+                ..kind("oauth2")
+            },
         })
     }
 }
@@ -542,7 +592,19 @@ fn struct_keys(path: &[&str]) -> Option<&'static [&'static str]> {
     Some(match path {
         [] => OWNED_ROOT,
         ["auth"] => &[
-            "type", "token", "username", "password", "key", "value", "in",
+            "type",
+            "token",
+            "username",
+            "password",
+            "key",
+            "value",
+            "in",
+            "grant",
+            "token_url",
+            "client_id",
+            "client_secret",
+            "scope",
+            "client_auth",
         ],
         ["body"] => &[
             "type",
@@ -581,6 +643,14 @@ impl Schema for RequestSchema {
             (["auth"], "bearer") => &["token"],
             (["auth"], "basic") => &["username", "password"],
             (["auth"], "apikey") => &["key", "value", "in"],
+            (["auth"], "oauth2") => &[
+                "grant",
+                "token_url",
+                "client_id",
+                "client_secret",
+                "scope",
+                "client_auth",
+            ],
             (["auth"], _) => &[],
             (["body"], "json" | "text" | "xml") => &["content"],
             (["body"], "form-urlencoded") => &["fields", "fields_disabled"],
@@ -602,6 +672,7 @@ impl Schema for RequestSchema {
             ([], "source") => false,
             (["auth"], "type") => str_is(&["", "inherit"]),
             (["auth"], "in") => str_is(&["header"]),
+            (["auth"], "client_auth") => str_is(&["basic"]),
             (["body"], "type") => str_is(&["", "none"]),
             (["body", "part"] | ["assert"] | ["capture"], "enabled") => {
                 item.as_bool() == Some(true)

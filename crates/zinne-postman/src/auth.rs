@@ -1,7 +1,7 @@
 //! Postman auth → [`Auth`] (R17).
 
 use serde_json::Value;
-use zinne_core::model::{ApiKeyLocation, Auth};
+use zinne_core::model::{ApiKeyLocation, Auth, ClientAuth, OAuth2};
 use zinne_core::vars::var_refs;
 
 use crate::ReportKind;
@@ -56,6 +56,37 @@ pub(crate) fn map_auth(
                 location,
             }
         }
+        // Newer exports say `grant_type`, older ones `grantType`.
+        "oauth2" if oauth2_grant(auth) == "client_credentials" => {
+            let client_secret = param("clientSecret");
+            literal("OAuth 2.0 client secret", &client_secret);
+            // `client_authentication` (newer) or `clientAuth` (older); Postman
+            // defaults to a Basic header.
+            let mut place = param("client_authentication");
+            if place.is_empty() {
+                place = param("clientAuth");
+            }
+            Auth::OAuth2(OAuth2 {
+                token_url: param("accessTokenUrl"),
+                client_id: param("clientId"),
+                client_secret,
+                scope: param("scope"),
+                client_auth: match place.as_str() {
+                    "body" => ClientAuth::Body,
+                    _ => ClientAuth::Basic,
+                },
+            })
+        }
+        "oauth2" => {
+            note(
+                ReportKind::UnsupportedAuth,
+                format!(
+                    "oauth2 auth with the `{}` grant isn't supported (only client credentials); set to no auth",
+                    oauth2_grant(auth)
+                ),
+            );
+            Auth::None
+        }
         other => {
             note(
                 ReportKind::UnsupportedAuth,
@@ -78,6 +109,22 @@ fn param(auth: &Value, ty: &str, name: &str) -> String {
         _ => None,
     };
     found.map(text_of).unwrap_or_default()
+}
+
+/// The OAuth 2.0 grant of a Postman `oauth2` auth. Postman's default when
+/// none is given is the authorization code grant.
+fn oauth2_grant(auth: &Value) -> String {
+    let grant = param(auth, "oauth2", "grant_type");
+    let grant = if grant.is_empty() {
+        param(auth, "oauth2", "grantType")
+    } else {
+        grant
+    };
+    if grant.is_empty() {
+        "authorization_code".to_string()
+    } else {
+        grant
+    }
 }
 
 /// Non-empty text outside `{{var}}` references.

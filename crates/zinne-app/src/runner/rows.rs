@@ -25,6 +25,7 @@ const CHEVRON_SLOT: f32 = 16.;
 pub(super) fn error_kind(e: &RunError) -> &'static str {
     match e {
         RunError::Prepare(_) => "Prepare",
+        RunError::Auth(_) => "Auth",
         RunError::Http(HttpError::Timeout) => "Timeout",
         RunError::Http(HttpError::Tls(_)) => "TLS",
         RunError::Http(HttpError::Cancelled) => "Cancelled",

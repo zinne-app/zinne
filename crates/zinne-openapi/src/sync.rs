@@ -435,6 +435,7 @@ fn auth_description(auth: &Auth) -> String {
         Auth::Inherit | Auth::None => "no authentication".into(),
         Auth::Bearer { .. } => "bearer token auth".into(),
         Auth::Basic { .. } => "basic auth".into(),
+        Auth::OAuth2(_) => "OAuth 2.0 client credentials".into(),
         Auth::ApiKey { key, location, .. } => {
             let place = match location {
                 ApiKeyLocation::Header => "header",

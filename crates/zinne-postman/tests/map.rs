@@ -1078,3 +1078,42 @@ fn iteration_data_not_reported() {
         c.report
     );
 }
+
+#[test]
+fn oauth2_client_credentials_is_mapped() {
+    let oauth = |grant: &str, place: &str| {
+        serde_json::json!({"type": "oauth2", "oauth2": [
+            {"key": "grant_type", "value": grant},
+            {"key": "accessTokenUrl", "value": "{{authUrl}}/token"},
+            {"key": "clientId", "value": "{{clientId}}"},
+            {"key": "clientSecret", "value": "{{clientSecret}}"},
+            {"key": "scope", "value": "read"},
+            {"key": "client_authentication", "value": place}
+        ]})
+    };
+    let c = map_json(serde_json::json!({
+        "info": {"name": "oauth"},
+        "item": [
+            {"name": "CC", "request": {"url": "https://a.test", "auth": oauth("client_credentials", "body")}},
+            {"name": "Code", "request": {"url": "https://a.test", "auth": oauth("authorization_code", "header")}}
+        ]
+    }));
+    assert_eq!(
+        request(&c, "CC").request.auth,
+        Auth::OAuth2(zinne_core::model::OAuth2 {
+            token_url: "{{authUrl}}/token".into(),
+            client_id: "{{clientId}}".into(),
+            client_secret: "{{clientSecret}}".into(),
+            scope: "read".into(),
+            client_auth: zinne_core::model::ClientAuth::Body,
+        })
+    );
+    assert_eq!(request(&c, "Code").request.auth, Auth::None);
+    let unsupported: Vec<_> = c
+        .report
+        .iter()
+        .filter(|i| i.kind == ReportKind::UnsupportedAuth)
+        .collect();
+    assert_eq!(unsupported.len(), 1, "{unsupported:?}");
+    assert!(unsupported[0].message.contains("authorization_code"));
+}

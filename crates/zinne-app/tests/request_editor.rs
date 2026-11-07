@@ -973,3 +973,37 @@ fn draft_inherits_only_the_collection_scripts(cx: &mut TestAppContext) {
     // The folder's post script is not inherited.
     assert!(label(&mut s, ("inherited-post", 0usize)).is_none());
 }
+
+#[gpui_kit::test]
+fn oauth2_fields_show_and_save(cx: &mut TestAppContext) {
+    let mut s = open(cx, |root| {
+        rewrite(
+            root,
+            "auth/me.toml",
+            "type = \"bearer\"\ntoken = \"{{token}}\"",
+            "type = \"oauth2\"\ntoken_url = \"{{baseUrl}}/token\"\n\
+             client_id = \"{{clientId}}\"\nclient_secret = \"{{clientSecret}}\"",
+        );
+    });
+    let t = open_tab(&mut s, "auth/me.toml");
+    select(&mut s, SubTab::Auth);
+    assert_eq!(label(&mut s, "auth-kind").as_deref(), Some("OAuth 2.0"));
+    let auth = s.vcx.update(|_, cx| s.editor.read(cx).auth().clone());
+    assert_eq!(
+        auth.read_with(s.vcx, |a, cx| a.visible_fields(cx)),
+        [
+            ("Token URL", "{{baseUrl}}/token".to_string()),
+            ("Client ID", "{{clientId}}".to_string()),
+            ("Client Secret", "{{clientSecret}}".to_string()),
+            ("Scope", String::new()),
+        ]
+    );
+
+    set_url(&mut s, t, "{{baseUrl}}/me2");
+    let file = save(&mut s, t, "auth/me.toml");
+    assert!(file.contains("type = \"oauth2\""), "{file}");
+    assert!(
+        file.contains("client_secret = \"{{clientSecret}}\""),
+        "{file}"
+    );
+}

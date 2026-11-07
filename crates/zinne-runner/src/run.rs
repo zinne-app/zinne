@@ -9,7 +9,7 @@ use tokio_util::sync::CancellationToken;
 use zinne_core::collection::{Collection, RelPath};
 use zinne_core::data_file::DataRow;
 use zinne_core::inherit::{inherited_scripts, resolve_effective};
-use zinne_core::model::{Request, Scripts};
+use zinne_core::model::{Auth, Request, Scripts};
 use zinne_core::runtime::{RuntimeOp, RuntimeScope, RuntimeVars};
 use zinne_core::vars::VarContext;
 use zinne_http::{HttpEngine, HttpError, HttpResponse, HttpSettings, PreparedRequest};
@@ -21,6 +21,7 @@ use zinne_script::{
 
 use crate::assert::{AssertResult, check};
 use crate::capture::{CaptureResult, capture};
+use crate::oauth;
 use crate::prepare::{PrepareError, prepare};
 use crate::response_view::ResponseView;
 use crate::script_send::run_phase_serving;
@@ -55,8 +56,9 @@ pub struct RunResult {
     #[serde(skip)]
     pub runtime_ops: Vec<RuntimeOp>,
     /// R7: values bound to declared-secret names during the run, including
-    /// those a cancelled phase set. Empty for a run without scripts, which
-    /// `SentMask` already covers. These are the raw, unmasked secrets: build
+    /// those a cancelled phase set, plus an OAuth 2.0 token and client
+    /// secret. Otherwise empty for a run without scripts, which `SentMask`
+    /// already covers. These are the raw, unmasked secrets: build
     /// a mask from them, never render them.
     #[serde(skip)]
     pub secret_values: Vec<String>,
@@ -84,6 +86,10 @@ pub enum RunError {
     Prepare(#[from] PrepareError),
     #[error(transparent)]
     Http(#[from] HttpError),
+    /// The auth couldn't be obtained, so the request wasn't sent (an OAuth
+    /// 2.0 token request failed, say).
+    #[error("{0}")]
+    Auth(String),
 }
 
 /// What the scripts of a run have done so far.
@@ -335,16 +341,67 @@ pub async fn run(
             return st.finish(Vec::new(), None, err, Vec::new(), Vec::new());
         }
     };
-    let unresolved = prepared.unresolved;
-    let sent = Some(prepared.request.clone());
+    let mut unresolved = prepared.unresolved;
+    let mut request = prepared.request;
 
-    let resp = match engine.send(prepared.request, cancel.clone()).await {
+    // OAuth 2.0: fetch (or reuse) a token, unless an explicit enabled
+    // `Authorization` header is already there, as other auth types do.
+    let mut oauth_key = None;
+    if let Auth::OAuth2(o) = &eff.request.auth
+        && !request
+            .headers
+            .iter()
+            .any(|(n, _)| n.eq_ignore_ascii_case("authorization"))
+    {
+        let key = oauth::Resolved::new(o, &st.vars(c, env), &mut unresolved);
+        // The client secret is masked like any secret, wherever it shows.
+        for s in key.secrets() {
+            if !st.secret_values.iter().any(|v| v == s) {
+                st.secret_values.push(s.to_string());
+            }
+        }
+        let fetched = oauth::token(
+            &key,
+            engine,
+            request.timeout,
+            request.skip_tls_verify,
+            &cancel,
+        )
+        .await;
+        match fetched {
+            Ok(f) => {
+                st.report.requests.extend(f.exchange);
+                request
+                    .headers
+                    .push(("Authorization".into(), format!("Bearer {}", f.token)));
+                // The token is a secret: masked by value everywhere.
+                if !st.secret_values.contains(&f.token) {
+                    st.secret_values.push(f.token);
+                }
+                oauth_key = Some(key);
+            }
+            Err(failed) => {
+                st.report.requests.extend(failed.exchange);
+                return st.finish(unresolved, None, Err(failed.error), Vec::new(), Vec::new());
+            }
+        }
+    }
+    let sent = Some(request.clone());
+
+    let resp = match engine.send(request, cancel.clone()).await {
         Ok(resp) => resp,
         Err(e) => {
             let err = Err(RunError::Http(e));
             return st.finish(unresolved, sent, err, Vec::new(), Vec::new());
         }
     };
+
+    // A refused token is dropped, so the next send fetches a fresh one.
+    if resp.status == 401
+        && let Some(key) = &oauth_key
+    {
+        oauth::forget(key);
+    }
 
     if !post.is_empty() {
         let out = run_phase_serving(

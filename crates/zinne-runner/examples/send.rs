@@ -116,6 +116,7 @@ async fn main() -> ExitCode {
             match e {
                 RunError::Prepare(e) => eprintln!("prepare error: {e}"),
                 RunError::Http(e) => eprintln!("http error: {e}"),
+                RunError::Auth(e) => eprintln!("auth error: {e}"),
             }
         }
     }

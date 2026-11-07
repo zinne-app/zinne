@@ -35,7 +35,7 @@ Legend: ✅ supported · ⚠️ partial · ❌ not supported
 |---|---|---|---|
 | Bearer, Basic, API key (header or query) | ✅ | ✅ | ✅ |
 | Auth inherited from folder or collection | ✅ | ✅ | ✅ |
-| OAuth 2.0 | ❌ (the Postman import reports it as skipped) | ✅ | ✅ |
+| OAuth 2.0 | ⚠️ Client credentials only (token cached in memory, masked); Postman import maps it | ✅ | ✅ |
 | Digest, AWS SigV4, NTLM, Hawk, etc. | ❌ | ✅ | ⚠️ Digest, AWS SigV4, NTLM, WSSE |
 | Cookie jar | ⚠️ View and clear only | ✅ Full editor | ✅ |
 | Proxy (system, manual, off) | ✅ (system mode reads env vars only) | ✅ | ✅ |
@@ -101,7 +101,7 @@ Legend: ✅ supported · ⚠️ partial · ❌ not supported
 ## Where things stand
 
 - **Where Zinne is ahead:** native speed, strong secret handling (masking everywhere, `.local/` kept out of git, no keychain), the OpenAPI three-way sync, asserts and captures you set up without code, and a Postman import that reviews secrets.
-- **Main gaps compared with Bruno:** no GraphQL, WebSocket or gRPC, no OAuth2 or Digest auth, no code generation, and no response preview.
+- **Main gaps compared with Bruno:** no GraphQL, WebSocket or gRPC, OAuth2 limited to client credentials, no Digest auth, no code generation, and no response preview.
 - **Compared with Postman,** the gap is mostly its cloud platform (mocks, monitors, docs, team workspaces). Zinne leaves that out on purpose.
 
 ## Top features to add
@@ -110,12 +110,11 @@ Should add: how much the feature matters for Zinne's audience (developers testin
 
 | # | Feature | Should add | Difficulty | Why |
 |---|---|---|---|---|
-| 1 | **OAuth 2.0** (client credentials, password, authorization code with PKCE, token refresh, token stored as a secret) | ★★★★☆ | High | Many real backends need it, and the Postman importer already reports it as skipped. Collections that fetch a token in a script already work through `pm.sendRequest`, so this is for people who want it built in. Client credentials is straightforward. Authorization code needs a browser hand-off and a loopback callback, token caching and refresh, and it has to work with secret masking. Start with client credentials. |
+| 1 | **OAuth 2.0, other grants** (authorization code with PKCE, password, refresh tokens) | ★★★☆☆ | High | Client credentials is done. Authorization code needs a browser hand-off and a loopback callback, and refresh-token handling on top of the existing in-memory cache. |
 | 2 | **Code generation beyond cURL** (JavaScript, Python, Go and others, from the request as sent) | ★★★☆☆ | Low | Both competitors have it, and people paste requests into code all the time. Zinne already builds the request as sent for cURL, so each language is a template over that. Secrets need the same warning cURL copy gives. |
 | 3 | **GraphQL requests** (body type with query + variables, schema introspection, autocomplete) | ★★★☆☆ | Medium (basic) / High (with autocomplete) | Both competitors support it, and it is the most common protocol after REST. A query + variables editor sent as JSON is small. Introspection-driven completion and docs are where the effort goes. |
-
 | 4 | **Response preview and JSON filter** (images, HTML, PDF; a JSONPath filter over the body) | ★★★☆☆ | Low–Medium | Both competitors have it. Images and HTML are the common cases. A filter box over the existing JSON view is small. |
 
-The headless CLI, formerly #1, is done (`zinne-cli`).
+The headless CLI (`zinne-cli`) and OAuth 2.0 client credentials are done.
 
 **Close runners-up:** Digest / AWS SigV4 auth (★★☆☆☆, Medium) and WebSocket (★★☆☆☆, Medium–High).

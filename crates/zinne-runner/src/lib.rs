@@ -1,6 +1,7 @@
 mod assert;
 mod capture;
 mod collection_run;
+mod oauth;
 mod prepare;
 mod response_view;
 mod run;
@@ -11,6 +12,7 @@ pub use capture::{CaptureResult, capture};
 pub use collection_run::{
     CollectionRunEnd, CollectionRunInput, IterationStop, RunEndReason, StepDone, run_collection,
 };
+pub use oauth::{TOKEN_ORIGIN, clear_token_cache};
 pub use prepare::{PrepareError, Prepared, prepare};
 pub use response_view::ResponseView;
 pub use run::{RunError, RunInput, RunResult, apply_captures, run, step_passed};

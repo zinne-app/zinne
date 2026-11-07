@@ -98,6 +98,30 @@ pub enum Auth {
         value: String,
         location: ApiKeyLocation,
     },
+    /// OAuth 2.0, client credentials grant: a token is fetched from
+    /// `token_url` before the request is sent and sent as `Bearer`.
+    OAuth2(OAuth2),
+}
+
+/// OAuth 2.0 client credentials settings. Every field may hold `{{var}}`s.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct OAuth2 {
+    pub token_url: String,
+    pub client_id: String,
+    pub client_secret: String,
+    /// Space-separated scopes; empty sends no `scope`.
+    pub scope: String,
+    pub client_auth: ClientAuth,
+}
+
+/// Where the client ID and secret go in the token request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum ClientAuth {
+    /// An `Authorization: Basic` header (RFC 6749 §2.3.1, the default).
+    #[default]
+    Basic,
+    /// `client_id` and `client_secret` form fields.
+    Body,
 }
 
 #[derive(Clone, Debug, PartialEq)]

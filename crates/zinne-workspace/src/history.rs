@@ -214,6 +214,7 @@ fn mask_error(e: RunError, mask: &SentMask) -> RunError {
     match e {
         RunError::Prepare(PrepareError::InvalidUrl(s)) => PrepareError::InvalidUrl(t(s)).into(),
         RunError::Prepare(other) => other.into(),
+        RunError::Auth(s) => RunError::Auth(t(s)),
         RunError::Http(h) => match h {
             HttpError::Connect(s) => HttpError::Connect(t(s)),
             HttpError::Tls(s) => HttpError::Tls(t(s)),
@@ -309,6 +310,12 @@ fn masked_request(request: &Request, mask: &SentMask) -> Request {
         Auth::ApiKey { key, value, .. } => {
             m(key);
             m(value);
+        }
+        Auth::OAuth2(o) => {
+            m(&mut o.token_url);
+            m(&mut o.client_id);
+            m(&mut o.client_secret);
+            m(&mut o.scope);
         }
     }
     match &mut r.body {
