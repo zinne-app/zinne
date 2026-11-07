@@ -1,0 +1,25 @@
+[package]
+name = "zinne-cli"
+version.workspace = true
+edition.workspace = true
+license = "GPL-3.0-or-later"
+description = "Run Zinne collections headless, for CI"
+
+[[bin]]
+name = "zinne-cli"
+path = "src/main.rs"
+
+[dependencies]
+zinne-core = { workspace = true }
+zinne-http = { workspace = true }
+zinne-runner = { workspace = true }
+zinne-workspace = { workspace = true }
+tokio = { workspace = true, features = ["signal"] }
+tokio-util = { workspace = true }
+serde_json = { workspace = true }
+indexmap = { workspace = true }
+clap = { version = "4.5.26", features = ["derive"] }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+zinne-testserver = { workspace = true }

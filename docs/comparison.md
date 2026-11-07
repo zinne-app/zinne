@@ -1,6 +1,6 @@
 # Zinne vs Postman vs Bruno
 
-Feature comparison as of 2026-11-07 (Zinne v0.2.1, plus data-driven runs and `pm.sendRequest`). The Zinne column comes from the code and README; the Postman and Bruno columns are from general knowledge and were not re-checked against their current releases, so verify any row you rely on.
+Feature comparison as of 2026-11-07 (Zinne v0.2.1, plus data-driven runs, `pm.sendRequest` and the headless CLI). The Zinne column comes from the code and README; the Postman and Bruno columns are from general knowledge and were not re-checked against their current releases, so verify any row you rely on.
 
 Legend: ✅ supported · ⚠️ partial · ❌ not supported
 
@@ -61,9 +61,9 @@ Legend: ✅ supported · ⚠️ partial · ❌ not supported
 | Asserts without code | ✅ eq, neq, gt, lt, contains, matches, exists, isType | ❌ Scripts only | ✅ |
 | Save a response value into a variable | ✅ Captures | ⚠️ Via scripts | ⚠️ Via scripts or vars |
 | Console panel | ✅ Masked, filterable | ✅ | ✅ |
-| Collection or folder runner | ✅ In order, variables carried between requests, `pm.setNextRequest`, iterations and delays, live results (no CLI yet) | ✅ | ✅ |
+| Collection or folder runner | ✅ In order, variables carried between requests, `pm.setNextRequest`, iterations and delays, live results | ✅ | ✅ |
 | Data-driven runs (CSV/JSON) | ✅ Data file, iterations, `pm.iterationData`, preview (no cloud datasets) | ✅ | ✅ |
-| CLI for CI | ❌ | ✅ Newman / Postman CLI | ✅ `bru` CLI |
+| CLI for CI | ✅ `zinne-cli run`: JUnit/JSON reports, exit codes, secrets from env vars | ✅ Newman / Postman CLI | ✅ `bru` CLI |
 
 ## Import, export, interop
 
@@ -101,18 +101,21 @@ Legend: ✅ supported · ⚠️ partial · ❌ not supported
 ## Where things stand
 
 - **Where Zinne is ahead:** native speed, strong secret handling (masking everywhere, `.local/` kept out of git, no keychain), the OpenAPI three-way sync, asserts and captures you set up without code, and a Postman import that reviews secrets.
-- **Main gaps compared with Bruno:** no CLI, no GraphQL, WebSocket or gRPC, no OAuth2 or Digest auth, no code generation, and no response preview.
+- **Main gaps compared with Bruno:** no GraphQL, WebSocket or gRPC, no OAuth2 or Digest auth, no code generation, and no response preview.
 - **Compared with Postman,** the gap is mostly its cloud platform (mocks, monitors, docs, team workspaces). Zinne leaves that out on purpose.
 
-## Top 4 features to add
+## Top features to add
 
 Should add: how much the feature matters for Zinne's audience (developers testing their own APIs and sharing collections through git), out of 5. Difficulty: estimated effort given the current crates.
 
 | # | Feature | Should add | Difficulty | Why |
 |---|---|---|---|---|
-| 1 | **Headless CLI** (`zinne run <collection> --env dev`, JUnit/JSON report, non-zero exit on failure) | ★★★★★ | Low–Medium (the runner exists) | Collections that live in git should run in CI. This is what Newman and `bru` are used for. It reuses the run loop in `zinne-runner`, plus argument parsing, report output and secret loading from env vars or `.local/`. |
-| 2 | **OAuth 2.0** (client credentials, password, authorization code with PKCE, token refresh, token stored as a secret) | ★★★★☆ | High | Many real backends need it, and the Postman importer already reports it as skipped. Collections that fetch a token in a script already work through `pm.sendRequest`, so this is for people who want it built in. Client credentials is straightforward. Authorization code needs a browser hand-off and a loopback callback, token caching and refresh, and it has to work with secret masking. Start with client credentials. |
-| 3 | **Code generation beyond cURL** (JavaScript, Python, Go and others, from the request as sent) | ★★★☆☆ | Low | Both competitors have it, and people paste requests into code all the time. Zinne already builds the request as sent for cURL, so each language is a template over that. Secrets need the same warning cURL copy gives. |
-| 4 | **GraphQL requests** (body type with query + variables, schema introspection, autocomplete) | ★★★☆☆ | Medium (basic) / High (with autocomplete) | Both competitors support it, and it is the most common protocol after REST. A query + variables editor sent as JSON is small. Introspection-driven completion and docs are where the effort goes. |
+| 1 | **OAuth 2.0** (client credentials, password, authorization code with PKCE, token refresh, token stored as a secret) | ★★★★☆ | High | Many real backends need it, and the Postman importer already reports it as skipped. Collections that fetch a token in a script already work through `pm.sendRequest`, so this is for people who want it built in. Client credentials is straightforward. Authorization code needs a browser hand-off and a loopback callback, token caching and refresh, and it has to work with secret masking. Start with client credentials. |
+| 2 | **Code generation beyond cURL** (JavaScript, Python, Go and others, from the request as sent) | ★★★☆☆ | Low | Both competitors have it, and people paste requests into code all the time. Zinne already builds the request as sent for cURL, so each language is a template over that. Secrets need the same warning cURL copy gives. |
+| 3 | **GraphQL requests** (body type with query + variables, schema introspection, autocomplete) | ★★★☆☆ | Medium (basic) / High (with autocomplete) | Both competitors support it, and it is the most common protocol after REST. A query + variables editor sent as JSON is small. Introspection-driven completion and docs are where the effort goes. |
 
-**Close runners-up:** response preview for images and HTML plus a JSON filter (★★★☆☆, Low–Medium), Digest / AWS SigV4 auth (★★☆☆☆, Medium), and WebSocket (★★☆☆☆, Medium–High).
+| 4 | **Response preview and JSON filter** (images, HTML, PDF; a JSONPath filter over the body) | ★★★☆☆ | Low–Medium | Both competitors have it. Images and HTML are the common cases. A filter box over the existing JSON view is small. |
+
+The headless CLI, formerly #1, is done (`zinne-cli`).
+
+**Close runners-up:** Digest / AWS SigV4 auth (★★☆☆☆, Medium) and WebSocket (★★☆☆☆, Medium–High).

@@ -4,7 +4,7 @@ A fast, native desktop REST client, in the same space as Postman and Bruno, buil
 
 ## License
 
-The app (`crates/zinne-app`) is licensed under the GNU General Public License, version 3 or later ([`LICENSE-GPL`](LICENSE-GPL)). You can share and change it, but a version you distribute must stay open source under the same license.
+The app and the headless CLI (`crates/zinne-app`, `crates/zinne-cli`) are licensed under the GNU General Public License, version 3 or later ([`LICENSE-GPL`](LICENSE-GPL)). You can share and change them, but a version you distribute must stay open source under the same license.
 
 The library crates (every other crate under `crates/`) are licensed under either of MIT ([`LICENSE-MIT`](LICENSE-MIT)) or Apache-2.0 ([`LICENSE-APACHE`](LICENSE-APACHE)), at your option, so you can use them in your own projects.
 
@@ -111,7 +111,7 @@ On Linux, Ctrl replaces ⌘. Every command, including those without a key, is in
 
 **History and memory.** Every step that reached the network is recorded in the global History panel, with the same masking as a Send, but not in the per-request session History tabs, so a long run can't push your own sends out of their budget. A runner tab keeps every row, and the response bodies of the newest 200 MB of steps; an older step shows `Body not kept` in place of its body.
 
-**Not supported yet:** exporting results and a headless CLI.
+**Not supported yet:** exporting results from the app. To run headless with reports, see [Headless CLI](#headless-cli).
 
 ### Data files and iterations
 
@@ -136,7 +136,53 @@ A file that can't be used shows `Can't use this file: <reason>` under the picker
 
 **Secrets.** A data column whose name the active environment declares secret is masked like any secret, in results, console and history, and its values in the Preview. Other data values are not secrets, as in Postman.
 
-**Not supported:** Postman cloud datasets and their iteration modes, other delimiters (TSV, semicolon), choosing a data file from a CLI (there is no CLI yet), and remembering the file after the tab closes.
+**Not supported:** Postman cloud datasets and their iteration modes, other delimiters (TSV, semicolon), and remembering the file after the tab closes.
+
+## Headless CLI
+
+`zinne-cli` runs a collection, or one folder of it, without the app, for CI. It is its own binary, so it doesn't need a display or GPUI's system libraries.
+
+```sh
+cargo build -p zinne-cli --release        # target/release/zinne-cli
+
+zinne-cli run path/to/collection --env dev \
+  --secret apiKey \
+  --reporter junit --out reports/junit.xml \
+  --reporter json  --out reports/run.json
+```
+
+Each step is run exactly as the app's runner runs it: the same order, inheritance, scripts (`pm.sendRequest` included), asserts, captures, `pm.setNextRequest`, data files and iterations. The terminal shows one line per step with what failed under it, then a summary.
+
+| Option | |
+|---|---|
+| `--folder <path>` | Run only this folder, e.g. `users/admin`. |
+| `-e, --env <name>` | The environment. Without it, none is used. An unknown name lists the available ones. |
+| `--var NAME=VALUE` | An extra variable, above the environment and collection values. Repeatable. |
+| `--secret NAME[=VALUE]` | A secret for the environment (needs `--env`). Without `=VALUE` it is read from the environment variable `NAME`, which keeps it out of the process list. It overrides `.local/secrets/<env>.toml`, which is still read when present. Repeatable. |
+| `-d, --data <file>` | A CSV or JSON data file, with the same rules as in the app. |
+| `-n, --iterations <n>` | Default: the data file's row count, else 1. |
+| `--delay <ms>` | Wait between steps. |
+| `--bail` | Stop at the first failed step. |
+| `--reporter junit\|json --out <file>` | Write a report. Repeat the pair for several. |
+| `--timeout <ms>`, `--insecure`, `--ca-file <pem>` | HTTP settings. The default timeout is 30 s, and the proxy follows `HTTP(S)_PROXY`/`NO_PROXY`. |
+| `--verbose` | Print every step's script console output. |
+
+**Same result on every machine.** The run starts from empty runtime values plus `--var`s. `.local/state.toml` is neither read nor written, and the app's settings file isn't read. Values that scripts and captures set still carry from step to step.
+
+**Secrets** are masked by value in the terminal, the console output and both reports, as in the app.
+
+**Exit codes:** `0` everything passed. `1` a step failed, a request file couldn't be loaded (it is reported, not skipped silently), or `pm.setNextRequest` named a request that isn't in the run (in any iteration, unlike the app). `2` bad arguments, or the collection, data file or a report couldn't be read or written. `130` cancelled with Ctrl-C (the reports are still written).
+
+**Reports.** JUnit has one `<testsuite>` per iteration and a `<testcase>` per step, with the folder as the class name. Files that couldn't be loaded are `<error>` test cases. JSON has the totals and every step's URL, status, timing, tests, asserts, script failures and console output, all masked.
+
+GitHub Actions example:
+
+```yaml
+- run: cargo build -p zinne-cli --release
+- run: target/release/zinne-cli run api-tests --env ci --secret apiKey --reporter junit --out junit.xml
+  env:
+    apiKey: ${{ secrets.API_KEY }}
+```
 
 ## Scripts and Postman
 

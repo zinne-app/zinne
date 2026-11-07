@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/zinne-core", "crates/zinne-http", "crates/zinne-runner", "crates/zinne-curl", "crates/zinne-openapi", "crates/zinne-script", "crates/zinne-postman", "crates/zinne-workspace", "crates/zinne-history", "crates/zinne-testserver", "crates/zinne-app"]
+members = ["crates/zinne-core", "crates/zinne-http", "crates/zinne-runner", "crates/zinne-curl", "crates/zinne-openapi", "crates/zinne-script", "crates/zinne-postman", "crates/zinne-workspace", "crates/zinne-history", "crates/zinne-testserver", "crates/zinne-app", "crates/zinne-cli"]
 
 [workspace.package]
 edition = "2024"

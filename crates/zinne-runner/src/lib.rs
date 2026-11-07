@@ -6,7 +6,7 @@ mod response_view;
 mod run;
 mod script_send;
 
-pub use assert::{AssertResult, check};
+pub use assert::{AssertResult, check, op_name};
 pub use capture::{CaptureResult, capture};
 pub use collection_run::{
     CollectionRunEnd, CollectionRunInput, IterationStop, RunEndReason, StepDone, run_collection,

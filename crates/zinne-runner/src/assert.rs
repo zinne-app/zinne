@@ -62,7 +62,8 @@ pub fn check(a: &Assert, view: &ResponseView, vars: &VarContext) -> AssertResult
     result
 }
 
-fn op_name(op: &AssertOp) -> &'static str {
+/// The operator as written in a request file (`eq`, `isType`, …).
+pub fn op_name(op: &AssertOp) -> &'static str {
     match op {
         AssertOp::Eq => "eq",
         AssertOp::Neq => "neq",
