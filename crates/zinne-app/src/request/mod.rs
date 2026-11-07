@@ -976,6 +976,7 @@ impl Render for RequestEditor {
             .child(
                 div()
                     .id("subtab-content")
+                    .test_support()
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()

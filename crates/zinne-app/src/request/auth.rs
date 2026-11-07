@@ -799,20 +799,24 @@ impl Render for AuthEditor {
                 )
             })
             .when_some(self.token_status.clone(), |el, status| {
+                // The status on a line of its own (it can be long, and an
+                // error longer still) so the buttons always fit.
                 el.child(
+                    div()
+                        .id("auth-token-status")
+                        .aria_label(status.clone())
+                        .test_support()
+                        .w_full()
+                        .min_w_0()
+                        .text_color(muted)
+                        .child(status),
+                )
+                .child(
                     h_flex()
+                        .flex_wrap()
                         .gap_2()
                         .child(
-                            div()
-                                .id("auth-token-status")
-                                .aria_label(status.clone())
-                                .test_support()
-                                .flex_1()
-                                .text_color(muted)
-                                .child(status),
-                        )
-                        .child(
-                            div().id("auth-get-token").test_support().child(
+                            div().id("auth-get-token").test_support().flex_none().child(
                                 Button::new("get-token")
                                     .label("Get new token")
                                     .small()
@@ -820,13 +824,19 @@ impl Render for AuthEditor {
                             ),
                         )
                         .child(
-                            div().id("auth-clear-token").test_support().child(
-                                Button::new("clear-token")
-                                    .label("Clear token")
-                                    .small()
-                                    .ghost()
-                                    .on_click(cx.listener(|this, _, _, cx| this.clear_token(cx))),
-                            ),
+                            div()
+                                .id("auth-clear-token")
+                                .test_support()
+                                .flex_none()
+                                .child(
+                                    Button::new("clear-token")
+                                        .label("Clear token")
+                                        .small()
+                                        .ghost()
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| this.clear_token(cx)),
+                                        ),
+                                ),
                         ),
                 )
             })

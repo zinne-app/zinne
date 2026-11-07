@@ -1408,3 +1408,51 @@ fn oauth2_inherited_settings_read_only(cx: &mut TestAppContext) {
     wait_for_status(&mut s, "No token");
     drop(server);
 }
+
+#[gpui_kit::test]
+fn oauth2_token_buttons_fit_with_a_long_status(cx: &mut TestAppContext) {
+    let runner = Arc::new(Runner::new().unwrap());
+    let server = runner.handle().block_on(zinne_testserver::spawn());
+    let base = server.base_url.clone();
+    let mut s = open(cx, |root| {
+        rewrite(
+            root,
+            "auth/me.toml",
+            "type = \"bearer\"\ntoken = \"{{token}}\"",
+            &format!(
+                "type = \"oauth2\"\ngrant = \"password\"\ntoken_url = \"{base}/token\"\n\
+                 client_id = \"id\"\nclient_secret = \"secret\"\n\
+                 username = \"alice\"\npassword = \"pw\""
+            ),
+        );
+    });
+    s.vcx.executor().allow_parking();
+    s.vcx
+        .update(|_, cx| cx.set_global(RunnerGlobal(Arc::clone(&runner))));
+    // The app's default window size.
+    s.vcx
+        .simulate_resize(gpui_kit::size(gpui_kit::px(1200.), gpui_kit::px(800.)));
+    open_tab(&mut s, "auth/me.toml");
+    select(&mut s, SubTab::Auth);
+    click_auth(&mut s, "auth-get-token");
+    wait_for_status(&mut s, "Token expires in 60 min · refresh token held");
+
+    let (pane, button) = s.vcx.update(|window, cx| {
+        window.render_frame(cx);
+        (
+            window.find("subtab-content").bounds(),
+            window.within("auth").find("auth-clear-token").bounds(),
+        )
+    });
+    assert!(
+        button.origin.x >= pane.origin.x
+            && button.origin.x + button.size.width <= pane.origin.x + pane.size.width
+            && button.origin.y >= pane.origin.y
+            && button.origin.y + button.size.height <= pane.origin.y + pane.size.height,
+        "Clear token {button:?} not inside the pane {pane:?}"
+    );
+
+    click_auth(&mut s, "auth-clear-token");
+    wait_for_status(&mut s, "No token");
+    drop(server);
+}
