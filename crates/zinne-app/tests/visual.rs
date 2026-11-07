@@ -1,0 +1,474 @@
+//! Visual checks of the real UI without driving macOS.
+//!
+//! The shell is drawn by GPUI's real Metal renderer into a window that is
+//! never shown, input is sent straight into GPUI, and screenshots are read
+//! from the rendered texture. No AppleScript, no synthetic OS events, no
+//! Accessibility or Screen Recording permission, and the user's screen,
+//! mouse, keyboard and focus are left alone.
+//!
+//! AppKit must run on the main thread, which the default test harness does
+//! not give us, so this target has `harness = false` and its own `main`.
+//!
+//!   cargo test -p zinne-app --test visual                 all checks
+//!   cargo test -p zinne-app --test visual -- runner       names containing "runner"
+//!   ZINNE_DOCS_SHOTS=1 cargo test -p zinne-app --test visual
+//!       also writes the docs screenshots in docs/mockups/screenshots/
+//!
+//! PNGs land in `target/zinne-visual/`, always at 2x: a window that was never
+//! shown has no screen, and AppKit then renders it at Retina scale.
+
+#[cfg(not(target_os = "macos"))]
+fn main() {
+    println!("visual tests run on macOS only; skipped");
+}
+
+#[cfg(target_os = "macos")]
+fn main() {
+    mac::run();
+}
+
+#[cfg(target_os = "macos")]
+mod mac {
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use gpui_kit::base::Root;
+    use gpui_kit::test::{ElementSnapshot, TestWindowExt as _};
+    use gpui_kit::{
+        AnyWindowHandle, AppContext as _, Bounds, ElementId, Entity, Pixels, VisualTestAppContext,
+        WindowAppearance, WindowBounds, WindowOptions, point, px, size,
+    };
+    use image::{Rgba, RgbaImage};
+    use tempfile::TempDir;
+    use zinne_app::actions::keymap;
+    use zinne_app::model::{RunnerGlobal, WorkspaceModel};
+    use zinne_app::shell::Shell;
+    use zinne_app::theme::{apply_theme_for, load_themes};
+    use zinne_core::collection::RelPath;
+    use zinne_testserver::TestServer;
+    use zinne_workspace::runner::RunnerState;
+    use zinne_workspace::runs::Runner;
+    use zinne_workspace::settings::{ProxyPref, Settings, ThemeChoice};
+    use zinne_workspace::workspace::{CollectionId, TabId, Workspace};
+
+    /// Same size as the window `main.rs` opens.
+    const WIDTH: f32 = 1200.;
+    const HEIGHT: f32 = 800.;
+    /// Image pixels per window point.
+    const SCALE: f32 = 2.;
+
+    const THEMES: [(&str, ThemeChoice, WindowAppearance); 2] = [
+        ("mocha", ThemeChoice::Mocha, WindowAppearance::Dark),
+        ("latte", ThemeChoice::Latte, WindowAppearance::Light),
+    ];
+
+    pub fn run() {
+        let tests: &[(&str, fn())] = &[
+            ("sidebar_more_menu", sidebar_more_menu),
+            (
+                "menu_shortcut_matches_highlighted_row",
+                menu_shortcut_matches_highlighted_row,
+            ),
+            ("runner", runner),
+            ("runner_data", runner_data),
+        ];
+        let filter: Vec<String> = std::env::args()
+            .skip(1)
+            .filter(|a| !a.starts_with('-'))
+            .collect();
+        let mut failed = 0;
+        for &(name, test) in tests {
+            if !filter.is_empty() && !filter.iter().any(|f| name.contains(f.as_str())) {
+                continue;
+            }
+            match std::panic::catch_unwind(test) {
+                Ok(()) => println!("test {name} ... ok"),
+                Err(_) => {
+                    println!("test {name} ... FAILED");
+                    failed += 1;
+                }
+            }
+        }
+        if failed > 0 {
+            std::process::exit(1);
+        }
+    }
+
+    // ---- Setup ----
+
+    struct Setup {
+        dir: TempDir,
+        cx: VisualTestAppContext,
+        window: AnyWindowHandle,
+        model: Entity<WorkspaceModel>,
+        c: CollectionId,
+        /// Keeps the test server, and the HTTP runtime it runs on, alive.
+        _server: (TestServer, Arc<Runner>),
+    }
+
+    /// The shell over a fresh copy of the `sample-api` fixture, with `local`
+    /// active and its URLs pointing at a local test server, in `theme`.
+    fn open(theme: (ThemeChoice, WindowAppearance), prepare: impl FnOnce(&Path)) -> Setup {
+        let mut cx = VisualTestAppContext::with_asset_source(
+            gpui_kit::platform::current_platform(false),
+            Arc::new(gpui_kit::assets::Assets),
+        );
+        cx.background_executor.allow_parking();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            load_themes(cx);
+            cx.bind_keys(keymap());
+            cx.bind_keys(zinne_app::sidebar::key_bindings());
+            apply_theme_for(theme.0, theme.1, cx);
+        });
+
+        let dir = TempDir::new().unwrap();
+        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../zinne-core/tests/fixtures/sample-api");
+        copy_dir(&fixture, dir.path());
+        let runner = Arc::new(Runner::new().unwrap());
+        let server = runner
+            .handle()
+            .block_on(zinne_testserver::serve(mock_api()));
+        for (rel, url) in [
+            ("collection.toml", "https://api.example.com"),
+            ("environments/local.toml", "http://localhost:8080"),
+        ] {
+            let path = dir.path().join(rel);
+            let text = fs::read_to_string(&path).unwrap();
+            fs::write(&path, text.replace(url, &server.base_url)).unwrap();
+        }
+        prepare(dir.path());
+        cx.update(|cx| cx.set_global(RunnerGlobal(Arc::clone(&runner))));
+
+        let mut settings = Settings::default();
+        settings.http.proxy = ProxyPref::Off;
+        // The shell applies the settings' theme when it opens.
+        settings.theme = theme.0;
+        let mut ws = Workspace::new(settings);
+        let c = ws.open_collection(dir.path()).unwrap();
+        ws.set_active_env(c, Some("local".to_string()));
+        let model = cx.update(|cx| cx.new(|_| WorkspaceModel::new(ws, None)));
+        let shell_model = model.clone();
+        // Never shown, so it can't flash on screen or take focus; with no
+        // screen AppKit also renders it at 2x on any display.
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds {
+                origin: point(px(-10000.), px(-10000.)),
+                size: size(px(WIDTH), px(HEIGHT)),
+            })),
+            focus: false,
+            show: false,
+            ..Default::default()
+        };
+        let window = cx
+            .update(|cx| {
+                cx.open_window(options, move |window, cx| {
+                    let shell = cx.new(|cx| Shell::new(shell_model, window, cx));
+                    cx.new(|cx| Root::new(shell, window, cx))
+                })
+            })
+            .unwrap()
+            .into();
+        let mut s = Setup {
+            dir,
+            cx,
+            window,
+            model,
+            c,
+            _server: (server, runner),
+        };
+        settle(&mut s);
+        s
+    }
+
+    /// Answers every request with 200 and a small JSON body, so the
+    /// fixture's requests (`/auth/login`, `/users/{{id}}`, …) all pass.
+    fn mock_api() -> axum::Router {
+        axum::Router::new().fallback(|uri: axum::http::Uri| async move {
+            let path = uri.path_and_query().map_or("/", |p| p.as_str()).to_string();
+            (
+                [(axum::http::header::CONTENT_TYPE, "application/json")],
+                format!(r#"{{"path":"{path}","access_token":"t0k3n"}}"#),
+            )
+        })
+    }
+
+    fn copy_dir(from: &Path, to: &Path) {
+        for entry in fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let target = to.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                fs::create_dir_all(&target).unwrap();
+                copy_dir(&entry.path(), &target);
+            } else {
+                fs::copy(entry.path(), &target).unwrap();
+            }
+        }
+    }
+
+    // ---- Driving ----
+
+    /// Run pending work and draw a fresh frame.
+    fn settle(s: &mut Setup) {
+        s.cx.run_until_parked();
+        s.cx.update_window(s.window, |_, window, cx| window.render_frame(cx))
+            .unwrap();
+        s.cx.run_until_parked();
+    }
+
+    /// Click the centre of the element with this id, as laid out in the
+    /// last frame. No coordinates to measure, and no OS input events.
+    fn click(s: &mut Setup, id: impl Into<ElementId>) {
+        let id = id.into();
+        s.cx.update_window(s.window, |_, window, cx| window.click(id, cx))
+            .unwrap();
+        s.cx.run_until_parked();
+    }
+
+    /// Move the pointer over the element with this id. Tooltips then need
+    /// `s.cx.advance_clock(...)` past their delay.
+    #[allow(dead_code)]
+    fn hover(s: &mut Setup, id: impl Into<ElementId>) {
+        let id = id.into();
+        s.cx.update_window(s.window, |_, window, cx| window.hover(id, cx))
+            .unwrap();
+        s.cx.run_until_parked();
+    }
+
+    /// Press keys, e.g. `"cmd-shift-p"` or `"down"`, through GPUI's keymap.
+    fn keys(s: &mut Setup, keystrokes: &str) {
+        s.cx.simulate_keystrokes(s.window, keystrokes);
+    }
+
+    /// The element with this id in a fresh frame, if it is painted.
+    fn find(s: &mut Setup, id: impl Into<ElementId>) -> Option<ElementSnapshot> {
+        let id = id.into();
+        settle(s);
+        s.cx.update_window(s.window, |_, window, _| window.try_find(id))
+            .unwrap()
+    }
+
+    /// Poll until `cond` holds (5 s cap). HTTP runs on a real runtime, so
+    /// this waits in real time.
+    fn wait_until(s: &mut Setup, what: &str, mut cond: impl FnMut(&mut Setup) -> bool) {
+        let start = Instant::now();
+        loop {
+            s.cx.run_until_parked();
+            if cond(s) {
+                return;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "timed out: {what}"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn open_runner(s: &mut Setup, folder: &str) -> TabId {
+        let (c, folder) = (s.c, RelPath::from(folder));
+        let t =
+            s.cx.update(|cx| s.model.update(cx, |m, cx| m.open_runner(c, folder, cx)));
+        settle(s);
+        t
+    }
+
+    fn wait_run_done(s: &mut Setup, t: TabId) {
+        let model = s.model.clone();
+        wait_until(s, "run finished", |s| {
+            s.cx.update(|cx| {
+                matches!(
+                    model.read(cx).ws.runner(t).unwrap().state,
+                    RunnerState::Done { .. }
+                )
+            })
+        });
+    }
+
+    // ---- Pixels ----
+
+    /// Save a screenshot as `target/zinne-visual/<name>.png`, and with
+    /// `ZINNE_DOCS_SHOTS=1` as `docs/mockups/screenshots/<docs>.png` too.
+    fn shot(s: &mut Setup, name: &str, docs: Option<&str>) -> RgbaImage {
+        settle(s);
+        let img = s.cx.capture_screenshot(s.window).unwrap();
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let path = root.join(format!("target/zinne-visual/{name}.png"));
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        img.save(&path).unwrap();
+        println!("  {}", path.canonicalize().unwrap().display());
+        if let Some(docs) = docs
+            && std::env::var_os("ZINNE_DOCS_SHOTS").is_some()
+        {
+            let path = root.join(format!("docs/mockups/screenshots/{docs}.png"));
+            img.save(&path).unwrap();
+            println!("  {}", path.canonicalize().unwrap().display());
+        }
+        img
+    }
+
+    /// Number of pixels that differ between two shots of the same size.
+    fn changed(a: &RgbaImage, b: &RgbaImage) -> usize {
+        assert_eq!(a.dimensions(), b.dimensions());
+        a.pixels().zip(b.pixels()).filter(|(p, q)| p != q).count()
+    }
+
+    /// Image pixel box `(x0, y0, x1, y1)`, exclusive end, for window bounds.
+    fn px_box(b: Bounds<Pixels>) -> (u32, u32, u32, u32) {
+        let f = |v: Pixels| (f32::from(v) * SCALE).round() as u32;
+        (f(b.left()), f(b.top()), f(b.right()), f(b.bottom()))
+    }
+
+    fn distance(a: Rgba<u8>, b: Rgba<u8>) -> u32 {
+        (0..3).map(|i| a[i].abs_diff(b[i]) as u32).sum()
+    }
+
+    /// The text colour in a box: the pixel furthest from `background`.
+    /// Works for light text on dark and dark text on light. Antialiasing
+    /// makes it a little weaker than the true colour, so compare samples
+    /// with each other, not with theme hex values.
+    fn ink(
+        img: &RgbaImage,
+        (x0, y0, x1, y1): (u32, u32, u32, u32),
+        background: Rgba<u8>,
+    ) -> Rgba<u8> {
+        let mut best = (0, background);
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let p = *img.get_pixel(x, y);
+                let d = distance(p, background);
+                if d > best.0 {
+                    best = (d, p);
+                }
+            }
+        }
+        best.1
+    }
+
+    fn hex(p: Rgba<u8>) -> String {
+        format!("#{:02x}{:02x}{:02x}", p[0], p[1], p[2])
+    }
+
+    // ---- Checks ----
+
+    /// Clicking the sidebar's "…" button opens its menu.
+    fn sidebar_more_menu() {
+        let mut s = open((ThemeChoice::Mocha, WindowAppearance::Dark), |_| {});
+        let before = shot(&mut s, "sidebar-closed", None);
+        click(&mut s, "sidebar-more");
+        let after = shot(&mut s, "sidebar-more-menu", None);
+        assert!(
+            changed(&before, &after) > 1000,
+            "clicking the \"…\" button changed nothing"
+        );
+    }
+
+    /// On the highlighted menu row the shortcut (⌘N) is drawn in the row's
+    /// text colour, not the muted grey that is too faint on the accent
+    /// (the "Zinne patch" in vendor/gpui-component's popup menu).
+    fn menu_shortcut_matches_highlighted_row() {
+        for (name, choice, appearance) in THEMES {
+            let mut s = open((choice, appearance), |_| {});
+            click(&mut s, "sidebar-more");
+            keys(&mut s, "down");
+            let menu = find(&mut s, "popup-menu").expect("menu open").bounds();
+            let img = shot(&mut s, &format!("menu-highlight-{name}"), None);
+            let (x0, y0, x1, y1) = px_box(menu);
+            let menu_bg = *img.get_pixel(x0 + 6, y0 + 6);
+
+            // The highlighted row: the first run of rows whose left edge,
+            // just inside the menu, isn't the menu background.
+            let probe = x0 + 8;
+            let mut rows = (y0 + 4..y1 - 4)
+                .skip_while(|&y| distance(*img.get_pixel(probe, y), menu_bg) < 12)
+                .take_while(|&y| distance(*img.get_pixel(probe, y), menu_bg) >= 12);
+            let top = rows.next().expect("a highlighted row");
+            let bottom = rows.last().unwrap_or(top) + 1;
+            assert!(
+                bottom - top > 20,
+                "highlight band too thin: {top}..{bottom}"
+            );
+            let row_bg = *img.get_pixel(probe, (top + bottom) / 2);
+
+            let w = x1 - x0;
+            let label = ink(&img, (x0 + 8, top, x0 + w / 2, bottom), row_bg);
+            let key = ink(&img, (x1 - w / 4, top, x1 - 8, bottom), row_bg);
+            println!(
+                "  {name}: row {} label {} shortcut {}",
+                hex(row_bg),
+                hex(label),
+                hex(key)
+            );
+            assert!(
+                distance(label, key) < 60,
+                "{name}: shortcut {} is not the row's text colour {}",
+                hex(key),
+                hex(label)
+            );
+        }
+    }
+
+    /// The runner over the `auth` folder, finished, with a row clicked.
+    fn runner() {
+        for (name, choice, appearance) in THEMES {
+            let mut s = open((choice, appearance), |_| {});
+            let t = open_runner(&mut s, "auth");
+            click(&mut s, "runner-run");
+            wait_run_done(&mut s, t);
+            assert!(find(&mut s, ("runner-row", 2usize)).is_some(), "three rows");
+            click(&mut s, ("runner-row", 0usize));
+            let img = shot(
+                &mut s,
+                &format!("runner-{name}"),
+                Some(&format!("{name}/runner")),
+            );
+            assert_eq!(
+                img.dimensions(),
+                ((WIDTH * SCALE) as u32, (HEIGHT * SCALE) as u32)
+            );
+        }
+    }
+
+    /// The whole collection run three times over a 3-row CSV, with the
+    /// preview open and a header per iteration.
+    fn runner_data() {
+        for (name, choice, appearance) in THEMES {
+            let mut s = open((choice, appearance), |root| {
+                fs::remove_dir_all(root.join("broken")).unwrap();
+            });
+            let t = open_runner(&mut s, "");
+            let csv = s.dir.path().join("users.csv");
+            fs::write(
+                &csv,
+                "id,email,name\n\
+                 1,ada@example.com,Ada Lovelace\n\
+                 2,grace@example.com,Grace Hopper\n\
+                 3,alan@example.com,Alan Turing\n",
+            )
+            .unwrap();
+            s.cx.update(|cx| s.model.update(cx, |m, cx| m.set_run_data(t, Some(csv), cx)));
+            settle(&mut s);
+            click(&mut s, "runner-data-preview-toggle");
+            assert!(
+                find(&mut s, ("runner-data-preview-row", 2usize)).is_some(),
+                "preview rows"
+            );
+            click(&mut s, "runner-run");
+            wait_run_done(&mut s, t);
+            for ix in 0..3usize {
+                assert!(
+                    find(&mut s, ("runner-iteration", ix)).is_some(),
+                    "iteration header {ix}"
+                );
+            }
+            shot(
+                &mut s,
+                &format!("runner-data-{name}"),
+                Some(&format!("{name}/runner-data")),
+            );
+        }
+    }
+}

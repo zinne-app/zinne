@@ -27,3 +27,10 @@ gpui-kit = { version = "=0.7.3", features = ["tree-sitter", "tree-sitter-javascr
 gpui-kit = { version = "=0.7.3", features = ["test-support"] }
 tempfile = { workspace = true }
 zinne-testserver = { workspace = true }
+image = { version = "0.25", default-features = false, features = ["png"] }
+axum = { workspace = true }
+
+# Real-renderer screenshots; needs the main thread, so no libtest harness.
+[[test]]
+name = "visual"
+harness = false
