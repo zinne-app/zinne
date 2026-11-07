@@ -333,6 +333,7 @@ impl Workspace {
         let engine = Arc::clone(&open.engine);
         let defaults = self.settings().http_settings();
         let limits = self.settings().script_limits();
+        let browser = self.browser.clone();
         let history = self.history_root(c);
 
         let run_id = self.next_run_id();
@@ -356,7 +357,7 @@ impl Workspace {
                 data: data.as_deref(),
                 iterations: options.iterations.max(1),
                 delay: Duration::from_millis(options.delay_ms),
-                browser: None,
+                browser,
             };
             let on_step = |step: StepDone| {
                 // Steps record to the global History only, under their

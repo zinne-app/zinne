@@ -8,6 +8,7 @@ pub mod env_edit;
 pub mod finder;
 pub mod history;
 pub mod json_filter;
+pub mod oauth;
 pub mod openapi;
 pub mod postman;
 pub mod preview;

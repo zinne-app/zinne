@@ -330,6 +330,8 @@ pub struct Workspace {
     session: SessionHistory,
     /// The owner cell of every run in flight, by run id.
     inflight: HashMap<u64, OwnerCell>,
+    /// Opens the authorization URL of an OAuth 2.0 sign-in.
+    pub(crate) browser: Option<zinne_runner::BrowserOpener>,
 }
 
 /// `path` is `ancestor` or lies below it.
@@ -401,6 +403,7 @@ impl Workspace {
             history: None,
             session: SessionHistory::new(),
             inflight: HashMap::new(),
+            browser: None,
         }
     }
 

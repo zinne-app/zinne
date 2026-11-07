@@ -284,6 +284,7 @@ impl Workspace {
         let env_at_send = open.active_env.clone();
         let defaults = self.settings().http_settings();
         let limits = self.settings().script_limits();
+        let browser = self.browser.clone();
 
         self.cancel_run(tab);
         let run_id = self.next_run_id();
@@ -321,7 +322,7 @@ impl Workspace {
                 limits,
                 data: None,
                 iteration: Iteration::default(),
-                browser: None,
+                browser,
             };
             let result = run(input, &runtime, &engine, &defaults, token).await;
             let sent = SendSnapshot {
