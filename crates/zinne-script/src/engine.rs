@@ -445,6 +445,11 @@ impl Sandbox {
                     .map_err(|e| fault(&ctx, origin, e, limits, guard))
             });
             let next = match next {
+                // The bootstrap counts calls too, but a script can replace
+                // `__rc_send_next`: the cap on what is sent holds here.
+                Ok(Some(_)) if bridge.exchanges.borrow().len() >= MAX_SEND_REQUESTS => {
+                    Next::Error(send::limit_text())
+                }
                 Ok(Some(text)) => send::parse_next(&text),
                 Ok(None) => return Ok(()),
                 // The queue can't be read: stop draining it.

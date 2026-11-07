@@ -109,6 +109,11 @@ pub(crate) fn exchange(
 }
 
 /// The console `Warn` for a call that ended in `err`.
+/// The error a call past `MAX_SEND_REQUESTS` gets, as the bootstrap words it.
+pub(crate) fn limit_text() -> String {
+    format!("too many pm.sendRequest calls in one phase (limit {MAX_SEND_REQUESTS})")
+}
+
 pub(crate) fn failed_text(req: Option<&ScriptHttpRequest>, error: &str) -> String {
     match req {
         Some(r) => format!("pm.sendRequest {} {} failed: {error}", r.method, r.url),

@@ -370,6 +370,27 @@ fn limit_is_twenty() {
     assert_eq!(warns(&out), [format!("pm.sendRequest failed: {limit}")]);
 }
 
+/// The limit holds on the host side too: a script that replaces the
+/// bootstrap's queue still gets at most 20 calls sent.
+#[test]
+fn limit_holds_when_the_queue_is_replaced() {
+    let (out, calls) = run("let n = 0;\n\
+         globalThis.__rc_send_next = () => n++ < 25\n\
+           ? JSON.stringify({request: {method: 'GET', url: 'https://a/' + n, headers: [], body: {type: 'none'}}})\n\
+           : null;\n\
+         globalThis.__rc_send_done = (text) => console.log(JSON.parse(text).error || 'sent');");
+    no_failures(&out);
+    assert_eq!(calls.len(), 20);
+    let limit = "too many pm.sendRequest calls in one phase (limit 20)";
+    let warn = format!("pm.sendRequest failed: {limit}");
+    let mut expected = vec!["sent"; 20];
+    for _ in 0..5 {
+        expected.extend([warn.as_str(), limit]);
+    }
+    assert_eq!(texts(&out), expected);
+    assert_eq!(warns(&out), vec![warn.as_str(); 5]);
+}
+
 #[test]
 fn transport_error_reaches_err_and_warns() {
     let (sender, _) = fake(|_| Err(ScriptHttpError::Failed("connect refused".into())));
@@ -556,7 +577,7 @@ fn short_timeout(code: &str, sender: ScriptSender) -> PhaseOutput {
 fn network_wait_is_not_script_time() {
     let out = short_timeout(
         "pm.sendRequest('https://a/x', (e, r) => console.log('got', r.code))",
-        slow(Duration::from_millis(400)),
+        slow(Duration::from_secs(1)),
     );
     no_failures(&out);
     assert_eq!(texts(&out), ["got 200"]);
