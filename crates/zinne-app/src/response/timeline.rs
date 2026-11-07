@@ -73,6 +73,7 @@ pub fn render(result: &RunResult, mask: &SentMask, cx: &App) -> AnyElement {
                                 Err(error) => error.clone(),
                             };
                             v_flex()
+                                .when(ix > 0, |el| el.pt_2())
                                 .child(div().font_family(mono.clone()).child(line(
                                     ("script-request", ix),
                                     mask.text(&format!(

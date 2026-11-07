@@ -44,6 +44,7 @@ mod mac {
     use tempfile::TempDir;
     use zinne_app::actions::keymap;
     use zinne_app::model::{RunnerGlobal, WorkspaceModel};
+    use zinne_app::response::DockTab;
     use zinne_app::shell::Shell;
     use zinne_app::theme::{apply_theme_for, load_themes};
     use zinne_core::collection::RelPath;
@@ -457,12 +458,20 @@ mod mac {
             wait_until(&mut s, "response", |s| {
                 s.cx.update(|cx| matches!(model.read(cx).ws.tab(t).unwrap().run, RunState::Done(_)))
             });
-            // The Timeline tab of the response dock.
+            // The Timeline tab of the docked response dock.
+            let timeline = DockTab::ALL
+                .iter()
+                .position(|t| *t == DockTab::Timeline)
+                .unwrap();
             s.cx.update_window(s.window, |_, window, cx| {
-                window.within("dock-tabs").click(3usize, cx)
+                window.within("dock-tabs").click(timeline, cx)
             })
             .unwrap();
-            settle(&mut s);
+            // Let the tab indicator's spring come to rest under Timeline.
+            for _ in 0..3 {
+                s.cx.advance_clock(Duration::from_secs(1));
+                settle(&mut s);
+            }
             assert!(find(&mut s, ("script-request", 1usize)).is_some(), "rows");
             shot(&mut s, &format!("timeline-script-requests-{name}"), None);
         }
