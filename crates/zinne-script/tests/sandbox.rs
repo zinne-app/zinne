@@ -28,6 +28,7 @@ fn input(scripts: Vec<Script>) -> PhaseInput {
         limits: Limits::default(),
         cancelled: never(),
         iteration: Iteration::default(),
+        sender: None,
     }
 }
 

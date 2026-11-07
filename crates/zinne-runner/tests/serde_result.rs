@@ -7,7 +7,9 @@ use serde_json::json;
 use zinne_core::model::AssertOp;
 use zinne_core::runtime::{RuntimeOp, RuntimeScope};
 use zinne_http::{HttpError, HttpResponse, PreparedBody, PreparedRequest, RedirectHop};
-use zinne_runner::{AssertResult, CaptureResult, RunError, RunResult};
+use zinne_runner::{
+    AssertResult, CaptureResult, ExchangeStatus, RunError, RunResult, ScriptExchange,
+};
 use zinne_script::{
     ConsoleEntry, ConsoleLevel, FailureKind, Phase, ScriptFailure, ScriptReport, TestOutcome,
     TestResult,
@@ -74,6 +76,28 @@ fn full_result() -> RunResult {
                 text: "hi".into(),
             }],
             console_dropped: 0,
+            requests: vec![
+                ScriptExchange {
+                    phase: Phase::Pre,
+                    origin: "collection".into(),
+                    method: "POST".into(),
+                    url: "http://x.test/token".into(),
+                    headers: vec![("Authorization".into(), zinne_runner::REDACTED.into())],
+                    outcome: Ok(ExchangeStatus {
+                        status: 200,
+                        reason: "OK".into(),
+                        elapsed: Duration::from_millis(5),
+                    }),
+                },
+                ScriptExchange {
+                    phase: Phase::Pre,
+                    origin: "request".into(),
+                    method: "GET".into(),
+                    url: "http://x.test/b".into(),
+                    headers: vec![],
+                    outcome: Err("connect refused".into()),
+                },
+            ],
         },
         runtime_ops: vec![],
         secret_values: vec![],
@@ -112,6 +136,14 @@ fn error_result_round_trips() {
     r.response = Err(RunError::Http(HttpError::Cancelled));
     let json = serde_json::to_string(&r).unwrap();
     assert_eq!(serde_json::from_str::<RunResult>(&json).unwrap(), r);
+}
+
+#[test]
+fn json_without_script_requests_still_deserializes() {
+    let mut v = serde_json::to_value(full_result()).unwrap();
+    v["scripts"].as_object_mut().unwrap().remove("requests");
+    let back: RunResult = serde_json::from_value(v).unwrap();
+    assert!(back.scripts.requests.is_empty());
 }
 
 #[test]

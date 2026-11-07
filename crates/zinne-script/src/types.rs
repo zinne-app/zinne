@@ -20,6 +20,11 @@ pub const MAX_STACK_BYTES: usize = 512 * 1024;
 pub const MAX_CONSOLE_ENTRIES: usize = 5_000;
 pub const MAX_ENTRY_BYTES: usize = 64 * 1024;
 pub const MAX_CONSOLE_BYTES: usize = 1024 * 1024;
+/// `pm.sendRequest` calls per phase; later calls get `err` and aren't sent.
+pub const MAX_SEND_REQUESTS: usize = 20;
+/// What a `ScriptExchange` shows for `Authorization`, `Proxy-Authorization`
+/// and `Cookie` values; equals `zinne_workspace::sent_mask::MASK`.
+pub const REDACTED: &str = "••••••";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
@@ -55,6 +60,65 @@ pub struct ScriptResponse {
     pub reason: String,
     pub headers: Vec<(String, String)>,
     pub body: bytes::Bytes,
+    pub elapsed: Duration,
+}
+
+/// A `pm.sendRequest` call, normalised and with `{{var}}`s resolved.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScriptHttpRequest {
+    /// Upper-case.
+    pub method: String,
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+    pub body: ScriptBody,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ScriptBody {
+    None,
+    Text(String),
+    /// `application/x-www-form-urlencoded` fields.
+    Form(Vec<(String, String)>),
+    /// Text parts of a `multipart/form-data` body.
+    Multipart(Vec<(String, String)>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScriptHttpResponse {
+    pub status: u16,
+    pub reason: String,
+    pub headers: Vec<(String, String)>,
+    pub body: bytes::Bytes,
+    pub elapsed: Duration,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ScriptHttpError {
+    Cancelled,
+    /// The transport error's text, handed to the callback as `err.message`.
+    Failed(String),
+}
+
+/// Sends one script call, blocking until it is answered or fails.
+pub type ScriptSender =
+    Arc<dyn Fn(ScriptHttpRequest) -> Result<ScriptHttpResponse, ScriptHttpError> + Send + Sync>;
+
+/// One script call as the user sees it afterwards (Timeline, history).
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ScriptExchange {
+    pub phase: Phase,
+    pub origin: String,
+    pub method: String,
+    pub url: String,
+    /// Auth and cookie header values are `REDACTED`.
+    pub headers: Vec<(String, String)>,
+    pub outcome: Result<ExchangeStatus, String>,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ExchangeStatus {
+    pub status: u16,
+    pub reason: String,
     pub elapsed: Duration,
 }
 
@@ -192,6 +256,8 @@ pub struct PhaseInput {
     pub limits: Limits,
     pub cancelled: CancelCheck,
     pub iteration: Iteration,
+    /// How `pm.sendRequest` reaches the network; `None` makes it throw.
+    pub sender: Option<ScriptSender>,
 }
 
 /// What `pm.setNextRequest` asked for: a request by name, or `null` to stop.
@@ -214,6 +280,8 @@ pub struct PhaseOutput {
     pub cancelled: bool,
     /// The last `pm.setNextRequest` call this phase; `None` when not called.
     pub next_request: Option<NextRequest>,
+    /// This phase's `pm.sendRequest` calls that reached the sender, in order.
+    pub exchanges: Vec<ScriptExchange>,
 }
 
 /// The `Warn` entry text after `n` console messages were dropped (R8).
@@ -221,7 +289,7 @@ pub(crate) fn dropped_text(n: usize) -> String {
     format!("… {n} more console messages dropped")
 }
 
-/// The three result lists of a run, concatenated phase after phase.
+/// The result lists of a run, concatenated phase after phase.
 /// The console keeps the R8 limits for the whole run.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ScriptReport {
@@ -231,12 +299,16 @@ pub struct ScriptReport {
     /// Console messages dropped so far in the run. When non-zero, the last
     /// `console` entry is the one `Warn` that says so.
     pub console_dropped: usize,
+    /// The `pm.sendRequest` calls of both phases.
+    #[serde(default)]
+    pub requests: Vec<ScriptExchange>,
 }
 
 impl ScriptReport {
     pub fn absorb(&mut self, out: &PhaseOutput) {
         self.tests.extend_from_slice(&out.tests);
         self.failures.extend_from_slice(&out.failures);
+        self.requests.extend_from_slice(&out.exchanges);
 
         // Both the phase's and our own trailing Warn are rebuilt as one.
         let mut entries = out.console.as_slice();

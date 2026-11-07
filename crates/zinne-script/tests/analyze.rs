@@ -126,6 +126,7 @@ fn supported_paths_exist() {
             limits: Limits::default(),
             cancelled: Arc::new(|| false),
             iteration: Iteration::default(),
+            sender: None,
         });
         assert!(out.failures.is_empty(), "{:?}", out.failures);
         assert_eq!(out.tests.len(), paths.len());
@@ -167,6 +168,7 @@ fn supported_covers_the_bootstrap() {
         limits: Limits::default(),
         cancelled: Arc::new(|| false),
         iteration: Iteration::default(),
+        sender: None,
     });
     assert!(out.failures.is_empty(), "{:?}", out.failures);
     let paths: Vec<String> = serde_json::from_str(&out.tests[0].name).unwrap();

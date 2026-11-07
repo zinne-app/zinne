@@ -23,6 +23,8 @@ pub(crate) struct Bridge {
     tests: RefCell<Vec<TestResult>>,
     ops: RefCell<Vec<VarOp>>,
     next: RefCell<Option<NextRequest>>,
+    /// `pm.sendRequest` calls handed to the sender, in order.
+    pub(crate) exchanges: RefCell<Vec<ScriptExchange>>,
     /// Crosses into JS only on the first `__rc_body()` call (lazy body).
     body: bytes::Bytes,
     /// The request as the bootstrap received it, and the one it started from.
@@ -38,6 +40,7 @@ impl Bridge {
             tests: RefCell::new(Vec::new()),
             ops: RefCell::new(Vec::new()),
             next: RefCell::new(None),
+            exchanges: RefCell::new(Vec::new()),
             body: input
                 .response
                 .as_ref()
@@ -48,7 +51,8 @@ impl Bridge {
         }
     }
 
-    /// The one JSON string the bootstrap parses: `{phase, requestName, request, response, vars, iteration}`.
+    /// The one JSON string the bootstrap parses:
+    /// `{phase, requestName, request, response, vars, iteration, canSend, sendLimit}`.
     pub(crate) fn input_json(&self, input: &PhaseInput) -> String {
         let phase = match input.phase {
             Phase::Pre => "pre",
@@ -61,6 +65,8 @@ impl Bridge {
             "response": input.response.as_ref().map(response_json),
             "vars": vars_json(&input.vars),
             "iteration": {"index": input.iteration.index, "count": input.iteration.count},
+            "canSend": input.sender.is_some(),
+            "sendLimit": MAX_SEND_REQUESTS,
         })
         .to_string()
     }
@@ -99,8 +105,24 @@ impl Bridge {
         Some(apply_request(&self.request, request))
     }
 
-    pub(crate) fn finish(&self) -> (Vec<TestResult>, Vec<VarOp>, Option<NextRequest>) {
-        (self.tests.take(), self.ops.take(), self.next.take())
+    pub(crate) fn phase(&self) -> Phase {
+        self.phase
+    }
+
+    pub(crate) fn finish(
+        &self,
+    ) -> (
+        Vec<TestResult>,
+        Vec<VarOp>,
+        Option<NextRequest>,
+        Vec<ScriptExchange>,
+    ) {
+        (
+            self.tests.take(),
+            self.ops.take(),
+            self.next.take(),
+            self.exchanges.take(),
+        )
     }
 }
 
@@ -213,7 +235,7 @@ fn request_json(r: &Request) -> Json {
     })
 }
 
-fn response_json(r: &ScriptResponse) -> Json {
+pub(crate) fn response_json(r: &ScriptResponse) -> Json {
     let headers: Vec<Json> = r
         .headers
         .iter()

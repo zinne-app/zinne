@@ -18,6 +18,7 @@ fn input(code: &str) -> PhaseInput {
         limits: Limits::default(),
         cancelled: Arc::new(|| false),
         iteration: Iteration::default(),
+        sender: None,
     }
 }
 

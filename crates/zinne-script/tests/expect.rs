@@ -55,6 +55,7 @@ fn run_table(res: Option<ScriptResponse>, rows: &[(&str, Expect)]) {
         limits: Limits::default(),
         cancelled: Arc::new(|| false),
         iteration: Iteration::default(),
+        sender: None,
     });
     assert!(out.failures.is_empty(), "{:?}", out.failures);
     assert_eq!(out.tests.len(), rows.len());

@@ -16,6 +16,7 @@ use zinne_core::model::Request;
 
 use crate::bridge::{self, Bridge};
 use crate::crypto;
+use crate::send::{self, Next};
 use crate::types::*;
 
 const BOOTSTRAP: &str = include_str!("../js/bootstrap.js");
@@ -342,10 +343,18 @@ impl Sandbox {
         })
     }
 
-    /// Run one script, then its promise jobs, each under a fresh deadline.
-    /// Returns its failures: a thrown error, then unhandled rejections; or
-    /// the one failure that ends the phase.
-    fn run(&self, script: &Script, limits: Limits, guard: &Guard) -> Vec<(FailureKind, String)> {
+    /// Run one script, then its promise jobs, each under a fresh deadline,
+    /// then its queued `pm.sendRequest` calls (§4.3). Returns its failures:
+    /// thrown errors, then unhandled rejections; or the one failure that
+    /// ends the phase.
+    fn run(
+        &self,
+        script: &Script,
+        limits: Limits,
+        guard: &Guard,
+        sender: Option<&ScriptSender>,
+        bridge: &Bridge,
+    ) -> Vec<(FailureKind, String)> {
         guard.arm(limits.timeout);
         let evaluated = self.context.with(|ctx| {
             let source = format!("{WRAP_START}{}{WRAP_END}", script.code);
@@ -368,6 +377,11 @@ impl Sandbox {
             }
             failures.push(e);
         }
+        if let Some(sender) = sender
+            && let Err(e) = self.drain(&script.origin, limits, guard, sender, bridge, &mut failures)
+        {
+            return vec![e];
+        }
         let rejections = std::mem::take(&mut *self.host.rejections.borrow_mut());
         for r in rejections {
             let failure = self.context.with(|ctx| {
@@ -385,6 +399,84 @@ impl Sandbox {
             failures.push(failure);
         }
         failures
+    }
+
+    /// Send the script's queued calls in FIFO order, each followed by its
+    /// callback and the promise jobs it started; calls queued meanwhile join
+    /// the back of the queue. A throwing callback adds a failure to
+    /// `failures` and the rest still run; `Err` ends the phase.
+    fn drain(
+        &self,
+        origin: &str,
+        limits: Limits,
+        guard: &Guard,
+        sender: &ScriptSender,
+        bridge: &Bridge,
+        failures: &mut Vec<(FailureKind, String)>,
+    ) -> Result<(), (FailureKind, String)> {
+        let mut keep = |e: (FailureKind, String)| {
+            if e.0 != FailureKind::Error {
+                return Err(e);
+            }
+            failures.push(e);
+            Ok(())
+        };
+        loop {
+            if guard.should_stop() {
+                return Err(stop_fault(limits, guard).expect("stop reason is set"));
+            }
+            let next = self.context.with(|ctx| {
+                ctx.globals()
+                    .get::<_, Function>("__rc_send_next")
+                    .and_then(|next| next.call::<_, Option<String>>(()))
+                    .map_err(|e| fault(&ctx, origin, e, limits, guard))
+            });
+            let next = match next {
+                Ok(Some(text)) => send::parse_next(&text),
+                Ok(None) => return Ok(()),
+                // The queue can't be read: stop draining it.
+                Err(e) => return keep(e),
+            };
+            let (request, result) = match next {
+                Next::Request(request) => {
+                    let result = match sender(request.clone()) {
+                        Ok(response) => Ok(response),
+                        Err(ScriptHttpError::Failed(e)) => Err(e),
+                        // Task 3 ends the phase here instead.
+                        Err(ScriptHttpError::Cancelled) => Err("cancelled".to_string()),
+                    };
+                    bridge.exchanges.borrow_mut().push(send::exchange(
+                        bridge.phase(),
+                        origin,
+                        &request,
+                        &result,
+                    ));
+                    (Some(request), result)
+                }
+                Next::Error(e) => (None, Err(e)),
+            };
+            if let Err(e) = &result {
+                let text = send::failed_text(request.as_ref(), e);
+                self.host
+                    .console
+                    .borrow_mut()
+                    .push(ConsoleLevel::Warn, text);
+            }
+            let done = send::done_json(&result);
+            drop(result);
+            let called = self.context.with(|ctx| {
+                ctx.globals()
+                    .get::<_, Function>("__rc_send_done")
+                    .and_then(|f| f.call::<_, ()>((done,)))
+                    .map_err(|e| fault(&ctx, origin, e, limits, guard))
+            });
+            if let Err(e) = called {
+                keep(e)?;
+            }
+            if let Err(e) = self.run_jobs(origin, limits, guard) {
+                keep(e)?;
+            }
+        }
     }
 
     /// After a script: read back the request and the legacy tests through
@@ -561,6 +653,7 @@ pub fn run_phase(input: PhaseInput) -> PhaseOutput {
             console_dropped: 0,
             cancelled: false,
             next_request: None,
+            exchanges: Vec::new(),
         };
     }
     let bridge = Rc::new(Bridge::new(&input));
@@ -571,6 +664,7 @@ pub fn run_phase(input: PhaseInput) -> PhaseOutput {
         request,
         limits,
         cancelled,
+        sender,
         ..
     } = input;
     let mut out = PhaseOutput {
@@ -582,6 +676,7 @@ pub fn run_phase(input: PhaseInput) -> PhaseOutput {
         console_dropped: 0,
         cancelled: false,
         next_request: None,
+        exchanges: Vec::new(),
     };
     let failure = |origin: &str, kind, message: String| ScriptFailure {
         phase,
@@ -626,7 +721,7 @@ pub fn run_phase(input: PhaseInput) -> PhaseOutput {
         bridge.origin.borrow_mut().clone_from(&script.origin);
         let results = match &sandbox {
             Some(sandbox) if !cancelled() => {
-                let mut results = sandbox.run(script, limits, &guard);
+                let mut results = sandbox.run(script, limits, &guard, sender.as_ref(), &bridge);
                 // Mutations and `tests[...]` count even when the script threw.
                 if results.iter().all(|(kind, _)| *kind == FailureKind::Error) {
                     match sandbox.take(&bridge, &script.origin, limits, &guard) {
@@ -652,7 +747,7 @@ pub fn run_phase(input: PhaseInput) -> PhaseOutput {
     drop(sandbox);
     out.cancelled = matches!(stopped, Some(Stop::Cancelled));
     (out.console, out.console_dropped) = host.console.borrow_mut().finish();
-    (out.tests, out.ops, out.next_request) = bridge.finish();
+    (out.tests, out.ops, out.next_request, out.exchanges) = bridge.finish();
     out
 }
 

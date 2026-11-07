@@ -7,8 +7,19 @@
 //   __rc_next(name | null)  pm.setNextRequest; null stops the run
 //   __rc_dynamic(name)  a dynamic built-in's value (`$guid`, ...), else undefined
 //   __rc_body()  the response body as text (lossy UTF-8), read once on demand
-// Input: `__rc_input`, one JSON string {phase, requestName, request, response, vars}.
+// Input: `__rc_input`, one JSON string
+//   {phase, requestName, request, response, vars, iteration, canSend, sendLimit}.
 // Output: the host calls `__rc_take()` after each script (at the end).
+// pm.sendRequest: calls are queued here; after each script's promise jobs the
+// host drains the queue, oldest first, until it is empty:
+//   __rc_send_next() -> string | null  pops the oldest call, as
+//     {"request": {method, url, headers: [[k, v]],
+//                  body: {type: "none"|"text"|"form"|"multipart", text?, fields?: [[k, v]]}}}
+//     or {"error": "..."} (invalid, or over the limit); null when empty.
+//   __rc_send_done(json)  json is {"error": "..."} or {"response": {code, status,
+//     headers: [{key, value}], responseTime, responseSize, body}}: calls the
+//     popped call's callback with (err, res), then the host runs promise jobs.
+// `__rc_crypto_env` is handed to crypto.js, which adds `utf8Base64(text)`.
 (function () {
   "use strict";
   const hostConsole = globalThis.__rc_console;
@@ -529,10 +540,10 @@
     if (bodyText === undefined) bodyText = hostBody();
     return bodyText;
   }
-  let response;
-  if (input.response !== null) {
-    const res = input.response;
-    response = {
+  // `pm.response`, and the `res` of a `pm.sendRequest` callback. `res` is
+  // the host's response JSON; `text()` returns the body.
+  function makeResponse(res, text, name) {
+    return {
       code: res.code,
       status: res.status,
       responseTime: res.responseTime,
@@ -540,14 +551,14 @@
       headers: propertyList(() => res.headers, {
         header: true,
         guard() {
-          throw new TypeError("pm.response.headers is read-only");
+          throw new TypeError(name + ".headers is read-only");
         },
       }),
-      text: responseText,
+      text,
       json() {
-        const text = responseText();
+        const body = text();
         try {
-          return JSON.parse(text);
+          return JSON.parse(body);
         } catch (e) {
           if (e instanceof SyntaxError) throw new JSONError(e.message);
           throw e;
@@ -555,6 +566,122 @@
       },
     };
   }
+  const response = input.response === null ? undefined : makeResponse(input.response, responseText, "pm.response");
+
+  // ---------------------------------------------------------- sendRequest
+  const cryptoEnv = {};
+  globalThis.__rc_crypto_env = cryptoEnv;
+  const sendQueue = [];
+  let sendCount = 0;
+  let sendCallback = null;
+
+  // Postman's `Request` JSON (or a URL) as the host's request, with every
+  // string through `{{var}}` resolution as the script sees it now (§4.1).
+  // Throws on what can't be sent; the callback then gets the error.
+  function sendSpec(arg) {
+    const sub = (v) => variables.replaceIn(v === undefined || v === null ? "" : String(v));
+    if (typeof arg === "string") return { method: "GET", url: sub(arg), headers: [], body: { type: "none" } };
+    if (arg === null || typeof arg !== "object") throw new TypeError("the request must be a URL or a request object");
+    let url = arg.url;
+    if (url !== null && typeof url === "object") url = url.raw;
+    url = typeof url === "string" ? sub(url) : "";
+    if (url.trim() === "") throw new TypeError("the request has no URL");
+    const method = arg.method === undefined || arg.method === null ? "GET" : sub(arg.method).toUpperCase();
+    if (!/^[!#$%&'*+.^_`|~0-9A-Z-]+$/.test(method)) throw new TypeError("invalid method " + JSON.stringify(method));
+
+    let headers = [];
+    const h = arg.header;
+    if (Array.isArray(h)) {
+      for (const item of h) {
+        const m = memberOf(item, true);
+        if (!m.disabled) headers.push([sub(m.key), sub(m.value)]);
+      }
+    } else if (h !== null && typeof h === "object") {
+      for (const k of Object.keys(h)) headers.push([sub(k), sub(h[k])]);
+    }
+    const hasHeader = (name) => headers.some((x) => x[0].toLowerCase() === name);
+    const fields = (list, file) =>
+      (Array.isArray(list) ? list : [])
+        .filter((m) => m !== null && typeof m === "object" && m.disabled !== true)
+        .map((m) => {
+          if (file && m.type === "file") throw new TypeError("file parts in formdata are not supported");
+          return [sub(m.key), sub(m.value)];
+        });
+
+    let body = { type: "none" };
+    const b = arg.body;
+    const mode = b !== null && typeof b === "object" ? b.mode : undefined;
+    if (mode === "raw") {
+      body = { type: "text", text: sub(b.raw) };
+      const language = b.options && b.options.raw && b.options.raw.language;
+      if (language === "json" && !hasHeader("content-type")) headers.push(["Content-Type", "application/json"]);
+    } else if (mode === "urlencoded") {
+      body = { type: "form", fields: fields(b.urlencoded, false) };
+      if (!hasHeader("content-type")) headers.push(["Content-Type", "application/x-www-form-urlencoded"]);
+    } else if (mode === "formdata") {
+      body = { type: "multipart", fields: fields(b.formdata, true) };
+    } else if (mode !== undefined && mode !== null) {
+      throw new TypeError("body mode " + JSON.stringify(String(mode)) + " is not supported");
+    }
+
+    const auth = arg.auth;
+    const type = auth !== null && typeof auth === "object" ? auth.type : undefined;
+    const authValue = (key) => {
+      const list = Array.isArray(auth[type]) ? auth[type] : [];
+      const m = list.find((x) => x !== null && typeof x === "object" && x.key === key);
+      return m === undefined ? "" : sub(m.value);
+    };
+    let authorization;
+    if (type === "basic") {
+      authorization = "Basic " + cryptoEnv.utf8Base64(authValue("username") + ":" + authValue("password"));
+    } else if (type === "bearer") {
+      authorization = "Bearer " + authValue("token");
+    } else if (type !== undefined && type !== null && type !== "noauth") {
+      throw new TypeError("auth type " + JSON.stringify(String(type)) + " is not supported");
+    }
+    if (authorization !== undefined) {
+      headers = headers.filter((x) => x[0].toLowerCase() !== "authorization");
+      headers.push(["Authorization", authorization]);
+    }
+    return { method, url, headers, body };
+  }
+
+  function sendRequest(arg, callback) {
+    if (!input.canSend) throw new Error("pm.sendRequest is not available here");
+    if (typeof callback !== "function") {
+      throw new TypeError("pm.sendRequest needs a callback (the Promise form is not supported)");
+    }
+    sendCount++;
+    let call;
+    if (sendCount > input.sendLimit) {
+      call = { error: "too many pm.sendRequest calls in one phase (limit " + input.sendLimit + ")" };
+    } else {
+      try {
+        call = { request: sendSpec(arg) };
+      } catch (e) {
+        call = { error: e instanceof Error ? e.message : String(e) };
+      }
+    }
+    sendQueue.push({ call, callback });
+  }
+
+  globalThis.__rc_send_next = function () {
+    const next = sendQueue.shift();
+    if (next === undefined) return null;
+    sendCallback = next.callback;
+    return JSON.stringify(next.call);
+  };
+  globalThis.__rc_send_done = function (text) {
+    const done = JSON.parse(text);
+    const callback = sendCallback;
+    sendCallback = null;
+    if (done.error !== undefined) {
+      callback(new Error(done.error), null);
+    } else {
+      const res = done.response;
+      callback(null, makeResponse(res, () => res.body, "response"));
+    }
+  };
 
   // ---------------------------------------------------------------- tests
   function failureMessage(e) {
@@ -630,9 +757,7 @@
     request,
     response,
     setNextRequest,
-    sendRequest() {
-      throw new Error("pm.sendRequest is not supported (no network access from scripts)");
-    },
+    sendRequest,
   };
   globalThis.pm = pm;
   // Handed to expect.js, which the engine evaluates next (and which removes it).

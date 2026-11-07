@@ -299,6 +299,7 @@ pub async fn run(
             limits: input.limits,
             cancelled: Arc::clone(&cancelled),
             iteration: input.iteration,
+            sender: None,
         })
         .await;
         match out {
@@ -355,6 +356,7 @@ pub async fn run(
             limits: input.limits,
             cancelled,
             iteration: input.iteration,
+            sender: None,
         })
         .await;
         match out {

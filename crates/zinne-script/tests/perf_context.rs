@@ -22,6 +22,7 @@ fn context_creation_perf() {
         limits: Limits::default(),
         cancelled: Arc::new(|| false),
         iteration: Iteration::default(),
+        sender: None,
     };
     // Warm up: first runtime in the process.
     for _ in 0..5 {

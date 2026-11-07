@@ -96,6 +96,7 @@ fn input(phase: Phase, code: &str, request: Request, vars: Vars) -> PhaseInput {
         limits: Limits::default(),
         cancelled: Arc::new(|| false),
         iteration: Iteration::default(),
+        sender: None,
     }
 }
 
@@ -744,7 +745,7 @@ fn pm_api_table() {
         .console(&["true false"]),
         // --- Unsupported ---
         Row::new("pm.sendRequest throws", "pm.sendRequest('https://x', () => {})").fails(&[
-            "Error: pm.sendRequest is not supported (no network access from scripts)",
+            "Error: pm.sendRequest is not available here",
         ]),
     ];
     for row in rows {

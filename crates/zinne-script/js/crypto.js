@@ -1,10 +1,14 @@
 // `btoa`, `atob` and a CryptoJS subset (enc.Utf8/Latin1/Hex/Base64, SHA256,
 // SHA1, MD5, HmacSHA256, HmacSHA1). Evaluated by the engine after expect.js.
+// Takes `__rc_crypto_env` from the bootstrap and adds `utf8Base64` to it.
 // The digests run in Rust through `__rc_hash(alg, msgHex, keyHex | undefined)`.
 (function () {
   "use strict";
   const hostHash = globalThis.__rc_hash;
   delete globalThis.__rc_hash;
+  // Shared with the bootstrap, for `pm.sendRequest`'s basic auth.
+  const env = globalThis.__rc_crypto_env;
+  delete globalThis.__rc_crypto_env;
 
   const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
@@ -192,6 +196,8 @@
       return new WordArray(hexDecode(hex));
     };
   }
+
+  env.utf8Base64 = (text) => base64Encode(utf8Bytes(String(text)));
 
   globalThis.btoa = function btoa(data) {
     return base64Encode(latin1Bytes(String(data)));

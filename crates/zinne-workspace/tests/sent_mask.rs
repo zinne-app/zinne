@@ -242,3 +242,8 @@ fn self_overlapping_secret_masks_the_whole_run() {
     let mask = SentMask::default().with_values(&["aaa".to_string()]);
     assert_eq!(mask.text("x aaaa y"), format!("x {MASK} y"));
 }
+
+#[test]
+fn script_exchanges_redact_with_the_same_mask() {
+    assert_eq!(zinne_runner::REDACTED, MASK);
+}
