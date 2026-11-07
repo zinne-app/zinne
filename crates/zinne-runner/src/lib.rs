@@ -12,7 +12,10 @@ pub use capture::{CaptureResult, capture};
 pub use collection_run::{
     CollectionRunEnd, CollectionRunInput, IterationStop, RunEndReason, StepDone, run_collection,
 };
-pub use oauth::{TOKEN_ORIGIN, clear_token_cache};
+pub use oauth::{
+    REFRESH_ORIGIN, TOKEN_ORIGIN, TokenStatus, clear_token, clear_token_cache, token_generation,
+    token_status,
+};
 pub use prepare::{PrepareError, Prepared, prepare};
 pub use response_view::ResponseView;
 pub use run::{RunError, RunInput, RunResult, apply_captures, run, step_passed};

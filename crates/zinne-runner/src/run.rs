@@ -353,7 +353,7 @@ pub async fn run(
             .iter()
             .any(|(n, _)| n.eq_ignore_ascii_case("authorization"))
     {
-        if !matches!(o.grant, OAuth2Grant::ClientCredentials) {
+        if matches!(o.grant, OAuth2Grant::AuthorizationCode { .. }) {
             let e = RunError::Auth(format!(
                 "OAuth 2.0 {} grant isn't supported yet",
                 o.grant.id()
@@ -361,7 +361,7 @@ pub async fn run(
             return st.finish(unresolved, None, Err(e), Vec::new(), Vec::new());
         }
         let key = oauth::Resolved::new(o, &st.vars(c, env), &mut unresolved);
-        // The client secret is masked like any secret, wherever it shows.
+        // The client secret and password are masked like any secret.
         for s in key.secrets() {
             if !st.secret_values.iter().any(|v| v == s) {
                 st.secret_values.push(s.to_string());
@@ -377,18 +377,20 @@ pub async fn run(
         .await;
         match fetched {
             Ok(f) => {
-                st.report.requests.extend(f.exchange);
+                st.report.requests.extend(f.exchanges);
                 request
                     .headers
                     .push(("Authorization".into(), format!("Bearer {}", f.token)));
-                // The token is a secret: masked by value everywhere.
-                if !st.secret_values.contains(&f.token) {
-                    st.secret_values.push(f.token);
+                // The tokens are secrets: masked by value everywhere.
+                for s in std::iter::once(f.token).chain(f.secrets) {
+                    if !st.secret_values.contains(&s) {
+                        st.secret_values.push(s);
+                    }
                 }
                 oauth_key = Some(key);
             }
             Err(failed) => {
-                st.report.requests.extend(failed.exchange);
+                st.report.requests.extend(failed.exchanges);
                 return st.finish(unresolved, None, Err(failed.error), Vec::new(), Vec::new());
             }
         }
@@ -403,7 +405,8 @@ pub async fn run(
         }
     };
 
-    // A refused token is dropped, so the next send fetches a fresh one.
+    // A refused access token is dropped, so the next send refreshes it or
+    // fetches a fresh one.
     if resp.status == 401
         && let Some(key) = &oauth_key
     {

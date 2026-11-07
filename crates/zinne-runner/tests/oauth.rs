@@ -1,16 +1,21 @@
-//! OAuth 2.0 client credentials against the test server's `/token`
-//! (client `id`, secret `secret`, Basic client auth, token `tok-123`).
+//! OAuth 2.0 against the test server's `/token`: client credentials (client
+//! `id`, secret `secret`, Basic client auth, token `tok-123`), the password
+//! grant (`alice` / `pw`) and refresh tokens.
 
 use std::fs;
 use std::path::Path;
+use std::time::Duration;
 
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 use zinne_core::collection::{Collection, RelPath};
+use zinne_core::model::{Auth, OAuth2};
 use zinne_core::runtime::RuntimeVars;
+use zinne_core::vars::VarContext;
 use zinne_http::{HttpEngine, HttpSettings, ProxySetting};
 use zinne_runner::{
-    ExchangeStatus, Iteration, Limits, REDACTED, RunError, RunInput, RunResult, TOKEN_ORIGIN, run,
+    ExchangeStatus, Iteration, Limits, REDACTED, REFRESH_ORIGIN, RunError, RunInput, RunResult,
+    TOKEN_ORIGIN, TokenStatus, run, token_status,
 };
 
 fn write(root: &Path, rel: &str, text: &str) {
@@ -49,6 +54,10 @@ fn collection(
 }
 
 async fn send(c: &Collection, rel: &str) -> RunResult {
+    send_in(c, rel, "local").await
+}
+
+async fn send_in(c: &Collection, rel: &str, env: &str) -> RunResult {
     let loc = RelPath::from(rel);
     let request = c.request(&loc).expect("request loaded").clone();
     let s = HttpSettings {
@@ -61,7 +70,7 @@ async fn send(c: &Collection, rel: &str) -> RunResult {
             collection: c,
             location: &loc,
             request: &request,
-            env: Some("local"),
+            env: Some(env),
             limits: Limits::default(),
             data: None,
             iteration: Iteration::default(),
@@ -213,4 +222,196 @@ async fn empty_token_url_is_an_auth_error() {
     let r = send(&c, "r.toml").await;
     assert!(matches!(&r.response, Err(RunError::Auth(m)) if m.contains("token URL")));
     assert_eq!(token_calls(&r), 0);
+}
+
+/// A password-grant request for `alice` / `pw`, its token URL suffixed with
+/// `token_query` (such as `?expires_in=1`).
+fn password_request(path: &str, token_query: &str, scope: &str) -> String {
+    request(
+        path,
+        &format!(
+            "grant = \"password\"\nusername = \"alice\"\npassword = \"pw\"\nscope = \"{scope}\"\n"
+        ),
+    )
+    .replace("/token\"", &format!("/token{token_query}\""))
+}
+
+fn origins(r: &RunResult) -> Vec<&str> {
+    r.scripts
+        .requests
+        .iter()
+        .map(|x| x.origin.as_str())
+        .collect()
+}
+
+fn oauth_of(c: &Collection, rel: &str) -> OAuth2 {
+    match &c.request(&RelPath::from(rel)).unwrap().auth {
+        Auth::OAuth2(o) => o.clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+fn status(c: &Collection, rel: &str, env: &str) -> TokenStatus {
+    let rt = RuntimeVars::default();
+    token_status(&oauth_of(c, rel), &VarContext::new(c, Some(env), &rt))
+}
+
+/// Just past a 1 s token's refresh point (its margin is half its life).
+async fn outlive_short_token() {
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+}
+
+#[tokio::test]
+async fn password_grant_sends_with_bearer() {
+    let srv = zinne_testserver::spawn().await;
+    let text = password_request("/echo", "", "");
+    let (_d, c) = collection(&srv.base_url, "secret", &[("r.toml", &text)]);
+    assert_eq!(status(&c, "r.toml", "local"), TokenStatus::None);
+    let r = send(&c, "r.toml").await;
+    assert!(echoed_auth(&r).starts_with("Bearer tok-pw-"), "{r:?}");
+    assert_eq!(origins(&r), [TOKEN_ORIGIN]);
+    assert!(matches!(
+        status(&c, "r.toml", "local"),
+        TokenStatus::Held {
+            expires_in: Some(_),
+            refresh_token: true
+        }
+    ));
+}
+
+#[tokio::test]
+async fn expired_token_is_refreshed() {
+    let srv = zinne_testserver::spawn().await;
+    let text = password_request("/echo", "?expires_in=1", "");
+    let (_d, c) = collection(&srv.base_url, "secret", &[("r.toml", &text)]);
+    let first = send(&c, "r.toml").await;
+    assert_eq!(origins(&first), [TOKEN_ORIGIN]);
+    outlive_short_token().await;
+    assert_eq!(status(&c, "r.toml", "local"), TokenStatus::RefreshOnly);
+    let second = send(&c, "r.toml").await;
+    assert_eq!(origins(&second), [REFRESH_ORIGIN]);
+    assert!(echoed_auth(&second).starts_with("Bearer tok-rf-"));
+}
+
+#[tokio::test]
+async fn refresh_rotation_keeps_new_refresh_token() {
+    let srv = zinne_testserver::spawn().await;
+    // `scope = rotate`: the server issues `ref-2`, which refreshes to `ref-3`.
+    let text = password_request("/echo", "?expires_in=1", "rotate");
+    let (_d, c) = collection(&srv.base_url, "secret", &[("r.toml", &text)]);
+    let first = send(&c, "r.toml").await;
+    assert_eq!(origins(&first), [TOKEN_ORIGIN]);
+    outlive_short_token().await;
+    let second = send(&c, "r.toml").await;
+    assert_eq!(origins(&second), [REFRESH_ORIGIN]);
+    assert!(echoed_auth(&second).starts_with("Bearer tok-rf-"));
+    assert!(matches!(
+        second.scripts.requests[0].outcome,
+        Ok(ExchangeStatus { status: 200, .. })
+    ));
+    // The rotated `ref-3` is refused, so the full grant runs again.
+    outlive_short_token().await;
+    let third = send(&c, "r.toml").await;
+    assert_eq!(origins(&third), [REFRESH_ORIGIN, TOKEN_ORIGIN]);
+    assert!(matches!(
+        third.scripts.requests[0].outcome,
+        Ok(ExchangeStatus { status: 400, .. })
+    ));
+    assert!(echoed_auth(&third).starts_with("Bearer tok-pw-"));
+    // failed_refresh_falls_back_to_full_grant: a fresh refresh token is held.
+    assert!(matches!(
+        status(&c, "r.toml", "local"),
+        TokenStatus::Held {
+            refresh_token: true,
+            ..
+        }
+    ));
+}
+
+#[tokio::test]
+async fn unauthorized_drops_only_access_token() {
+    let srv = zinne_testserver::spawn().await;
+    let (_d, c) = collection(
+        &srv.base_url,
+        "secret",
+        &[
+            ("denied.toml", &password_request("/status/401", "", "")),
+            ("ok.toml", &password_request("/echo", "", "")),
+        ],
+    );
+    let denied = send(&c, "denied.toml").await;
+    assert_eq!(denied.response.as_ref().unwrap().status, 401);
+    assert_eq!(origins(&denied), [TOKEN_ORIGIN]);
+    assert_eq!(status(&c, "ok.toml", "local"), TokenStatus::RefreshOnly);
+    let next = send(&c, "ok.toml").await;
+    assert_eq!(origins(&next), [REFRESH_ORIGIN]);
+    assert!(echoed_auth(&next).starts_with("Bearer tok-rf-"));
+}
+
+#[tokio::test]
+async fn secrets_are_masked() {
+    let srv = zinne_testserver::spawn().await;
+    let text = password_request("/echo", "?expires_in=1", "");
+    let (_d, c) = collection(&srv.base_url, "secret", &[("r.toml", &text)]);
+    let first = send(&c, "r.toml").await;
+    outlive_short_token().await;
+    let second = send(&c, "r.toml").await;
+    for (r, prefix) in [(&first, "tok-pw-"), (&second, "tok-rf-")] {
+        let access = echoed_auth(r).strip_prefix("Bearer ").unwrap().to_owned();
+        assert!(access.starts_with(prefix), "{access}");
+        for secret in ["pw", "secret", "ref-1", access.as_str()] {
+            assert!(
+                r.secret_values.iter().any(|v| v == secret),
+                "{secret} not among {:?}",
+                r.secret_values
+            );
+        }
+        // Masked as `SentMask` does: by value, everywhere in the result.
+        let mut shown = serde_json::to_string(r).unwrap();
+        assert!(shown.contains(&access), "the echo shows the token");
+        for v in &r.secret_values {
+            shown = shown.replace(v.as_str(), REDACTED);
+        }
+        for secret in ["ref-1", access.as_str()] {
+            assert!(!shown.contains(secret), "{secret} in {shown}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn environments_have_separate_tokens() {
+    let srv = zinne_testserver::spawn().await;
+    let other = format!(
+        "secrets = [\"clientSecret\"]\n\n[vars]\nbaseUrl = \"{}\"\nclientId = \"other\"\n",
+        srv.base_url
+    );
+    let (_d, c) = collection(
+        &srv.base_url,
+        "secret",
+        &[
+            ("r.toml", &password_request("/echo", "", "")),
+            ("environments/other.toml", &other),
+            (
+                ".local/secrets/other.toml",
+                "[vars]\nclientSecret = \"secret\"\n",
+            ),
+        ],
+    );
+    let r = send(&c, "r.toml").await;
+    assert_eq!(origins(&r), [TOKEN_ORIGIN]);
+    assert!(matches!(
+        status(&c, "r.toml", "local"),
+        TokenStatus::Held { .. }
+    ));
+    assert_eq!(status(&c, "r.toml", "other"), TokenStatus::None);
+}
+
+#[tokio::test]
+async fn concurrent_sends_fetch_one_token() {
+    let srv = zinne_testserver::spawn().await;
+    let text = password_request("/echo", "?slow=300", "");
+    let (_d, c) = collection(&srv.base_url, "secret", &[("r.toml", &text)]);
+    let (a, b) = tokio::join!(send(&c, "r.toml"), send(&c, "r.toml"));
+    assert_eq!(token_calls(&a) + token_calls(&b), 1);
+    assert_eq!(echoed_auth(&a), echoed_auth(&b));
 }
