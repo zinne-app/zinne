@@ -15,7 +15,7 @@ use gpui_kit::{
 };
 use zinne_core::inherit::InheritLevel;
 use zinne_core::model::{ApiKeyLocation, Auth, ClientAuth, OAuth2, OAuth2Grant};
-use zinne_runner::TokenStatus;
+use zinne_runner::{DEFAULT_REDIRECT_URI, TokenStatus};
 use zinne_workspace::sent_mask::MASK;
 
 use super::choice::{Choice, label_of};
@@ -59,9 +59,6 @@ const GRANTS: [Choice; 3] = [
     Choice::new("authorization_code", "Authorization code"),
     Choice::new("password", "Password"),
 ];
-
-/// The redirect URI an empty field means (the runner's default).
-const DEFAULT_REDIRECT_URI: &str = "http://127.0.0.1:0/callback";
 
 const CLIENT_SECRET: &str = "Client Secret";
 const PUBLIC_CLIENT_SECRET: &str = "Optional for public clients";

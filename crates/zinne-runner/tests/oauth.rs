@@ -834,3 +834,97 @@ async fn fetch_new_token_masks_its_error() {
     assert!(!message.contains("pw-secret-1"), "{message}");
     assert!(message.contains(REDACTED), "{message}");
 }
+
+/// A browser whose first sign-in waits until the test approves it (its URL
+/// goes to `pending`); any later one is approved at once, as by
+/// [`headless`]. Counts its calls.
+fn gated(
+    calls: &Arc<AtomicUsize>,
+    pending: &Arc<std::sync::Mutex<Option<String>>>,
+) -> BrowserOpener {
+    let calls = Arc::clone(calls);
+    let pending = Arc::clone(pending);
+    let later = headless(&Arc::new(AtomicUsize::new(0)));
+    Arc::new(move |url: &str| {
+        if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+            *pending.lock().unwrap() = Some(url.to_owned());
+            Ok(())
+        } else {
+            later(url)
+        }
+    })
+}
+
+/// Follows an authorization URL to the loopback listener: the user approves.
+async fn approve(url: String) {
+    let engine = HttpEngine::new(settings()).unwrap();
+    let get = PreparedRequest {
+        method: "GET".into(),
+        url,
+        headers: Vec::new(),
+        body: PreparedBody::None,
+        timeout: None,
+        follow_redirects: true,
+        skip_tls_verify: false,
+    };
+    let _ = engine.send(get, CancellationToken::new()).await;
+}
+
+#[tokio::test]
+async fn fetch_new_token_during_a_send_waits_for_its_sign_in() {
+    let srv = zinne_testserver::spawn().await;
+    let (_d, c) = collection(
+        &srv.base_url,
+        "secret",
+        &[("r.toml", &code_request("public", ""))],
+    );
+    let calls = Arc::new(AtomicUsize::new(0));
+    let pending = Arc::new(std::sync::Mutex::new(None));
+    let browser = gated(&calls, &pending);
+    let rt = RuntimeVars::default();
+    let s = settings();
+    let engine = HttpEngine::new(s.clone()).unwrap();
+    let o = oauth_of(&c, "r.toml");
+    let vars = VarContext::new(&c, Some("local"), &rt);
+
+    let signing_in = || async {
+        while status(&c, "r.toml", "local") != TokenStatus::SigningIn {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    let (sent, got, ()) = tokio::join!(
+        send_with(
+            &c,
+            "r.toml",
+            "local",
+            Some(Arc::clone(&browser)),
+            CancellationToken::new()
+        ),
+        async {
+            // Get new token while the send's sign-in is under way.
+            signing_in().await;
+            fetch_new_token(
+                &o,
+                &vars,
+                &engine,
+                &s,
+                Some(Arc::clone(&browser)),
+                CancellationToken::new(),
+            )
+            .await
+        },
+        async {
+            signing_in().await;
+            // Let Get new token reach the flight lock, then approve.
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let url = pending.lock().unwrap().take().expect("browser opened");
+            approve(url).await;
+        },
+    );
+    assert!(matches!(got, Ok(TokenStatus::Held { .. })), "{got:?}");
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "one sign-in");
+    assert!(echoed_auth(&sent).starts_with("Bearer tok-ac-"), "{sent:?}");
+    // Get new token got the send's token: the next send uses it.
+    let next = send_with(&c, "r.toml", "local", None, CancellationToken::new()).await;
+    assert_eq!(echoed_auth(&next), echoed_auth(&sent));
+}

@@ -26,7 +26,9 @@ use zinne_script::{ExchangeStatus, Phase, REDACTED, ScriptExchange};
 use crate::prepare::PrepareError;
 use crate::run::RunError;
 pub(crate) use cache::forget;
-use cache::{Flight, SigningIn, cached, drop_refresh_token, held_refresh_token, store};
+use cache::{
+    Flight, Obtained, SigningIn, cached, drop_refresh_token, held_refresh_token, store, stored,
+};
 pub use cache::{TokenStatus, clear_token, clear_token_cache, token_generation, token_status};
 use loopback::{Listener, SIGN_IN_TIMEOUT, WaitError};
 use request::{client_credentials_request, code_request, password_request, refresh_request};
@@ -44,7 +46,7 @@ pub const REFRESH_ORIGIN: &str = "OAuth 2.0 token refresh";
 pub const AUTHORIZE_ORIGIN: &str = "OAuth 2.0 authorization";
 
 /// The redirect URI an empty one stands for: any free port.
-const DEFAULT_REDIRECT_URI: &str = "http://127.0.0.1:0/callback";
+pub const DEFAULT_REDIRECT_URI: &str = "http://127.0.0.1:0/callback";
 
 const NO_BROWSER: &str = "OAuth 2.0 authorization code needs a browser sign-in, which \
     zinne-cli can't do; use the password or client credentials grant, or set the \
@@ -217,8 +219,9 @@ fn auth_error(message: impl Into<String>) -> RunError {
 }
 
 /// The cached token for `o`, else one from the refresh token, else one from
-/// the full grant; with `fresh`, always the full grant. One fetch per
-/// settings at a time.
+/// the full grant; with `fresh`, the full grant, unless a fetch already
+/// under way for these settings stores a token, which is then used. One
+/// fetch per settings at a time.
 pub(crate) async fn token(
     o: &Resolved,
     via: &Fetch<'_>,
@@ -257,6 +260,10 @@ async fn fetch(
         return Ok(token);
     }
 
+    // What the cache held before waiting: with `fresh`, a token stored while
+    // waiting came from a fetch already running (a send's sign-in), which is
+    // as new as one fetched now.
+    let before = stored(o);
     let flight = Flight::join(o);
     let _turn = tokio::select! {
         turn = flight.lock.lock() => turn,
@@ -264,7 +271,9 @@ async fn fetch(
     };
     // Whoever held the lock may have just fetched one.
     let (token, refresh) = cached(o);
-    if !fresh && let Some(token) = token {
+    if let Some(token) = token
+        && (!fresh || stored(o) != before)
+    {
         return Ok(token);
     }
 
@@ -280,7 +289,7 @@ async fn fetch(
         let request = refresh_request(o, &held, via.timeout, via.skip_tls_verify);
         secrets.push(held);
         match exchange(request, REFRESH_ORIGIN, via, exchanges).await {
-            Ok(answer) => return Ok(keep(o, answer)),
+            Ok(answer) => return Ok(keep(o, answer, Obtained::Refresh)),
             Err(e @ RunError::Http(HttpError::Cancelled)) => return Err(e),
             // Refused or unreadable: the full grant runs instead.
             Err(_) => drop_refresh_token(o),
@@ -309,13 +318,13 @@ async fn fetch(
         }
     };
     let answer = exchange(request, TOKEN_ORIGIN, via, exchanges).await?;
-    Ok(keep(o, answer))
+    Ok(keep(o, answer, Obtained::Grant))
 }
 
 /// Caches `answer` for `o` and returns its access token.
-fn keep(o: &Resolved, answer: Answer) -> String {
+fn keep(o: &Resolved, answer: Answer, from: Obtained) -> String {
     let token = answer.token.clone();
-    store(o, answer);
+    store(o, answer, from);
     token
 }
 

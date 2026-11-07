@@ -13,8 +13,8 @@ pub use collection_run::{
     CollectionRunEnd, CollectionRunInput, IterationStop, RunEndReason, StepDone, run_collection,
 };
 pub use oauth::{
-    AUTHORIZE_ORIGIN, BrowserOpener, REFRESH_ORIGIN, TOKEN_ORIGIN, TokenStatus, clear_token,
-    clear_token_cache, fetch_new_token, token_generation, token_status,
+    AUTHORIZE_ORIGIN, BrowserOpener, DEFAULT_REDIRECT_URI, REFRESH_ORIGIN, TOKEN_ORIGIN,
+    TokenStatus, clear_token, clear_token_cache, fetch_new_token, token_generation, token_status,
 };
 pub use prepare::{PrepareError, Prepared, prepare};
 pub use response_view::ResponseView;
