@@ -135,7 +135,6 @@ fn edge_cases_report() {
     let report = &result.report;
     let label = |k: ReportKind| k.label().to_string();
     let want: Vec<(String, &str)> = vec![
-        (label(ReportKind::UnsupportedScriptCall), "pm.sendRequest"),
         (label(ReportKind::UnsupportedScriptCall), "pm.cookies.get"),
         (label(ReportKind::GraphQlBody), ""),
         (label(ReportKind::MissingFile), ""),

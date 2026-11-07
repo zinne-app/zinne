@@ -13,6 +13,7 @@ pub const SUPPORTED: &[&str] = &[
     "pm.request.*",
     "pm.info.*",
     "pm.setNextRequest",
+    "pm.sendRequest",
     "pm.iterationData.*",
     "data.*",
     "pm.environment.get",
@@ -49,9 +50,28 @@ pub const SUPPORTED: &[&str] = &[
     "postman.setNextRequest",
 ];
 
+/// Supported `CryptoJS` callable paths; a prefix of an entry (`CryptoJS.enc`) is covered too.
+///
+/// `tests/analyze.rs` checks each is a function in the real sandbox.
+pub const CRYPTO_SUPPORTED: &[&str] = &[
+    "CryptoJS.enc.Utf8.parse",
+    "CryptoJS.enc.Utf8.stringify",
+    "CryptoJS.enc.Latin1.parse",
+    "CryptoJS.enc.Latin1.stringify",
+    "CryptoJS.enc.Hex.parse",
+    "CryptoJS.enc.Hex.stringify",
+    "CryptoJS.enc.Base64.parse",
+    "CryptoJS.enc.Base64.stringify",
+    "CryptoJS.SHA256",
+    "CryptoJS.SHA1",
+    "CryptoJS.MD5",
+    "CryptoJS.HmacSHA256",
+    "CryptoJS.HmacSHA1",
+];
+
 /// Bare names that are always flagged (`require` and the timers only as calls).
 const ALWAYS_CALLS: &[&str] = &["require", "setTimeout", "setInterval", "xml2Json"];
-const ALWAYS_NAMES: &[&str] = &["cheerio", "CryptoJS"];
+const ALWAYS_NAMES: &[&str] = &["cheerio"];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UnsupportedCall {
@@ -61,6 +81,11 @@ pub struct UnsupportedCall {
 }
 
 fn is_supported(chain: &str) -> bool {
+    if chain.starts_with("CryptoJS") {
+        return CRYPTO_SUPPORTED
+            .iter()
+            .any(|e| *e == chain || (e.starts_with(chain) && e[chain.len()..].starts_with('.')));
+    }
     SUPPORTED
         .iter()
         .any(|entry| match entry.strip_suffix(".*") {
@@ -162,7 +187,7 @@ pub fn analyze(code: &str) -> Vec<UnsupportedCall> {
                 if member {
                     continue;
                 }
-                if word == "pm" || word == "postman" {
+                if matches!(word.as_str(), "pm" | "postman" | "CryptoJS") {
                     let mut chain = word;
                     loop {
                         let mut j = i;

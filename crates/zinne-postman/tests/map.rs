@@ -962,7 +962,7 @@ fn variables_scripts_settings_and_reports() {
         "item": [
             {"name": "R", "variable": [{"key": "a", "value": "other"}, {"key": "new", "value": "v"}],
              "event": [{"listen": "test", "script": {"exec": [
-                 "pm.sendRequest('x');", "pm.sendRequest('y');", "pm.environment.set('a', 1);"
+                 "pm.cookies.get('x');", "pm.cookies.get('y');", "pm.environment.set('a', 1);"
              ]}}],
              "protocolProfileBehavior": {"followRedirects": false, "strictSSL": false, "maxRedirects": 3},
              "request": {"url": "https://a.test/{{$randomFirstName}}?q={{$guid}}",
@@ -1036,7 +1036,7 @@ fn variables_scripts_settings_and_reports() {
         .iter()
         .find(|i| i.kind == ReportKind::UnsupportedScriptCall)
         .unwrap();
-    assert!(call.message.contains("pm.sendRequest"), "{}", call.message);
+    assert!(call.message.contains("pm.cookies.get"), "{}", call.message);
     // The URL keeps the unknown variable as written.
     assert_eq!(r.request.url, "https://a.test/{{$randomFirstName}}");
 }

@@ -8,6 +8,6 @@ mod engine;
 mod send;
 mod types;
 
-pub use analyze::{SUPPORTED, UnsupportedCall, analyze};
+pub use analyze::{CRYPTO_SUPPORTED, SUPPORTED, UnsupportedCall, analyze};
 pub use engine::run_phase;
 pub use types::*;

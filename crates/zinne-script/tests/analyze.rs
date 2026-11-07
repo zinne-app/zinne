@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use zinne_core::model::Request;
 use zinne_script::{
-    Iteration, Limits, Phase, PhaseInput, SUPPORTED, Script, ScriptResponse, TestOutcome, Vars,
-    analyze, run_phase,
+    CRYPTO_SUPPORTED, Iteration, Limits, Phase, PhaseInput, SUPPORTED, Script, ScriptResponse,
+    TestOutcome, Vars, analyze, run_phase,
 };
 
 fn calls(code: &str) -> Vec<String> {
@@ -18,7 +18,11 @@ fn calls(code: &str) -> Vec<String> {
 #[test]
 fn analyze_table() {
     let rows: &[(&str, &[&str])] = &[
-        ("pm.sendRequest({}, () => {})", &["pm.sendRequest@1"]),
+        ("pm.sendRequest(r, cb)", &[]),
+        ("CryptoJS.enc.Base64.stringify(x)", &[]),
+        ("CryptoJS.SHA256(x).toString()", &[]),
+        ("CryptoJS.AES.encrypt(a, b)", &["CryptoJS.AES.encrypt@1"]),
+        ("const C = CryptoJS", &[]),
         ("pm.cookies.get('a')", &["pm.cookies.get@1"]),
         ("pm.environment.get('a')", &[]),
         ("pm.iterationData.get('x')", &[]),
@@ -48,7 +52,7 @@ fn analyze_table() {
         ("x.require('a'); obj.pm.cookies.get()", &[]),
         (
             "xml2Json(r); cheerio.load(r); CryptoJS.MD5('a')",
-            &["xml2Json@1", "cheerio@1", "CryptoJS@1"],
+            &["xml2Json@1", "cheerio@1"],
         ),
         ("pm?.vault.get('a')", &["pm.vault.get@1"]),
         // Unterminated strings end at the line; later lines stay right.
@@ -141,7 +145,7 @@ fn supported_paths_exist() {
 #[test]
 fn supported_covers_the_bootstrap() {
     // Members the bootstrap defines on purpose but the importer flags.
-    let flagged = ["pm.sendRequest"];
+    let flagged: [&str; 0] = [];
     let code = "const out = [];\n\
         const keys = (n, o) => Object.keys(o).forEach((k) => out.push(n + '.' + k));\n\
         keys('pm', pm);\n\
@@ -184,4 +188,33 @@ fn supported_covers_the_bootstrap() {
         })
         .collect();
     assert!(missing.is_empty(), "not in SUPPORTED: {missing:?}");
+}
+
+#[test]
+fn crypto_supported_exists() {
+    let mut code = String::new();
+    for p in CRYPTO_SUPPORTED {
+        code.push_str(&format!(
+            "pm.test('{p}', () => {{ if (typeof {p} !== 'function') throw new Error(typeof {p}); }});\n"
+        ));
+    }
+    let out = run_phase(PhaseInput {
+        phase: Phase::Pre,
+        scripts: vec![Script {
+            origin: "request".into(),
+            code,
+        }],
+        request: Request::default(),
+        response: None,
+        vars: Vars::default(),
+        limits: Limits::default(),
+        cancelled: Arc::new(|| false),
+        iteration: Iteration::default(),
+        sender: None,
+    });
+    assert!(out.failures.is_empty(), "{:?}", out.failures);
+    assert_eq!(out.tests.len(), CRYPTO_SUPPORTED.len());
+    for t in &out.tests {
+        assert_eq!(t.outcome, TestOutcome::Passed, "{}", t.name);
+    }
 }
