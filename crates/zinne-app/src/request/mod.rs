@@ -668,6 +668,7 @@ impl RequestEditor {
             return;
         };
         let Some(join) = self.model.read(cx).ws.oauth_fetch(tab, &rt) else {
+            self.refresh_token_status(cx);
             return;
         };
         self.token_fetch_seq += 1;

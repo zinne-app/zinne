@@ -16,6 +16,8 @@ use zinne_runner::{
     BrowserOpener, RunError, TokenStatus, clear_token, fetch_new_token, token_status,
 };
 
+use crate::history::{collection_secrets, mask_error};
+use crate::sent_mask::SentMask;
 use crate::workspace::{TabId, Workspace};
 
 /// What a tab's OAuth 2.0 operations run from.
@@ -70,14 +72,30 @@ impl Workspace {
     }
 
     /// Runs the grant now on `rt`, ignoring cached tokens; `None` when the
-    /// tab has no OAuth 2.0 auth.
+    /// tab has no OAuth 2.0 auth. An error comes back masked as a failed
+    /// Send's is: the secrets the fetch sent, the secret variables the
+    /// settings use, and every environment's secret values.
     pub fn oauth_fetch(
         &self,
         tab: TabId,
         rt: &Handle,
     ) -> Option<JoinHandle<Result<TokenStatus, RunError>>> {
         let s = self.oauth_snapshot(tab)?;
-        let engine = Arc::clone(&self.collection(self.tab(tab)?.collection)?.engine);
+        let t = self.tab(tab)?;
+        let engine = Arc::clone(&self.collection(t.collection)?.engine);
+        let mask = SentMask::compute(
+            &s.collection,
+            &t.effective_location(),
+            &t.draft,
+            s.env.as_deref(),
+            &s.runtime,
+            None,
+        )
+        .with_values(&collection_secrets(
+            &s.collection,
+            s.env.as_deref(),
+            &s.runtime,
+        ));
         let defaults = self.settings().http_settings();
         let browser = self.browser.clone();
         Some(rt.spawn(async move {
@@ -91,6 +109,7 @@ impl Workspace {
                 CancellationToken::new(),
             )
             .await
+            .map_err(|e| mask_error(e, &mask))
         }))
     }
 }

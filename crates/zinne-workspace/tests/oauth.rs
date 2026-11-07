@@ -172,3 +172,43 @@ async fn status_none_for_bearer_auth() {
     assert_eq!(ws.oauth_status(tab), None);
     assert!(ws.oauth_fetch(tab, &Handle::current()).is_none());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn fetch_error_is_masked() {
+    let dir = TempDir::new().unwrap();
+    write(&dir, "collection.toml", "version = 1\nname = \"T\"\n");
+    write(
+        &dir,
+        "environments/local.toml",
+        "secrets = [\"apiKey\"]\n\n[vars]\n",
+    );
+    write(
+        &dir,
+        ".local/secrets/local.toml",
+        "[vars]\napiKey = \"ak-secret-1\"\n",
+    );
+    // An invalid token URL is quoted in the error, with an environment
+    // secret and the password in it.
+    write(
+        &dir,
+        "m.toml",
+        "name = \"M\"\nurl = \"http://h/x\"\n\n[auth]\ntype = \"oauth2\"\n\
+         grant = \"password\"\ntoken_url = \"not a url {{apiKey}} pw-secret-1\"\n\
+         client_id = \"id\"\nusername = \"alice\"\npassword = \"pw-secret-1\"\n",
+    );
+    let mut settings = Settings::default();
+    settings.http.proxy = ProxyPref::Off;
+    let mut ws = Workspace::new(settings);
+    let c = ws.open_collection(dir.path()).unwrap();
+    ws.set_active_env(c, Some("local".to_string()));
+    let tab = open(&mut ws, c, "m.toml");
+    let got = ws
+        .oauth_fetch(tab, &Handle::current())
+        .unwrap()
+        .await
+        .unwrap();
+    let message = got.unwrap_err().to_string();
+    assert!(message.contains("token URL is invalid"), "{message}");
+    assert!(!message.contains("ak-secret-1"), "{message}");
+    assert!(!message.contains("pw-secret-1"), "{message}");
+}

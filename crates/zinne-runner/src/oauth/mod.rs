@@ -23,6 +23,7 @@ use zinne_core::vars::VarContext;
 use zinne_http::{HttpEngine, HttpError, HttpSettings, PreparedRequest};
 use zinne_script::{ExchangeStatus, Phase, REDACTED, ScriptExchange};
 
+use crate::prepare::PrepareError;
 use crate::run::RunError;
 pub(crate) use cache::forget;
 use cache::{Flight, SigningIn, cached, drop_refresh_token, held_refresh_token, store};
@@ -405,7 +406,9 @@ async fn sign_in(
 
 /// Fetches a new token for `o` resolved against `vars` with the full grant,
 /// ignoring the cached access and refresh tokens: the editor's Get new
-/// token. Opens the browser for the authorization code grant.
+/// token. Opens the browser for the authorization code grant. An error
+/// comes back with the secrets the fetch sent (code, verifier, client
+/// secret, password) masked.
 pub async fn fetch_new_token(
     o: &OAuth2,
     vars: &VarContext<'_>,
@@ -422,8 +425,46 @@ pub async fn fetch_new_token(
         browser: browser.as_ref(),
         cancel: &cancel,
     };
-    token(&key, &via, true).await.map_err(|f| f.error)?;
+    if let Err(failed) = token(&key, &via, true).await {
+        let mut secrets = failed.secrets;
+        secrets.extend(key.secrets().map(str::to_string));
+        return Err(mask_error(failed.error, &secrets));
+    }
     Ok(cache::status(&key))
+}
+
+/// Secret values shorter than this are not masked, as in the app's mask, so
+/// a secret `a` doesn't mask every `a`.
+const MIN_SECRET_LEN: usize = 3;
+
+/// `text` with each of `secrets` replaced by [`REDACTED`], longest first so
+/// a longer secret masks before its parts.
+fn mask_text(text: &str, secrets: &[String]) -> String {
+    let mut secrets: Vec<&String> = secrets
+        .iter()
+        .filter(|s| s.chars().count() >= MIN_SECRET_LEN)
+        .collect();
+    secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    secrets
+        .into_iter()
+        .fold(text.to_string(), |t, s| t.replace(s.as_str(), REDACTED))
+}
+
+/// `e` with each of `secrets` masked in its text.
+pub(crate) fn mask_error(e: RunError, secrets: &[String]) -> RunError {
+    let t = |s: String| mask_text(&s, secrets);
+    match e {
+        RunError::Prepare(PrepareError::InvalidUrl(s)) => PrepareError::InvalidUrl(t(s)).into(),
+        RunError::Prepare(other) => other.into(),
+        RunError::Auth(s) => RunError::Auth(t(s)),
+        RunError::Http(h) => RunError::Http(match h {
+            HttpError::Connect(s) => HttpError::Connect(t(s)),
+            HttpError::Tls(s) => HttpError::Tls(t(s)),
+            HttpError::InvalidRequest(s) => HttpError::InvalidRequest(t(s)),
+            HttpError::Io(s) => HttpError::Io(t(s)),
+            other => other,
+        }),
+    }
 }
 
 /// A token endpoint's successful answer.
@@ -520,6 +561,31 @@ async fn exchange(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mask_error_masks_secrets_longest_first() {
+        let secrets = [
+            "code-1".to_string(),
+            "code-1-long".to_string(),
+            "pw".to_string(),
+        ];
+        let e = mask_error(
+            RunError::Auth("refused code-1-long and code-1, pw".into()),
+            &secrets,
+        );
+        assert_eq!(
+            e,
+            RunError::Auth(format!("refused {REDACTED} and {REDACTED}, pw"))
+        );
+        let e = mask_error(
+            RunError::Http(HttpError::Connect("at code-1".into())),
+            &secrets,
+        );
+        assert_eq!(
+            e,
+            RunError::Http(HttpError::Connect(format!("at {REDACTED}")))
+        );
+    }
 
     #[test]
     fn debug_redacts_secrets() {

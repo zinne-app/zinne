@@ -16,6 +16,7 @@ use gpui_kit::{
 use zinne_core::inherit::InheritLevel;
 use zinne_core::model::{ApiKeyLocation, Auth, ClientAuth, OAuth2, OAuth2Grant};
 use zinne_runner::TokenStatus;
+use zinne_workspace::sent_mask::MASK;
 
 use super::choice::{Choice, label_of};
 
@@ -85,14 +86,70 @@ pub fn token_status_text(status: &TokenStatus) -> String {
             expires_in,
             refresh_token,
         } => {
-            let held = match expires_in.map(|d| d.as_secs() / 60) {
-                Some(0) => "Token expires in < 1 min".to_string(),
-                Some(min) => format!("Token expires in {min} min"),
+            // Whole minutes, to the nearest one.
+            let held = match expires_in.map(|d| d.as_secs()) {
+                Some(secs) if secs < 60 => "Token expires in < 1 min".to_string(),
+                Some(secs) => format!("Token expires in {} min", (secs + 30) / 60),
                 None => "Token held (no expiry given)".to_string(),
             };
             if *refresh_token { held + REFRESH } else { held }
         }
     }
+}
+
+/// A secret field as an inheriting request shows it: a `{{var}}` reference
+/// as written, a literal value masked.
+fn shown_secret(text: &str) -> String {
+    if text.is_empty() || text.contains("{{") {
+        text.to_string()
+    } else {
+        MASK.to_string()
+    }
+}
+
+/// Inherited OAuth 2.0 settings as read-only rows: label and value, in the
+/// order the editor shows the fields.
+pub fn oauth2_rows(o: &OAuth2) -> Vec<(&'static str, String)> {
+    let mut rows = vec![("Grant type", label_of(&GRANTS, o.grant.id()).to_string())];
+    let token_url = ("Token URL", o.token_url.clone());
+    let client_id = ("Client ID", o.client_id.clone());
+    let client_secret = ("Client Secret", shown_secret(&o.client_secret));
+    let scope = ("Scope", o.scope.clone());
+    match &o.grant {
+        OAuth2Grant::ClientCredentials => {
+            rows.extend([token_url, client_id, client_secret, scope]);
+        }
+        OAuth2Grant::AuthorizationCode {
+            auth_url,
+            redirect_uri,
+            pkce,
+        } => rows.extend([
+            ("Auth URL", auth_url.clone()),
+            token_url,
+            client_id,
+            client_secret,
+            scope,
+            ("Redirect URI", redirect_uri.clone()),
+            ("PKCE", if *pkce { "On" } else { "Off" }.to_string()),
+        ]),
+        OAuth2Grant::Password { username, password } => rows.extend([
+            token_url,
+            client_id,
+            client_secret,
+            ("Username", username.clone()),
+            ("Password", shown_secret(password)),
+            scope,
+        ]),
+    }
+    let place = match o.client_auth {
+        ClientAuth::Basic => "basic",
+        ClientAuth::Body => "body",
+    };
+    rows.push((
+        "Send credentials",
+        label_of(&CLIENT_AUTHS, place).to_string(),
+    ));
+    rows
 }
 
 /// An empty grant of type `id`.
@@ -328,6 +385,21 @@ impl AuthEditor {
             (Auth::Inherit, Some((auth, level))) => Some(inherit_note(auth, level)),
             _ => None,
         }
+    }
+
+    /// The OAuth 2.0 settings an inheriting request gets; `None` with its
+    /// own auth or another inherited type.
+    fn inherited_oauth2(&self) -> Option<&OAuth2> {
+        match (&self.auth, &self.inherited) {
+            (Auth::Inherit, Some((Auth::OAuth2(o), _))) => Some(o),
+            _ => None,
+        }
+    }
+
+    /// The read-only rows of inherited OAuth 2.0 settings (see
+    /// [`oauth2_rows`]); empty unless the request inherits OAuth 2.0.
+    pub fn inherited_oauth2_rows(&self) -> Vec<(&'static str, String)> {
+        self.inherited_oauth2().map(oauth2_rows).unwrap_or_default()
     }
 
     /// The text fields the current type shows: label and value.
@@ -619,6 +691,30 @@ impl Render for AuthEditor {
             OAuth2Grant::AuthorizationCode { pkce, .. } => Some(pkce),
             _ => None,
         });
+        let inherited = self.inherited_oauth2().map(|o| {
+            let rows = oauth2_rows(o)
+                .into_iter()
+                .enumerate()
+                .map(|(ix, (label, value))| {
+                    h_flex()
+                        .id(("auth-inherited-field", ix))
+                        .aria_label(SharedString::from(format!("{label}: {value}")))
+                        .test_support()
+                        .gap_2()
+                        .text_color(muted)
+                        .child(div().w(px(120.)).flex_none().child(label))
+                        .child(div().flex_1().child(value))
+                });
+            let note = SharedString::from(oauth2_note(o));
+            v_flex().gap_2().children(rows).child(
+                div()
+                    .id("auth-oauth2-note")
+                    .aria_label(note.clone())
+                    .test_support()
+                    .text_color(muted)
+                    .child(note),
+            )
+        });
         v_flex()
             .id("auth")
             .gap_2()
@@ -641,6 +737,7 @@ impl Render for AuthEditor {
                         .child(note),
                 )
             })
+            .children(inherited)
             .when_some(grant, |el, grant| {
                 el.child(
                     h_flex()

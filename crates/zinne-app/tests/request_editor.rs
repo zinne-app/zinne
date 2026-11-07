@@ -27,6 +27,7 @@ use zinne_core::model::{
 use zinne_runner::TokenStatus;
 use zinne_workspace::commands::{COMMANDS, CommandId};
 use zinne_workspace::runs::Runner;
+use zinne_workspace::sent_mask::MASK;
 use zinne_workspace::settings::Settings;
 use zinne_workspace::workspace::{CollectionId, TabId, Workspace};
 
@@ -1203,9 +1204,18 @@ fn oauth2_status_line_text() {
         refresh_token,
     };
     assert_eq!(token_status_text(&TokenStatus::None), "No token");
+    // To the nearest minute.
     assert_eq!(
-        token_status_text(&held(Some(42 * 60 + 59), false)),
+        token_status_text(&held(Some(42 * 60 + 29), false)),
         "Token expires in 42 min"
+    );
+    assert_eq!(
+        token_status_text(&held(Some(42 * 60 + 30), false)),
+        "Token expires in 43 min"
+    );
+    assert_eq!(
+        token_status_text(&held(Some(3599), true)),
+        "Token expires in 60 min · refresh token held"
     );
     assert_eq!(
         token_status_text(&held(Some(3600), true)),
@@ -1218,6 +1228,14 @@ fn oauth2_status_line_text() {
     assert_eq!(
         token_status_text(&held(Some(60), false)),
         "Token expires in 1 min"
+    );
+    assert_eq!(
+        token_status_text(&held(Some(89), false)),
+        "Token expires in 1 min"
+    );
+    assert_eq!(
+        token_status_text(&held(Some(90), false)),
+        "Token expires in 2 min"
     );
     assert_eq!(
         token_status_text(&held(None, false)),
@@ -1288,7 +1306,7 @@ fn oauth2_get_and_clear_token(cx: &mut TestAppContext) {
     );
 
     click_auth(&mut s, "auth-get-token");
-    wait_for_status(&mut s, "Token expires in 59 min · refresh token held");
+    wait_for_status(&mut s, "Token expires in 60 min · refresh token held");
 
     click_auth(&mut s, "auth-clear-token");
     wait_for_status(&mut s, "No token");
@@ -1319,5 +1337,74 @@ fn oauth2_get_and_clear_token(cx: &mut TestAppContext) {
         assert!(start.elapsed() < Duration::from_secs(10), "no error shown");
         std::thread::sleep(Duration::from_millis(5));
     }
+    drop(server);
+}
+
+#[gpui_kit::test]
+fn oauth2_inherited_settings_read_only(cx: &mut TestAppContext) {
+    let runner = Arc::new(Runner::new().unwrap());
+    let server = runner.handle().block_on(zinne_testserver::spawn());
+    let base = server.base_url.clone();
+    let mut s = open(cx, |root| {
+        rewrite(
+            root,
+            "collection.toml",
+            "type = \"none\"",
+            &format!(
+                "type = \"oauth2\"\ngrant = \"password\"\ntoken_url = \"{base}/token\"\n\
+                 client_id = \"id\"\nclient_secret = \"secret\"\n\
+                 username = \"alice\"\npassword = \"pw\""
+            ),
+        );
+    });
+    s.vcx.executor().allow_parking();
+    s.vcx
+        .update(|_, cx| cx.set_global(RunnerGlobal(Arc::clone(&runner))));
+    open_tab(&mut s, "users/list.toml");
+    select(&mut s, SubTab::Auth);
+    assert_eq!(
+        label(&mut s, "auth-inherit").as_deref(),
+        Some("Inherited from collection: OAuth 2.0")
+    );
+    let auth = auth_editor(&mut s);
+    // No editable fields, the inherited settings as text.
+    assert!(
+        auth.read_with(s.vcx, |a, cx| a.visible_fields(cx))
+            .is_empty()
+    );
+    assert!(!present(&mut s, "auth-grant"));
+    let rows: Vec<String> = (0..)
+        .map_while(|ix: usize| label(&mut s, ("auth-inherited-field", ix)))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            "Grant type: Password".to_string(),
+            format!("Token URL: {base}/token"),
+            "Client ID: id".to_string(),
+            format!("Client Secret: {MASK}"),
+            "Username: alice".to_string(),
+            format!("Password: {MASK}"),
+            "Scope: ".to_string(),
+            "Send credentials: Basic Auth header".to_string(),
+        ]
+    );
+    assert_eq!(
+        label(&mut s, "auth-oauth2-note").as_deref(),
+        Some(
+            "The username and password are sent to the token URL. \
+             Tokens are kept in memory until Zinne quits."
+        )
+    );
+
+    // Get and Clear act on the inherited settings.
+    assert_eq!(
+        label(&mut s, "auth-token-status").as_deref(),
+        Some("No token")
+    );
+    click_auth(&mut s, "auth-get-token");
+    wait_for_status(&mut s, "Token expires in 60 min · refresh token held");
+    click_auth(&mut s, "auth-clear-token");
+    wait_for_status(&mut s, "No token");
     drop(server);
 }

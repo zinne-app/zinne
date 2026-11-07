@@ -804,3 +804,33 @@ async fn failed_code_exchange_masks_code_and_verifier() {
         r.secret_values
     );
 }
+
+#[tokio::test]
+async fn fetch_new_token_masks_its_error() {
+    // The token URL is invalid and quotes the client secret and the
+    // password, as a provider's error description could.
+    let request = "name = \"R\"\nurl = \"http://h/x\"\n\n[auth]\ntype = \"oauth2\"\n\
+         grant = \"password\"\ntoken_url = \"not a url {{clientSecret}} pw-secret-1\"\n\
+         client_id = \"id\"\nclient_secret = \"{{clientSecret}}\"\n\
+         username = \"alice\"\npassword = \"pw-secret-1\"\n";
+    let (_d, c) = collection("http://h", "cs-secret-1", &[("r.toml", request)]);
+    let rt = RuntimeVars::default();
+    let s = settings();
+    let engine = HttpEngine::new(s.clone()).unwrap();
+    let got = fetch_new_token(
+        &oauth_of(&c, "r.toml"),
+        &VarContext::new(&c, Some("local"), &rt),
+        &engine,
+        &s,
+        None,
+        CancellationToken::new(),
+    )
+    .await;
+    let Err(RunError::Auth(message)) = got else {
+        panic!("{got:?}");
+    };
+    assert!(message.contains("token URL is invalid"), "{message}");
+    assert!(!message.contains("cs-secret-1"), "{message}");
+    assert!(!message.contains("pw-secret-1"), "{message}");
+    assert!(message.contains(REDACTED), "{message}");
+}

@@ -209,7 +209,7 @@ fn mask_and_cap(body: &[u8], mask: &SentMask) -> (Vec<u8>, bool) {
     }
 }
 
-fn mask_error(e: RunError, mask: &SentMask) -> RunError {
+pub(crate) fn mask_error(e: RunError, mask: &SentMask) -> RunError {
     let t = |s: String| mask.text(&s);
     match e {
         RunError::Prepare(PrepareError::InvalidUrl(s)) => PrepareError::InvalidUrl(t(s)).into(),
