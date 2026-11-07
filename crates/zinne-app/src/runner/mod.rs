@@ -279,9 +279,23 @@ impl RunnerView {
                 }
             }
             InputEvent::Blur => {
-                // Show the stored numbers again.
-                self.fields_tab = None;
-                self.sync_fields(window, cx);
+                // Show the stored number again, in this field only (the
+                // other one may be getting the caret).
+                let Some(options) = active_runner(&self.model.read(cx).ws).map(|(_, r)| r.options)
+                else {
+                    return;
+                };
+                let stored = if field == &self.iterations {
+                    options.iterations as u64
+                } else {
+                    options.delay_ms
+                }
+                .to_string();
+                field.update(cx, |s, cx| {
+                    if s.value() != stored {
+                        s.set_value(stored, window, cx);
+                    }
+                });
             }
             _ => {}
         }

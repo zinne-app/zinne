@@ -964,6 +964,35 @@ fn iterations_clamp(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn blur_shows_the_stored_number_in_that_field_only(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    let t = open_runner(&mut s, "users");
+    // Blur events only come from an active window.
+    s.vcx.update(|window, _| window.activate_window());
+    type_into(&mut s, "runner-delay", "25");
+    type_into(&mut s, "runner-iterations", "abc");
+    assert_eq!(options(&mut s, t).iterations, 1);
+    // Focus moves to Delay: Iterations shows the stored 1, Delay is as typed.
+    click(&mut s, "runner-delay");
+    s.vcx.run_until_parked();
+    assert_eq!(
+        find(&mut s, "runner-iterations").unwrap().value(),
+        Some("1")
+    );
+    assert_eq!(find(&mut s, "runner-delay").unwrap().value(), Some("25"));
+    // And back: Delay stays 25 through Iterations' typing and blur.
+    type_into(&mut s, "runner-iterations", "3");
+    click(&mut s, "runner-delay");
+    s.vcx.run_until_parked();
+    assert_eq!(
+        find(&mut s, "runner-iterations").unwrap().value(),
+        Some("3")
+    );
+    assert_eq!(find(&mut s, "runner-delay").unwrap().value(), Some("25"));
+    assert_eq!(options(&mut s, t).delay_ms, 25);
+}
+
+#[gpui_kit::test]
 fn delay_field_stored(cx: &mut TestAppContext) {
     let mut s = open(cx);
     let t = open_runner(&mut s, "users");
