@@ -278,7 +278,11 @@ pub(super) fn iteration_row(
         .flex_none()
         .w_full()
         .h(px(ROW_HEIGHT))
+        // The same side padding as `list_row`; the text sits at the bottom
+        // so the row keeps its height and has room above.
         .px_2()
+        .pb_1()
+        .items_end()
         .whitespace_nowrap()
         .overflow_hidden()
         .text_xs()
