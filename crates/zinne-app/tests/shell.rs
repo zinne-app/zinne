@@ -489,7 +489,11 @@ fn secondary_text_is_readable_in_every_flavour(cx: &mut TestAppContext) {
             apply_theme_for(choice, WindowAppearance::Light, cx);
             let theme = cx.theme();
             for (what, text, surface) in [
-                ("muted on background", theme.muted_foreground, theme.background),
+                (
+                    "muted on background",
+                    theme.muted_foreground,
+                    theme.background,
+                ),
                 ("muted on popover", theme.muted_foreground, theme.popover),
                 ("muted on sidebar", theme.muted_foreground, theme.sidebar),
                 ("tab on tab bar", theme.tab_foreground, theme.tab_bar),

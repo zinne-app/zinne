@@ -9,15 +9,18 @@ use std::time::{Duration, Instant};
 
 use rquickjs::context::EvalOptions;
 use rquickjs::convert::Coerced;
-use rquickjs::{Context, Ctx, Function, Persistent, Runtime, Value};
+use rquickjs::function::Opt;
+use rquickjs::{Context, Ctx, Exception, Function, Persistent, Runtime, Value};
 
 use zinne_core::model::Request;
 
 use crate::bridge::{self, Bridge};
+use crate::crypto;
 use crate::types::*;
 
 const BOOTSTRAP: &str = include_str!("../js/bootstrap.js");
 const EXPECT: &str = include_str!("../js/expect.js");
+const CRYPTO: &str = include_str!("../js/crypto.js");
 
 /// Why the interrupt handler stopped the script.
 const RUNNING: u8 = 0;
@@ -192,6 +195,27 @@ fn install_host<'js>(ctx: &Ctx<'js>, host: &Rc<Host>) -> rquickjs::Result<()> {
             h.console.borrow_mut().push(console_level(&level), text);
         })?,
     )?;
+    globals.set(
+        "__rc_hash",
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'js>,
+             alg: String,
+             msg_hex: String,
+             key_hex: Opt<String>|
+             -> rquickjs::Result<String> {
+                let bad = |what: &str| Exception::throw_type(&ctx, what);
+                let msg = crypto::hex_decode(&msg_hex).ok_or_else(|| bad("invalid hex message"))?;
+                let key = match key_hex.0 {
+                    Some(k) => Some(crypto::hex_decode(&k).ok_or_else(|| bad("invalid hex key"))?),
+                    None => None,
+                };
+                crypto::digest(&alg, &msg, key.as_deref())
+                    .map(|d| crypto::hex_encode(&d))
+                    .ok_or_else(|| bad(&format!("unsupported algorithm {alg}")))
+            },
+        )?,
+    )?;
     Ok(())
 }
 
@@ -306,7 +330,10 @@ impl Sandbox {
             ctx.eval_with_options::<(), _>(BOOTSTRAP, opts)?;
             let mut opts = EvalOptions::default();
             opts.filename = Some("expect.js".into());
-            ctx.eval_with_options::<(), _>(EXPECT, opts)
+            ctx.eval_with_options::<(), _>(EXPECT, opts)?;
+            let mut opts = EvalOptions::default();
+            opts.filename = Some("crypto.js".into());
+            ctx.eval_with_options::<(), _>(CRYPTO, opts)
         })?;
         Ok(Sandbox {
             context,

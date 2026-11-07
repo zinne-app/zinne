@@ -3,6 +3,7 @@
 
 mod analyze;
 mod bridge;
+mod crypto;
 mod engine;
 mod types;
 
