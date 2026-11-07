@@ -51,7 +51,7 @@ mod mac {
     use zinne_workspace::runner::RunnerState;
     use zinne_workspace::runs::Runner;
     use zinne_workspace::settings::{ProxyPref, Settings, ThemeChoice};
-    use zinne_workspace::workspace::{CollectionId, TabId, Workspace};
+    use zinne_workspace::workspace::{CollectionId, RunState, TabId, Workspace};
 
     /// Same size as the window `main.rs` opens.
     const WIDTH: f32 = 1200.;
@@ -73,6 +73,7 @@ mod mac {
             ),
             ("runner", runner),
             ("runner_data", runner_data),
+            ("timeline_script_requests", timeline_script_requests),
         ];
         let filter: Vec<String> = std::env::args()
             .skip(1)
@@ -429,6 +430,41 @@ mod mac {
                 img.dimensions(),
                 ((WIDTH * SCALE) as u32, (HEIGHT * SCALE) as u32)
             );
+        }
+    }
+
+    /// The Timeline of a request whose pre-request script made two calls:
+    /// one answered, one that failed.
+    fn timeline_script_requests() {
+        for (name, choice, appearance) in THEMES {
+            let mut s = open((choice, appearance), |_| {});
+            let (c, model) = (s.c, s.model.clone());
+            let t = s.cx.update(|cx| {
+                model.update(cx, |m, cx| {
+                    let t = m.ws.open_request(c, &RelPath::from("auth/login.toml")).unwrap();
+                    m.ws.update_draft(t, |r| {
+                        r.scripts.pre = "pm.sendRequest({url: '{{baseUrl}}/auth/token', method: 'POST', \
+                            header: {Authorization: 'Basic c2VjcmV0', 'Content-Type': 'application/json'}}, () => {});\n\
+                            pm.sendRequest('http://127.0.0.1:1/down', () => {});"
+                            .to_string();
+                    });
+                    cx.notify();
+                    t
+                })
+            });
+            settle(&mut s);
+            s.cx.update(|cx| model.update(cx, |m, cx| m.send(t, cx)));
+            wait_until(&mut s, "response", |s| {
+                s.cx.update(|cx| matches!(model.read(cx).ws.tab(t).unwrap().run, RunState::Done(_)))
+            });
+            // The Timeline tab of the response dock.
+            s.cx.update_window(s.window, |_, window, cx| {
+                window.within("dock-tabs").click(3usize, cx)
+            })
+            .unwrap();
+            settle(&mut s);
+            assert!(find(&mut s, ("script-request", 1usize)).is_some(), "rows");
+            shot(&mut s, &format!("timeline-script-requests-{name}"), None);
         }
     }
 

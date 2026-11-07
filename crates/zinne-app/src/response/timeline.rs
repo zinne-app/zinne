@@ -8,7 +8,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div,
     prelude::FluentBuilder as _,
 };
-use zinne_runner::RunResult;
+use zinne_runner::{Phase, RunResult};
 use zinne_workspace::sent_mask::SentMask;
 
 fn line(id: impl Into<gpui_kit::ElementId>, text: String) -> impl IntoElement {
@@ -49,6 +49,48 @@ pub fn render(result: &RunResult, mask: &SentMask, cx: &App) -> AnyElement {
                 "total-time",
                 format!("Total · {} ms", resp.elapsed.as_millis()),
             ))
+        })
+        .when(!result.scripts.requests.is_empty(), |el| {
+            el.child(heading("Script requests").id("script-requests-heading"))
+                .children(
+                    result
+                        .scripts
+                        .requests
+                        .iter()
+                        .enumerate()
+                        .map(|(ix, call)| {
+                            let phase = match call.phase {
+                                Phase::Pre => "pre",
+                                Phase::Post => "post",
+                            };
+                            let status = match &call.outcome {
+                                Ok(ok) => format!(
+                                    "{} {} · {} ms",
+                                    ok.status,
+                                    ok.reason,
+                                    ok.elapsed.as_millis()
+                                ),
+                                Err(error) => error.clone(),
+                            };
+                            v_flex()
+                                .child(div().font_family(mono.clone()).child(line(
+                                    ("script-request", ix),
+                                    mask.text(&format!(
+                                        "{phase} · {} · {} {}",
+                                        call.origin, call.method, call.url
+                                    )),
+                                )))
+                                .child(line(("script-status", ix), mask.text(&status)))
+                                .children(call.headers.iter().enumerate().map(
+                                    |(hx, (name, value))| {
+                                        h_flex().font_family(mono.clone()).child(line(
+                                            ("script-header", ix * 1000 + hx),
+                                            format!("{name}: {}", mask.header_value(name, value)),
+                                        ))
+                                    },
+                                ))
+                        }),
+                )
         })
         .when_some(result.sent.as_ref(), |el, sent| {
             el.child(heading("Request as sent"))

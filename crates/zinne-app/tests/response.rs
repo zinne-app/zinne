@@ -537,6 +537,44 @@ fn timeline_lists_hops(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn timeline_lists_script_requests(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    let t = open_tab(&mut s, "users/list.toml");
+    edit(&mut s, t, |r| {
+        r.url = "{{baseUrl}}/echo".to_string();
+        r.params.clear();
+        r.scripts.pre = "pm.sendRequest('{{baseUrl}}/status/204', () => {});".to_string();
+    });
+    send(&mut s, t);
+    wait_done(&mut s, t);
+    select(&mut s, DockTab::Timeline);
+    let base = s.base_url.clone();
+    assert_eq!(
+        labels(s.vcx, "script-request"),
+        [format!("pre · request · GET {base}/status/204")]
+    );
+    let status = labels(s.vcx, "script-status");
+    assert!(status[0].starts_with("204 "), "{status:?}");
+    assert!(status[0].ends_with(" ms"), "{status:?}");
+}
+
+#[gpui_kit::test]
+fn timeline_hides_script_requests_without_calls(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    let t = open_tab(&mut s, "users/list.toml");
+    edit(&mut s, t, |r| {
+        r.url = "{{baseUrl}}/echo".to_string();
+        r.params.clear();
+        r.scripts.pre = "pm.variables.set('a', '1');".to_string();
+    });
+    send(&mut s, t);
+    wait_done(&mut s, t);
+    select(&mut s, DockTab::Timeline);
+    assert!(!exists(s.vcx, ("script-request", 0usize)));
+    assert!(!exists(s.vcx, "script-requests-heading"));
+}
+
+#[gpui_kit::test]
 fn error_result_shows_error_text(cx: &mut TestAppContext) {
     let mut s = open(cx);
     let t = open_tab(&mut s, "users/list.toml");
