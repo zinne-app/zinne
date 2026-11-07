@@ -83,6 +83,7 @@ async fn run_iter(
             limits,
             data,
             iteration,
+            browser: None,
         },
         rt,
         &engine,

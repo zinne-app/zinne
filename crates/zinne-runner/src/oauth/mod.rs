@@ -1,27 +1,37 @@
 //! OAuth 2.0 (RFC 6749): fetching a token before a request is sent with the
-//! client credentials or password grant, keeping it in memory until it is
-//! about to expire, and refreshing it with a refresh token when one is held.
+//! client credentials, password or authorization code grant (the last with a
+//! browser sign-in, PKCE and a loopback redirect), keeping it in memory until
+//! it is about to expire, and refreshing it with a refresh token when one is
+//! held.
 //!
 //! Tokens are never written anywhere: the cache lives as long as the
 //! process, so the app and each `zinne-cli` run start without one.
 
 mod cache;
+mod loopback;
+mod pkce;
 mod request;
 
-use std::time::Duration;
+use std::fmt;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 use zinne_core::model::{ClientAuth, OAuth2, OAuth2Grant};
 use zinne_core::vars::VarContext;
-use zinne_http::{HttpEngine, HttpError, PreparedRequest};
+use zinne_http::{HttpEngine, HttpError, HttpSettings, PreparedRequest};
 use zinne_script::{ExchangeStatus, Phase, REDACTED, ScriptExchange};
 
 use crate::run::RunError;
 pub(crate) use cache::forget;
-use cache::{Flight, cached, drop_refresh_token, store};
+use cache::{Flight, SigningIn, cached, drop_refresh_token, held_refresh_token, store};
 pub use cache::{TokenStatus, clear_token, clear_token_cache, token_generation, token_status};
-use request::{grant_request, refresh_request};
+use loopback::{Listener, SIGN_IN_TIMEOUT, WaitError};
+use request::{client_credentials_request, code_request, password_request, refresh_request};
+
+/// Opens `url` in a browser. Called on the runtime; must not block.
+pub type BrowserOpener = Arc<dyn Fn(&str) -> std::io::Result<()> + Send + Sync>;
 
 /// What the Timeline names the token request after.
 pub const TOKEN_ORIGIN: &str = "OAuth 2.0 token";
@@ -29,24 +39,38 @@ pub const TOKEN_ORIGIN: &str = "OAuth 2.0 token";
 /// What the Timeline names the refresh token request after.
 pub const REFRESH_ORIGIN: &str = "OAuth 2.0 token refresh";
 
+/// What the Timeline names the browser sign-in after.
+pub const AUTHORIZE_ORIGIN: &str = "OAuth 2.0 authorization";
+
+/// The redirect URI an empty one stands for: any free port.
+const DEFAULT_REDIRECT_URI: &str = "http://127.0.0.1:0/callback";
+
+const NO_BROWSER: &str = "OAuth 2.0 authorization code needs a browser sign-in, which \
+    zinne-cli can't do; use the password or client credentials grant, or set the \
+    Authorization header from an environment variable";
+
 /// The grant's own settings with their variables resolved.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub(crate) enum ResolvedGrant {
     ClientCredentials,
-    AuthorizationCode {
-        auth_url: String,
-        redirect_uri: String,
-        pkce: bool,
-    },
-    Password {
-        username: String,
-        password: String,
-    },
+    AuthorizationCode(CodeGrant),
+    Password { username: String, password: String },
+}
+
+/// The authorization code grant's settings with their variables resolved.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct CodeGrant {
+    auth_url: String,
+    /// `false` when `auth_url` has a variable that didn't resolve.
+    auth_url_resolved: bool,
+    /// Never empty: an empty setting is [`DEFAULT_REDIRECT_URI`].
+    redirect_uri: String,
+    pkce: bool,
 }
 
 /// OAuth 2.0 settings with their variables resolved. Also the cache key: a
 /// token belongs to exactly these settings.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub(crate) struct Resolved {
     token_url: String,
     client_id: String,
@@ -59,36 +83,46 @@ pub(crate) struct Resolved {
 impl Resolved {
     /// Interpolates `o`, adding unresolved names to `unresolved` once each.
     pub(crate) fn new(o: &OAuth2, vars: &VarContext, unresolved: &mut Vec<String>) -> Resolved {
-        let mut text = |s: &str| {
+        // The text, and whether all of its variables resolved.
+        let mut resolve = |s: &str| {
             let out = vars.interpolate(s);
+            let resolved = out.unresolved.is_empty();
             for name in out.unresolved {
                 if !unresolved.contains(&name) {
                     unresolved.push(name);
                 }
             }
-            out.text
+            (out.text, resolved)
         };
-        let mut token_url = text(&o.token_url).trim().to_string();
+        let mut token_url = resolve(&o.token_url).0.trim().to_string();
         if !token_url.is_empty() && !token_url.contains("://") {
             token_url = format!("http://{token_url}");
         }
-        let client_id = text(&o.client_id);
-        let client_secret = text(&o.client_secret);
-        let scope = text(&o.scope).trim().to_string();
+        let client_id = resolve(&o.client_id).0;
+        let client_secret = resolve(&o.client_secret).0;
+        let scope = resolve(&o.scope).0.trim().to_string();
         let grant = match &o.grant {
             OAuth2Grant::ClientCredentials => ResolvedGrant::ClientCredentials,
             OAuth2Grant::AuthorizationCode {
                 auth_url,
                 redirect_uri,
                 pkce,
-            } => ResolvedGrant::AuthorizationCode {
-                auth_url: text(auth_url).trim().to_string(),
-                redirect_uri: text(redirect_uri).trim().to_string(),
-                pkce: *pkce,
-            },
+            } => {
+                let (auth_url, auth_url_resolved) = resolve(auth_url);
+                let redirect_uri = match resolve(redirect_uri).0.trim() {
+                    "" => DEFAULT_REDIRECT_URI.to_string(),
+                    uri => uri.to_string(),
+                };
+                ResolvedGrant::AuthorizationCode(CodeGrant {
+                    auth_url: auth_url.trim().to_string(),
+                    auth_url_resolved,
+                    redirect_uri,
+                    pkce: *pkce,
+                })
+            }
             OAuth2Grant::Password { username, password } => ResolvedGrant::Password {
-                username: text(username),
-                password: text(password),
+                username: resolve(username).0,
+                password: resolve(password).0,
             },
         };
         Resolved {
@@ -114,18 +148,64 @@ impl Resolved {
     }
 }
 
-/// A token, the token requests sent for it (none on a cache hit), and the
-/// secrets they carried beyond the settings' own (the refresh token).
+/// `REDACTED` for a set secret, so `Debug` output can't leak it.
+fn redacted(secret: &str) -> &str {
+    if secret.is_empty() { "" } else { REDACTED }
+}
+
+impl fmt::Debug for Resolved {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Resolved")
+            .field("token_url", &self.token_url)
+            .field("client_id", &self.client_id)
+            .field("client_secret", &redacted(&self.client_secret))
+            .field("scope", &self.scope)
+            .field("client_auth", &self.client_auth)
+            .field("grant", &self.grant)
+            .finish()
+    }
+}
+
+impl fmt::Debug for ResolvedGrant {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ResolvedGrant::ClientCredentials => f.write_str("ClientCredentials"),
+            ResolvedGrant::AuthorizationCode(g) => {
+                f.debug_tuple("AuthorizationCode").field(g).finish()
+            }
+            ResolvedGrant::Password { username, password } => f
+                .debug_struct("Password")
+                .field("username", username)
+                .field("password", &redacted(password))
+                .finish(),
+        }
+    }
+}
+
+/// A token, the requests sent for it (none on a cache hit), and the secrets
+/// beyond the settings' own that they carried or that came back: every
+/// refresh token sent (even one then refused or rotated), the authorization
+/// code and PKCE code verifier, and the refresh token held after the fetch.
 pub(crate) struct Fetched {
     pub token: String,
     pub exchanges: Vec<ScriptExchange>,
     pub secrets: Vec<String>,
 }
 
-/// A failed token fetch, and the token requests sent for it.
+/// A failed token fetch, and the requests sent for it.
 pub(crate) struct Failed {
     pub error: RunError,
     pub exchanges: Vec<ScriptExchange>,
+}
+
+/// How a token is fetched: the token requests' transport and the browser
+/// for a sign-in.
+pub(crate) struct Fetch<'a> {
+    pub engine: &'a HttpEngine,
+    pub timeout: Option<Duration>,
+    pub skip_tls_verify: bool,
+    pub browser: Option<&'a BrowserOpener>,
+    pub cancel: &'a CancellationToken,
 }
 
 fn auth_error(message: impl Into<String>) -> RunError {
@@ -133,78 +213,210 @@ fn auth_error(message: impl Into<String>) -> RunError {
 }
 
 /// The cached token for `o`, else one from the refresh token, else one from
-/// the full grant. One fetch per settings at a time.
+/// the full grant; with `fresh`, always the full grant. One fetch per
+/// settings at a time.
 pub(crate) async fn token(
     o: &Resolved,
-    engine: &HttpEngine,
-    timeout: Option<Duration>,
-    skip_tls_verify: bool,
-    cancel: &CancellationToken,
+    via: &Fetch<'_>,
+    fresh: bool,
 ) -> Result<Fetched, Box<Failed>> {
     let mut exchanges = Vec::new();
-    let hit = |token, refresh: Option<String>, exchanges| Fetched {
-        token,
-        exchanges,
-        secrets: refresh.into_iter().collect(),
-    };
-    if let (Some(token), refresh) = cached(o) {
-        return Ok(hit(token, refresh, exchanges));
+    let mut secrets = Vec::new();
+    match fetch(o, via, fresh, &mut exchanges, &mut secrets).await {
+        Ok(token) => {
+            secrets.extend(held_refresh_token(o));
+            secrets.dedup();
+            Ok(Fetched {
+                token,
+                exchanges,
+                secrets,
+            })
+        }
+        Err(error) => Err(Box::new(Failed { error, exchanges })),
+    }
+}
+
+/// [`token`]'s work: the token, adding the requests sent to `exchanges` and
+/// the secrets they carried to `secrets`.
+async fn fetch(
+    o: &Resolved,
+    via: &Fetch<'_>,
+    fresh: bool,
+    exchanges: &mut Vec<ScriptExchange>,
+    secrets: &mut Vec<String>,
+) -> Result<String, RunError> {
+    if !fresh && let (Some(token), _) = cached(o) {
+        return Ok(token);
     }
 
     let flight = Flight::join(o);
     let _turn = tokio::select! {
         turn = flight.lock.lock() => turn,
-        () = cancel.cancelled() => {
-            return Err(Box::new(Failed {
-                error: RunError::Http(HttpError::Cancelled),
-                exchanges,
-            }));
-        }
+        () = via.cancel.cancelled() => return Err(RunError::Http(HttpError::Cancelled)),
     };
     // Whoever held the lock may have just fetched one.
-    let (token, mut refresh) = cached(o);
-    if let Some(token) = token {
-        return Ok(hit(token, refresh, exchanges));
+    let (token, refresh) = cached(o);
+    if !fresh && let Some(token) = token {
+        return Ok(token);
     }
 
-    let fail = |error, exchanges| Err(Box::new(Failed { error, exchanges }));
     if o.token_url.is_empty() {
-        return fail(auth_error("OAuth 2.0 token URL is empty"), exchanges);
+        return Err(auth_error("OAuth 2.0 token URL is empty"));
     }
     if url::Url::parse(&o.token_url).is_err() {
         let message = format!("OAuth 2.0 token URL is invalid: {}", o.token_url);
-        return fail(auth_error(message), exchanges);
+        return Err(auth_error(message));
     }
 
-    if let Some(held) = refresh.take() {
-        let request = refresh_request(o, &held, timeout, skip_tls_verify);
-        match exchange(request, REFRESH_ORIGIN, engine, cancel, &mut exchanges).await {
-            Ok(answer) => {
-                let token = answer.token.clone();
-                store(o, answer);
-                let (_, refresh) = cached(o);
-                return Ok(hit(token, refresh, exchanges));
-            }
-            Err(e @ RunError::Http(HttpError::Cancelled)) => return fail(e, exchanges),
+    if !fresh && let Some(held) = refresh {
+        let request = refresh_request(o, &held, via.timeout, via.skip_tls_verify);
+        secrets.push(held);
+        match exchange(request, REFRESH_ORIGIN, via, exchanges).await {
+            Ok(answer) => return Ok(keep(o, answer)),
+            Err(e @ RunError::Http(HttpError::Cancelled)) => return Err(e),
             // Refused or unreadable: the full grant runs instead.
             Err(_) => drop_refresh_token(o),
         }
     }
 
-    if let ResolvedGrant::AuthorizationCode { .. } = o.grant {
-        let message = "OAuth 2.0 authorization_code grant isn't supported yet";
-        return fail(auth_error(message), exchanges);
-    }
-    let request = grant_request(o, timeout, skip_tls_verify);
-    match exchange(request, TOKEN_ORIGIN, engine, cancel, &mut exchanges).await {
-        Ok(answer) => {
-            let token = answer.token.clone();
-            store(o, answer);
-            let (_, refresh) = cached(o);
-            Ok(hit(token, refresh, exchanges))
+    let (timeout, skip) = (via.timeout, via.skip_tls_verify);
+    let request = match &o.grant {
+        ResolvedGrant::ClientCredentials => client_credentials_request(o, timeout, skip),
+        ResolvedGrant::Password { username, password } => {
+            password_request(o, username, password, timeout, skip)
         }
-        Err(e) => fail(e, exchanges),
+        ResolvedGrant::AuthorizationCode(g) => {
+            let signed = sign_in(o, g, via, exchanges).await?;
+            secrets.push(signed.code.clone());
+            secrets.extend(signed.verifier.clone());
+            let verifier = signed.verifier.as_deref();
+            code_request(
+                o,
+                &signed.code,
+                &signed.redirect_uri,
+                verifier,
+                timeout,
+                skip,
+            )
+        }
+    };
+    let answer = exchange(request, TOKEN_ORIGIN, via, exchanges).await?;
+    Ok(keep(o, answer))
+}
+
+/// Caches `answer` for `o` and returns its access token.
+fn keep(o: &Resolved, answer: Answer) -> String {
+    let token = answer.token.clone();
+    store(o, answer);
+    token
+}
+
+/// A browser sign-in's result: the code, the redirect URI it was issued
+/// for, and the PKCE code verifier.
+struct SignedIn {
+    code: String,
+    redirect_uri: String,
+    verifier: Option<String>,
+}
+
+/// The authorization code grant's browser step (RFC 6749 §4.1.1, RFC 7636,
+/// RFC 8252): listens on the loopback redirect URI, opens the browser at the
+/// authorization URL and waits for the redirect. Adds an [`AUTHORIZE_ORIGIN`]
+/// exchange once the browser has opened.
+async fn sign_in(
+    o: &Resolved,
+    g: &CodeGrant,
+    via: &Fetch<'_>,
+    exchanges: &mut Vec<ScriptExchange>,
+) -> Result<SignedIn, RunError> {
+    // Nothing listens or opens for settings that can't work.
+    if !g.auth_url_resolved {
+        return Err(auth_error(format!(
+            "OAuth 2.0 auth URL is invalid: {}",
+            g.auth_url
+        )));
     }
+    pkce::parse_auth_url(&g.auth_url).map_err(auth_error)?;
+    let Some(browser) = via.browser else {
+        return Err(auth_error(NO_BROWSER));
+    };
+    let listener = Listener::bind(&g.redirect_uri).map_err(auth_error)?;
+    let redirect_uri = listener.redirect_uri.clone();
+    let state = pkce::random_token();
+    let verifier = g.pkce.then(pkce::random_token);
+    let challenge = verifier.as_deref().map(pkce::challenge);
+    let url = pkce::authorize_url(
+        &g.auth_url,
+        &o.client_id,
+        &redirect_uri,
+        &o.scope,
+        &state,
+        challenge.as_deref(),
+    )
+    .map_err(auth_error)?;
+
+    let _signing_in = SigningIn::begin(o);
+    let started = Instant::now();
+    let mut step = ScriptExchange {
+        phase: Phase::Pre,
+        origin: AUTHORIZE_ORIGIN.to_string(),
+        method: "GET".to_string(),
+        url: url.clone(),
+        headers: Vec::new(),
+        outcome: Err(String::new()),
+    };
+    if let Err(e) = browser(&url) {
+        let message = format!("OAuth 2.0 couldn't open the browser: {e}");
+        step.outcome = Err(message.clone());
+        exchanges.push(step);
+        return Err(auth_error(message));
+    }
+    let waited = listener.wait(&state, SIGN_IN_TIMEOUT, via.cancel).await;
+    let (outcome, result) = match waited {
+        Ok(code) => {
+            let status = ExchangeStatus {
+                status: 200,
+                reason: "Signed in".to_string(),
+                elapsed: started.elapsed(),
+            };
+            (Ok(status), Ok(code))
+        }
+        Err(WaitError::Cancelled) => {
+            let e = HttpError::Cancelled;
+            (Err(e.to_string()), Err(RunError::Http(e)))
+        }
+        Err(e) => (Err(e.to_string()), Err(auth_error(e.to_string()))),
+    };
+    step.outcome = outcome;
+    exchanges.push(step);
+    Ok(SignedIn {
+        code: result?,
+        redirect_uri,
+        verifier,
+    })
+}
+
+/// Fetches a new token for `o` resolved against `vars` with the full grant,
+/// ignoring the cached access and refresh tokens: the editor's Get new
+/// token. Opens the browser for the authorization code grant.
+pub async fn fetch_new_token(
+    o: &OAuth2,
+    vars: &VarContext<'_>,
+    engine: &HttpEngine,
+    defaults: &HttpSettings,
+    browser: Option<BrowserOpener>,
+    cancel: CancellationToken,
+) -> Result<TokenStatus, RunError> {
+    let key = Resolved::new(o, vars, &mut Vec::new());
+    let via = Fetch {
+        engine,
+        timeout: None,
+        skip_tls_verify: defaults.skip_tls_verify,
+        browser: browser.as_ref(),
+        cancel: &cancel,
+    };
+    token(&key, &via, true).await.map_err(|f| f.error)?;
+    Ok(cache::status(&key))
 }
 
 /// A token endpoint's successful answer.
@@ -219,8 +431,7 @@ struct Answer {
 async fn exchange(
     request: PreparedRequest,
     origin: &str,
-    engine: &HttpEngine,
-    cancel: &CancellationToken,
+    via: &Fetch<'_>,
     exchanges: &mut Vec<ScriptExchange>,
 ) -> Result<Answer, RunError> {
     let mut exchange = ScriptExchange {
@@ -242,7 +453,7 @@ async fn exchange(
             .collect(),
         outcome: Err(String::new()),
     };
-    let sent = engine.send(request, cancel.clone()).await;
+    let sent = via.engine.send(request, via.cancel.clone()).await;
     let response = match sent {
         Ok(r) => {
             exchange.outcome = Ok(ExchangeStatus {
@@ -297,4 +508,29 @@ async fn exchange(
         expires_in,
         refresh_token: field("refresh_token"),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debug_redacts_secrets() {
+        let o = Resolved {
+            token_url: "http://h/token".into(),
+            client_id: "id".into(),
+            client_secret: "s3cret".into(),
+            scope: String::new(),
+            client_auth: ClientAuth::Basic,
+            grant: ResolvedGrant::Password {
+                username: "alice".into(),
+                password: "pw-1".into(),
+            },
+        };
+        let shown = format!("{o:?}");
+        assert!(!shown.contains("s3cret"), "{shown}");
+        assert!(!shown.contains("pw-1"), "{shown}");
+        assert!(shown.contains("alice"), "{shown}");
+        assert!(shown.contains(REDACTED), "{shown}");
+    }
 }

@@ -321,6 +321,7 @@ impl Workspace {
                 limits,
                 data: None,
                 iteration: Iteration::default(),
+                browser: None,
             };
             let result = run(input, &runtime, &engine, &defaults, token).await;
             let sent = SendSnapshot {

@@ -149,6 +149,7 @@ async fn run(args: RunArgs, io: Io<'_>, cancel: CancellationToken) -> i32 {
             data: data.as_ref(),
             iterations,
             delay: Duration::from_millis(args.delay),
+            browser: None,
         };
         let on_step = |step: zinne_runner::StepDone| {
             let row = data

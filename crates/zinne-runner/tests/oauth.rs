@@ -1,9 +1,12 @@
-//! OAuth 2.0 against the test server's `/token`: client credentials (client
-//! `id`, secret `secret`, Basic client auth, token `tok-123`), the password
-//! grant (`alice` / `pw`) and refresh tokens.
+//! OAuth 2.0 against the test server's `/token` and `/authorize`: client
+//! credentials (client `id`, secret `secret`, Basic client auth, token
+//! `tok-123`), the password grant (`alice` / `pw`), refresh tokens and the
+//! authorization code grant, its browser driven headlessly.
 
 use std::fs;
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -12,10 +15,12 @@ use zinne_core::collection::{Collection, RelPath};
 use zinne_core::model::{Auth, OAuth2};
 use zinne_core::runtime::RuntimeVars;
 use zinne_core::vars::VarContext;
-use zinne_http::{HttpEngine, HttpSettings, ProxySetting};
+use zinne_http::{
+    HttpEngine, HttpError, HttpSettings, PreparedBody, PreparedRequest, ProxySetting,
+};
 use zinne_runner::{
-    ExchangeStatus, Iteration, Limits, REDACTED, REFRESH_ORIGIN, RunError, RunInput, RunResult,
-    TOKEN_ORIGIN, TokenStatus, run, token_status,
+    AUTHORIZE_ORIGIN, BrowserOpener, ExchangeStatus, Iteration, Limits, REDACTED, REFRESH_ORIGIN,
+    RunError, RunInput, RunResult, TOKEN_ORIGIN, TokenStatus, fetch_new_token, run, token_status,
 };
 
 fn write(root: &Path, rel: &str, text: &str) {
@@ -58,12 +63,26 @@ async fn send(c: &Collection, rel: &str) -> RunResult {
 }
 
 async fn send_in(c: &Collection, rel: &str, env: &str) -> RunResult {
-    let loc = RelPath::from(rel);
-    let request = c.request(&loc).expect("request loaded").clone();
-    let s = HttpSettings {
+    send_with(c, rel, env, None, CancellationToken::new()).await
+}
+
+fn settings() -> HttpSettings {
+    HttpSettings {
         proxy: ProxySetting::Off,
         ..HttpSettings::default()
-    };
+    }
+}
+
+async fn send_with(
+    c: &Collection,
+    rel: &str,
+    env: &str,
+    browser: Option<BrowserOpener>,
+    cancel: CancellationToken,
+) -> RunResult {
+    let loc = RelPath::from(rel);
+    let request = c.request(&loc).expect("request loaded").clone();
+    let s = settings();
     let engine = HttpEngine::new(s.clone()).unwrap();
     run(
         RunInput {
@@ -74,11 +93,12 @@ async fn send_in(c: &Collection, rel: &str, env: &str) -> RunResult {
             limits: Limits::default(),
             data: None,
             iteration: Iteration::default(),
+            browser,
         },
         &RuntimeVars::default(),
         &engine,
         &s,
-        CancellationToken::new(),
+        cancel,
     )
     .await
 }
@@ -318,6 +338,9 @@ async fn refresh_rotation_keeps_new_refresh_token() {
         Ok(ExchangeStatus { status: 400, .. })
     ));
     assert!(echoed_auth(&third).starts_with("Bearer tok-pw-"));
+    // Every refresh token sent is masked, even one rotated away or refused.
+    assert!(second.secret_values.iter().any(|v| v == "ref-2"));
+    assert!(third.secret_values.iter().any(|v| v == "ref-3"));
     // failed_refresh_falls_back_to_full_grant: a fresh refresh token is held.
     assert!(matches!(
         status(&c, "r.toml", "local"),
@@ -414,4 +437,329 @@ async fn concurrent_sends_fetch_one_token() {
     let (a, b) = tokio::join!(send(&c, "r.toml"), send(&c, "r.toml"));
     assert_eq!(token_calls(&a) + token_calls(&b), 1);
     assert_eq!(echoed_auth(&a), echoed_auth(&b));
+}
+
+/// A browser that follows the authorization URL's redirects to the loopback
+/// listener, as a user approving at once would. Counts its calls.
+fn headless(calls: &Arc<AtomicUsize>) -> BrowserOpener {
+    let calls = Arc::clone(calls);
+    Arc::new(move |url: &str| {
+        calls.fetch_add(1, Ordering::SeqCst);
+        let url = url.to_owned();
+        tokio::spawn(async move {
+            let engine = HttpEngine::new(settings()).unwrap();
+            let get = PreparedRequest {
+                method: "GET".into(),
+                url,
+                headers: Vec::new(),
+                body: PreparedBody::None,
+                timeout: None,
+                follow_redirects: true,
+                skip_tls_verify: false,
+            };
+            let _ = engine.send(get, CancellationToken::new()).await;
+        });
+        Ok(())
+    })
+}
+
+/// A browser nobody signs in with. Counts its calls.
+fn idle(calls: &Arc<AtomicUsize>) -> BrowserOpener {
+    let calls = Arc::clone(calls);
+    Arc::new(move |_: &str| {
+        calls.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    })
+}
+
+/// An authorization-code request for `client` (`public`, or `id` with its
+/// secret) sent to `/echo`.
+fn code_request(client: &str, extra: &str) -> String {
+    let secret = if client == "id" {
+        "client_secret = \"{{clientSecret}}\"\n"
+    } else {
+        ""
+    };
+    format!(
+        r#"name = "R"
+url = "{{{{baseUrl}}}}/echo"
+
+[auth]
+type = "oauth2"
+grant = "authorization_code"
+token_url = "{{{{baseUrl}}}}/token"
+auth_url = "{{{{baseUrl}}}}/authorize"
+client_id = "{client}"
+{secret}{extra}"#
+    )
+}
+
+#[tokio::test]
+async fn authorization_code_sends_with_bearer() {
+    let srv = zinne_testserver::spawn().await;
+    let (_d, c) = collection(
+        &srv.base_url,
+        "secret",
+        &[("r.toml", &code_request("public", ""))],
+    );
+    let calls = Arc::new(AtomicUsize::new(0));
+    let r = send_with(
+        &c,
+        "r.toml",
+        "local",
+        Some(headless(&calls)),
+        CancellationToken::new(),
+    )
+    .await;
+    assert!(echoed_auth(&r).starts_with("Bearer tok-ac-"), "{r:?}");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(origins(&r), [AUTHORIZE_ORIGIN, TOKEN_ORIGIN]);
+    let authorize = &r.scripts.requests[0];
+    assert_eq!(authorize.method, "GET");
+    assert!(
+        authorize.url.contains("code_challenge_method=S256"),
+        "{}",
+        authorize.url
+    );
+    assert!(authorize.url.contains("client_id=public"));
+    assert!(
+        authorize
+            .url
+            .contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A")
+    );
+    assert!(matches!(
+        &authorize.outcome,
+        Ok(ExchangeStatus { status: 200, reason, .. }) if reason == "Signed in"
+    ));
+    // The code, the refresh token and the token are masked.
+    assert!(r.secret_values.iter().any(|v| v.starts_with("code-")));
+    assert!(r.secret_values.iter().any(|v| v == "ref-1"));
+    assert!(matches!(
+        status(&c, "r.toml", "local"),
+        TokenStatus::Held {
+            refresh_token: true,
+            ..
+        }
+    ));
+
+    // The cached token is reused without a browser.
+    let again = send_with(
+        &c,
+        "r.toml",
+        "local",
+        Some(headless(&calls)),
+        CancellationToken::new(),
+    )
+    .await;
+    assert_eq!(origins(&again), Vec::<&str>::new());
+    assert_eq!(echoed_auth(&again), echoed_auth(&r));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn confidential_client_without_pkce() {
+    let srv = zinne_testserver::spawn().await;
+    let (_d, c) = collection(
+        &srv.base_url,
+        "secret",
+        &[("r.toml", &code_request("id", "pkce = false\n"))],
+    );
+    let calls = Arc::new(AtomicUsize::new(0));
+    let r = send_with(
+        &c,
+        "r.toml",
+        "local",
+        Some(headless(&calls)),
+        CancellationToken::new(),
+    )
+    .await;
+    assert!(echoed_auth(&r).starts_with("Bearer tok-ac-"), "{r:?}");
+    let authorize = &r.scripts.requests[0];
+    assert_eq!(authorize.origin, AUTHORIZE_ORIGIN);
+    assert!(
+        !authorize.url.contains("code_challenge"),
+        "{}",
+        authorize.url
+    );
+    assert!(r.secret_values.iter().any(|v| v == "secret"));
+}
+
+#[tokio::test]
+async fn error_redirect_fails_without_sending() {
+    let srv = zinne_testserver::spawn().await;
+    let text =
+        code_request("public", "").replace("/authorize\"", "/authorize?error=access_denied\"");
+    let (_d, c) = collection(&srv.base_url, "secret", &[("r.toml", &text)]);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let r = send_with(
+        &c,
+        "r.toml",
+        "local",
+        Some(headless(&calls)),
+        CancellationToken::new(),
+    )
+    .await;
+    assert!(r.sent.is_none());
+    assert_eq!(
+        r.response,
+        Err(RunError::Auth(
+            "OAuth 2.0 authorization failed: access_denied (User denied)".into()
+        ))
+    );
+    assert_eq!(origins(&r), [AUTHORIZE_ORIGIN]);
+    assert!(r.scripts.requests[0].outcome.is_err());
+    assert_eq!(status(&c, "r.toml", "local"), TokenStatus::None);
+}
+
+#[tokio::test]
+async fn no_browser_fails_with_cli_message() {
+    let srv = zinne_testserver::spawn().await;
+    let (_d, c) = collection(
+        &srv.base_url,
+        "secret",
+        &[("r.toml", &code_request("public", ""))],
+    );
+    let r = send(&c, "r.toml").await;
+    assert!(r.sent.is_none());
+    assert_eq!(
+        r.response,
+        Err(RunError::Auth(
+            "OAuth 2.0 authorization code needs a browser sign-in, which zinne-cli can't do; \
+             use the password or client credentials grant, or set the Authorization header \
+             from an environment variable"
+                .into()
+        ))
+    );
+    assert!(origins(&r).is_empty());
+}
+
+#[tokio::test]
+async fn unresolved_auth_url_fails_before_opening() {
+    let srv = zinne_testserver::spawn().await;
+    for auth_url in ["{{authUrl}}", "{{baseUrl}}/{{authPath}}"] {
+        let text = code_request("public", "").replace("{{baseUrl}}/authorize", auth_url);
+        let (_d, c) = collection(&srv.base_url, "secret", &[("r.toml", &text)]);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let r = send_with(
+            &c,
+            "r.toml",
+            "local",
+            Some(headless(&calls)),
+            CancellationToken::new(),
+        )
+        .await;
+        assert!(
+            matches!(&r.response, Err(RunError::Auth(m)) if m.starts_with("OAuth 2.0 auth URL is invalid: ")),
+            "{:?}",
+            r.response
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "{auth_url}");
+        assert!(r.unresolved.iter().any(|n| n.starts_with("auth")));
+    }
+}
+
+#[tokio::test]
+async fn concurrent_sends_open_one_browser() {
+    let srv = zinne_testserver::spawn().await;
+    let (_d, c) = collection(
+        &srv.base_url,
+        "secret",
+        &[("r.toml", &code_request("public", ""))],
+    );
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (a, b) = tokio::join!(
+        send_with(
+            &c,
+            "r.toml",
+            "local",
+            Some(headless(&calls)),
+            CancellationToken::new()
+        ),
+        send_with(
+            &c,
+            "r.toml",
+            "local",
+            Some(headless(&calls)),
+            CancellationToken::new()
+        ),
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert!(echoed_auth(&a).starts_with("Bearer tok-ac-"));
+    assert_eq!(echoed_auth(&a), echoed_auth(&b));
+}
+
+#[tokio::test]
+async fn cancel_while_waiting() {
+    let srv = zinne_testserver::spawn().await;
+    let (_d, c) = collection(
+        &srv.base_url,
+        "secret",
+        &[("r.toml", &code_request("public", ""))],
+    );
+    let calls = Arc::new(AtomicUsize::new(0));
+    let cancel = CancellationToken::new();
+    let (r, ()) = tokio::join!(
+        send_with(&c, "r.toml", "local", Some(idle(&calls)), cancel.clone()),
+        async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert_eq!(status(&c, "r.toml", "local"), TokenStatus::SigningIn);
+            cancel.cancel();
+        }
+    );
+    assert_eq!(r.response, Err(RunError::Http(HttpError::Cancelled)));
+    assert!(r.sent.is_none());
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(origins(&r), [AUTHORIZE_ORIGIN]);
+    assert_eq!(status(&c, "r.toml", "local"), TokenStatus::None);
+}
+
+#[tokio::test]
+async fn fetch_new_token_ignores_cache() {
+    let srv = zinne_testserver::spawn().await;
+    let (_d, c) = collection(
+        &srv.base_url,
+        "secret",
+        &[("r.toml", &code_request("public", ""))],
+    );
+    let calls = Arc::new(AtomicUsize::new(0));
+    let first = send_with(
+        &c,
+        "r.toml",
+        "local",
+        Some(headless(&calls)),
+        CancellationToken::new(),
+    )
+    .await;
+    assert!(echoed_auth(&first).starts_with("Bearer tok-ac-"));
+
+    let rt = RuntimeVars::default();
+    let s = settings();
+    let engine = HttpEngine::new(s.clone()).unwrap();
+    let got = fetch_new_token(
+        &oauth_of(&c, "r.toml"),
+        &VarContext::new(&c, Some("local"), &rt),
+        &engine,
+        &s,
+        Some(headless(&calls)),
+        CancellationToken::new(),
+    )
+    .await;
+    assert!(
+        matches!(
+            got,
+            Ok(TokenStatus::Held {
+                refresh_token: true,
+                ..
+            })
+        ),
+        "{got:?}"
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    let next = send_with(&c, "r.toml", "local", None, CancellationToken::new()).await;
+    assert!(echoed_auth(&next).starts_with("Bearer tok-ac-"));
+    assert_ne!(
+        echoed_auth(&next),
+        echoed_auth(&first),
+        "the new token is used"
+    );
 }

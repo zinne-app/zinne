@@ -77,6 +77,11 @@ pub(super) fn cached(key: &Resolved) -> (Option<String>, Option<String>) {
     (token, refresh)
 }
 
+/// The refresh token held for `key`.
+pub(super) fn held_refresh_token(key: &Resolved) -> Option<String> {
+    lock(cache()).get(key)?.refresh_token.clone()
+}
+
 /// Caches `answer` for `key`. Without a new refresh token the one held is
 /// kept (RFC 6749 §6).
 pub(super) fn store(key: &Resolved, answer: Answer) {
@@ -148,12 +153,16 @@ pub enum TokenStatus {
 /// The token status for `o` resolved against `vars`, as a send would resolve
 /// it. Never sends anything.
 pub fn token_status(o: &OAuth2, vars: &VarContext) -> TokenStatus {
-    let key = Resolved::new(o, vars, &mut Vec::new());
-    if lock(signing_in()).contains(&key) {
+    status(&Resolved::new(o, vars, &mut Vec::new()))
+}
+
+/// The token status for `key`.
+pub(super) fn status(key: &Resolved) -> TokenStatus {
+    if lock(signing_in()).contains(key) {
         return TokenStatus::SigningIn;
     }
     let map = lock(cache());
-    let Some(entry) = map.get(&key) else {
+    let Some(entry) = map.get(key) else {
         return TokenStatus::None;
     };
     let now = Instant::now();
@@ -183,12 +192,10 @@ fn signing_in() -> &'static Mutex<HashSet<Resolved>> {
 
 /// Marks `key` as signing in until dropped. Held by the authorization code
 /// grant's browser step.
-#[allow(dead_code)]
-pub(crate) struct SigningIn(Resolved);
+pub(super) struct SigningIn(Resolved);
 
-#[allow(dead_code)]
 impl SigningIn {
-    pub(crate) fn begin(key: &Resolved) -> SigningIn {
+    pub(super) fn begin(key: &Resolved) -> SigningIn {
         lock(signing_in()).insert(key.clone());
         changed();
         SigningIn(key.clone())

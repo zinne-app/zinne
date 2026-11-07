@@ -99,6 +99,7 @@ async fn run_with(
             limits: Limits::default(),
             data: None,
             iteration: Iteration::default(),
+            browser: None,
         },
         rt,
         &engine,

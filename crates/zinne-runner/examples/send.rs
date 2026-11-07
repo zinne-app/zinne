@@ -78,6 +78,7 @@ async fn main() -> ExitCode {
             limits: Limits::default(),
             data: None,
             iteration: Iteration::default(),
+            browser: None,
         },
         &runtime,
         &engine,

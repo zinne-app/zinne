@@ -356,6 +356,7 @@ impl Workspace {
                 data: data.as_deref(),
                 iterations: options.iterations.max(1),
                 delay: Duration::from_millis(options.delay_ms),
+                browser: None,
             };
             let on_step = |step: StepDone| {
                 // Steps record to the global History only, under their

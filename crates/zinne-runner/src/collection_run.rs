@@ -13,6 +13,7 @@ use zinne_core::runtime::RuntimeVars;
 use zinne_http::{HttpEngine, HttpError, HttpSettings};
 use zinne_script::{Iteration, Limits, NextRequest};
 
+use crate::oauth::BrowserOpener;
 use crate::run::{RunError, RunInput, RunResult, apply_captures, run, step_passed};
 
 pub struct CollectionRunInput<'a> {
@@ -29,6 +30,8 @@ pub struct CollectionRunInput<'a> {
     pub iterations: usize,
     /// Waited before every step except the very first of the run.
     pub delay: Duration,
+    /// Handed to every step's [`RunInput::browser`].
+    pub browser: Option<BrowserOpener>,
 }
 
 /// Why an iteration ended before its last request.
@@ -131,6 +134,7 @@ where
                         index: k,
                         count: iterations,
                     },
+                    browser: input.browser.clone(),
                 },
                 &working,
                 engine,

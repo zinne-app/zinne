@@ -9,7 +9,7 @@ use tokio_util::sync::CancellationToken;
 use zinne_core::collection::{Collection, RelPath};
 use zinne_core::data_file::DataRow;
 use zinne_core::inherit::{inherited_scripts, resolve_effective};
-use zinne_core::model::{Auth, OAuth2Grant, Request, Scripts};
+use zinne_core::model::{Auth, Request, Scripts};
 use zinne_core::runtime::{RuntimeOp, RuntimeScope, RuntimeVars};
 use zinne_core::vars::VarContext;
 use zinne_http::{HttpEngine, HttpError, HttpResponse, HttpSettings, PreparedRequest};
@@ -35,6 +35,9 @@ pub struct RunInput<'a> {
     /// The iteration's row; None for a normal Send.
     pub data: Option<&'a DataRow>,
     pub iteration: Iteration,
+    /// Opens the browser for an OAuth 2.0 authorization code sign-in; `None`
+    /// where nobody can sign in (`zinne-cli`).
+    pub browser: Option<oauth::BrowserOpener>,
 }
 
 /// A cancelled pre phase ends the run as a cancelled send does (R4): nothing
@@ -353,13 +356,6 @@ pub async fn run(
             .iter()
             .any(|(n, _)| n.eq_ignore_ascii_case("authorization"))
     {
-        if matches!(o.grant, OAuth2Grant::AuthorizationCode { .. }) {
-            let e = RunError::Auth(format!(
-                "OAuth 2.0 {} grant isn't supported yet",
-                o.grant.id()
-            ));
-            return st.finish(unresolved, None, Err(e), Vec::new(), Vec::new());
-        }
         let key = oauth::Resolved::new(o, &st.vars(c, env), &mut unresolved);
         // The client secret and password are masked like any secret.
         for s in key.secrets() {
@@ -367,21 +363,22 @@ pub async fn run(
                 st.secret_values.push(s.to_string());
             }
         }
-        let fetched = oauth::token(
-            &key,
+        let via = oauth::Fetch {
             engine,
-            request.timeout,
-            request.skip_tls_verify,
-            &cancel,
-        )
-        .await;
+            timeout: request.timeout,
+            skip_tls_verify: request.skip_tls_verify,
+            browser: input.browser.as_ref(),
+            cancel: &cancel,
+        };
+        let fetched = oauth::token(&key, &via, false).await;
         match fetched {
             Ok(f) => {
                 st.report.requests.extend(f.exchanges);
                 request
                     .headers
                     .push(("Authorization".into(), format!("Bearer {}", f.token)));
-                // The tokens are secrets: masked by value everywhere.
+                // The tokens, code and verifier are secrets: masked by
+                // value everywhere.
                 for s in std::iter::once(f.token).chain(f.secrets) {
                     if !st.secret_values.contains(&s) {
                         st.secret_values.push(s);
