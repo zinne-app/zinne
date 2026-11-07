@@ -235,11 +235,13 @@ fn auth_display(a: &Auth) -> String {
         Auth::Bearer { token } => format!("Bearer {token}"),
         Auth::Basic { username, password } => format!("Basic {username}:{password}"),
         Auth::OAuth2(o) => format!(
-            "OAuth2 client_credentials {} id={} secret={} scope={} ({})",
+            "OAuth2 {} {} id={} secret={} scope={} extra={:?} ({})",
+            o.grant.id(),
             o.token_url,
             o.client_id,
             o.client_secret,
             o.scope,
+            o.grant,
             match o.client_auth {
                 zinne_core::model::ClientAuth::Basic => "basic",
                 zinne_core::model::ClientAuth::Body => "body",

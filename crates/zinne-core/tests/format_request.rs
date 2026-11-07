@@ -137,6 +137,7 @@ fn oauth2_client_credentials_parses() {
     assert_eq!(
         r.auth,
         Auth::OAuth2(OAuth2 {
+            grant: OAuth2Grant::ClientCredentials,
             token_url: "{{baseUrl}}/token".into(),
             client_id: "{{clientId}}".into(),
             client_secret: "{{clientSecret}}".into(),
@@ -158,8 +159,11 @@ fn oauth2_defaults_to_client_credentials_and_basic() {
 
 #[test]
 fn oauth2_unknown_grant_or_client_auth_is_error() {
-    let e = parse_request("[auth]\ntype = \"oauth2\"\ngrant = \"password\"\n").unwrap_err();
-    assert!(e.message.contains("password"), "{e}");
+    let e = parse_request("[auth]\ntype = \"oauth2\"\ngrant = \"implicit\"\n").unwrap_err();
+    assert!(
+        e.message.contains("unsupported oauth2 grant `implicit`"),
+        "{e}"
+    );
     let e = parse_request("[auth]\ntype = \"oauth2\"\nclient_auth = \"jwt\"\n").unwrap_err();
     assert!(e.message.contains("jwt"), "{e}");
 }
@@ -168,6 +172,7 @@ fn oauth2_unknown_grant_or_client_auth_is_error() {
 fn oauth2_round_trips_and_writes_canonically() {
     let mut req = parse_request("name = \"x\"\nurl = \"http://a\"\n").unwrap();
     req.auth = Auth::OAuth2(OAuth2 {
+        grant: OAuth2Grant::ClientCredentials,
         token_url: "{{tokenUrl}}".into(),
         client_id: "{{clientId}}".into(),
         client_secret: "{{clientSecret}}".into(),
@@ -190,4 +195,145 @@ fn oauth2_round_trips_and_writes_canonically() {
     let rewritten = write_request(&bearer, Some(&text));
     assert!(!rewritten.contains("token_url"), "{rewritten}");
     assert_eq!(parse_request(&rewritten).unwrap(), bearer);
+}
+
+const AUTH_CODE_TOML: &str = "name = \"x\"
+url = \"http://a\"
+
+[auth]
+type = \"oauth2\"
+grant = \"authorization_code\"
+token_url = \"https://login.example.com/oauth/token\"
+client_id = \"{{clientId}}\"
+client_secret = \"\"
+scope = \"openid profile orders:read\"
+auth_url = \"https://login.example.com/authorize\"
+redirect_uri = \"http://127.0.0.1:8765/callback\"
+";
+
+#[test]
+fn oauth2_authorization_code_round_trips() {
+    let r = parse_request(AUTH_CODE_TOML).unwrap();
+    let Auth::OAuth2(o) = &r.auth else {
+        panic!("not oauth2: {:?}", r.auth)
+    };
+    assert_eq!(
+        o.grant,
+        OAuth2Grant::AuthorizationCode {
+            auth_url: "https://login.example.com/authorize".into(),
+            redirect_uri: "http://127.0.0.1:8765/callback".into(),
+            pkce: true,
+        }
+    );
+    let text = write_request(&r, None);
+    assert!(!text.contains("pkce"), "{text}");
+    assert_eq!(parse_request(&text).unwrap(), r);
+    assert_eq!(write_request(&r, Some(AUTH_CODE_TOML)), AUTH_CODE_TOML);
+}
+
+#[test]
+fn oauth2_pkce_false_is_written_and_true_is_not() {
+    let mut r = parse_request(AUTH_CODE_TOML).unwrap();
+    let Auth::OAuth2(o) = &mut r.auth else {
+        panic!()
+    };
+    let OAuth2Grant::AuthorizationCode { pkce, .. } = &mut o.grant else {
+        panic!()
+    };
+    *pkce = false;
+    let text = write_request(&r, None);
+    assert!(text.contains("pkce = false"), "{text}");
+    assert_eq!(parse_request(&text).unwrap(), r);
+    let Auth::OAuth2(o) = &mut r.auth else {
+        panic!()
+    };
+    let OAuth2Grant::AuthorizationCode { pkce, .. } = &mut o.grant else {
+        panic!()
+    };
+    *pkce = true;
+    let text = write_request(&r, Some(&text));
+    assert!(!text.contains("pkce"), "{text}");
+}
+
+#[test]
+fn oauth2_password_round_trips() {
+    let src = "name = \"x\"
+method = \"GET\"
+url = \"http://a\"
+
+[auth]
+type = \"oauth2\"
+username = \"alice\"
+password = \"{{pw}}\"
+grant = \"password\"
+token_url = \"http://a/token\"
+client_id = \"id\"
+client_secret = \"\"
+";
+    let r = parse_request(src).unwrap();
+    let Auth::OAuth2(o) = &r.auth else {
+        panic!("not oauth2: {:?}", r.auth)
+    };
+    assert_eq!(
+        o.grant,
+        OAuth2Grant::Password {
+            username: "alice".into(),
+            password: "{{pw}}".into()
+        }
+    );
+    assert_eq!(write_request(&r, None), src);
+}
+
+#[test]
+fn oauth2_client_credentials_file_unchanged() {
+    let src = "name = \"x\"
+method = \"GET\"
+url = \"http://a\"
+
+[auth]
+type = \"oauth2\"
+grant = \"client_credentials\"
+token_url = \"{{baseUrl}}/token\"
+client_id = \"{{clientId}}\"
+client_secret = \"{{clientSecret}}\"
+scope = \"read write\"
+client_auth = \"body\"
+";
+    let r = parse_request(src).unwrap();
+    assert_eq!(write_request(&r, None), src);
+    assert_eq!(write_request(&r, Some(src)), src);
+}
+
+#[test]
+fn oauth2_grant_keys_are_checked() {
+    // A key of another grant is ignored by the parser, kept while nothing
+    // else changes, and dropped once the auth is rewritten.
+    let src = "name = \"x\"
+url = \"http://a\"
+
+[auth]
+type = \"oauth2\"
+grant = \"password\"
+token_url = \"http://a/token\"
+client_id = \"id\"
+client_secret = \"\"
+username = \"alice\"
+password = \"pw\"
+auth_url = \"http://a/authorize\"
+";
+    let mut r = parse_request(src).unwrap();
+    assert_eq!(write_request(&r, Some(src)), src);
+    let Auth::OAuth2(o) = &mut r.auth else {
+        panic!()
+    };
+    o.client_id = "other".into();
+    let text = write_request(&r, Some(src));
+    assert!(!text.contains("auth_url"), "{text}");
+    assert!(text.contains("username = \"alice\""), "{text}");
+
+    let e = parse_request("[auth]\ntype = \"oauth2\"\ngrant = \"implicit\"\n").unwrap_err();
+    assert!(
+        e.message.contains("unsupported oauth2 grant `implicit`"),
+        "{e}"
+    );
 }

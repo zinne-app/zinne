@@ -496,7 +496,7 @@ fn auth_texts(auth: &Auth) -> Vec<&str> {
         Auth::Bearer { token } => vec![token],
         Auth::Basic { username, password } => vec![username, password],
         Auth::ApiKey { key, value, .. } => vec![key, value],
-        Auth::OAuth2(o) => vec![&o.token_url, &o.client_id, &o.client_secret, &o.scope],
+        Auth::OAuth2(o) => o.texts().into_iter().map(|s| s.as_str()).collect(),
         Auth::Inherit | Auth::None => vec![],
     }
 }

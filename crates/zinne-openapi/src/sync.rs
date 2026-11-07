@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use zinne_core::collection::{Collection, Fingerprint, Folder, Node, RelPath, fingerprint_file};
 use zinne_core::format::meta::OpenApiSource;
-use zinne_core::model::{ApiKeyLocation, Auth, Request};
+use zinne_core::model::{ApiKeyLocation, Auth, OAuth2Grant, Request};
 
 use crate::generate::unique;
 use crate::spec::load_spec_bytes;
@@ -435,7 +435,11 @@ fn auth_description(auth: &Auth) -> String {
         Auth::Inherit | Auth::None => "no authentication".into(),
         Auth::Bearer { .. } => "bearer token auth".into(),
         Auth::Basic { .. } => "basic auth".into(),
-        Auth::OAuth2(_) => "OAuth 2.0 client credentials".into(),
+        Auth::OAuth2(o) => match &o.grant {
+            OAuth2Grant::ClientCredentials => "OAuth 2.0 client credentials".into(),
+            OAuth2Grant::AuthorizationCode { .. } => "OAuth 2.0 authorization code".into(),
+            OAuth2Grant::Password { .. } => "OAuth 2.0 password grant".into(),
+        },
         Auth::ApiKey { key, location, .. } => {
             let place = match location {
                 ApiKeyLocation::Header => "header",

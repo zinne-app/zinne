@@ -312,10 +312,9 @@ fn masked_request(request: &Request, mask: &SentMask) -> Request {
             m(value);
         }
         Auth::OAuth2(o) => {
-            m(&mut o.token_url);
-            m(&mut o.client_id);
-            m(&mut o.client_secret);
-            m(&mut o.scope);
+            for t in o.texts_mut() {
+                m(t);
+            }
         }
     }
     match &mut r.body {

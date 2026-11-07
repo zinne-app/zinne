@@ -323,7 +323,10 @@ impl AuthEditor {
                     _ => ApiKeyLocation::Header,
                 },
             },
-            Auth::OAuth2(_) => Auth::OAuth2(OAuth2 {
+            Auth::OAuth2(ref o) => Auth::OAuth2(OAuth2 {
+                // The editor only builds client credentials until it grows
+                // the other grants; keep whatever it was given.
+                grant: o.grant.clone(),
                 token_url: text(&self.token_url),
                 client_id: text(&self.client_id),
                 client_secret: text(&self.client_secret),

@@ -73,10 +73,9 @@ pub fn resolve_for_copy(
         }
         // Copied without a token: getting one means a network call.
         Auth::OAuth2(o) => {
-            o.token_url = x.text(&o.token_url);
-            o.client_id = x.text(&o.client_id);
-            o.client_secret = x.text(&o.client_secret);
-            o.scope = x.text(&o.scope);
+            for t in o.texts_mut() {
+                *t = x.text(t);
+            }
         }
     }
     match &mut r.body {

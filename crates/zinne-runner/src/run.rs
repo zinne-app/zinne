@@ -9,7 +9,7 @@ use tokio_util::sync::CancellationToken;
 use zinne_core::collection::{Collection, RelPath};
 use zinne_core::data_file::DataRow;
 use zinne_core::inherit::{inherited_scripts, resolve_effective};
-use zinne_core::model::{Auth, Request, Scripts};
+use zinne_core::model::{Auth, OAuth2Grant, Request, Scripts};
 use zinne_core::runtime::{RuntimeOp, RuntimeScope, RuntimeVars};
 use zinne_core::vars::VarContext;
 use zinne_http::{HttpEngine, HttpError, HttpResponse, HttpSettings, PreparedRequest};
@@ -353,6 +353,13 @@ pub async fn run(
             .iter()
             .any(|(n, _)| n.eq_ignore_ascii_case("authorization"))
     {
+        if !matches!(o.grant, OAuth2Grant::ClientCredentials) {
+            let e = RunError::Auth(format!(
+                "OAuth 2.0 {} grant isn't supported yet",
+                o.grant.id()
+            ));
+            return st.finish(unresolved, None, Err(e), Vec::new(), Vec::new());
+        }
         let key = oauth::Resolved::new(o, &st.vars(c, env), &mut unresolved);
         // The client secret is masked like any secret, wherever it shows.
         for s in key.secrets() {

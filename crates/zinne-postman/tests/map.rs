@@ -1101,6 +1101,7 @@ fn oauth2_client_credentials_is_mapped() {
     assert_eq!(
         request(&c, "CC").request.auth,
         Auth::OAuth2(zinne_core::model::OAuth2 {
+            grant: zinne_core::model::OAuth2Grant::ClientCredentials,
             token_url: "{{authUrl}}/token".into(),
             client_id: "{{clientId}}".into(),
             client_secret: "{{clientSecret}}".into(),

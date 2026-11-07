@@ -98,20 +98,101 @@ pub enum Auth {
         value: String,
         location: ApiKeyLocation,
     },
-    /// OAuth 2.0, client credentials grant: a token is fetched from
-    /// `token_url` before the request is sent and sent as `Bearer`.
+    /// OAuth 2.0: a token is fetched from `token_url` before the request is
+    /// sent and sent as `Bearer`.
     OAuth2(OAuth2),
 }
 
-/// OAuth 2.0 client credentials settings. Every field may hold `{{var}}`s.
+/// OAuth 2.0 settings. Every field may hold `{{var}}`s.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct OAuth2 {
+    pub grant: OAuth2Grant,
     pub token_url: String,
     pub client_id: String,
     pub client_secret: String,
     /// Space-separated scopes; empty sends no `scope`.
     pub scope: String,
     pub client_auth: ClientAuth,
+}
+
+/// The OAuth 2.0 grant, with the fields only that grant uses.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub enum OAuth2Grant {
+    #[default]
+    ClientCredentials,
+    AuthorizationCode {
+        auth_url: String,
+        redirect_uri: String,
+        pkce: bool,
+    },
+    Password {
+        username: String,
+        password: String,
+    },
+}
+
+impl OAuth2Grant {
+    /// The grant's name in the file format.
+    pub fn id(&self) -> &'static str {
+        match self {
+            OAuth2Grant::ClientCredentials => "client_credentials",
+            OAuth2Grant::AuthorizationCode { .. } => "authorization_code",
+            OAuth2Grant::Password { .. } => "password",
+        }
+    }
+}
+
+impl OAuth2 {
+    /// Every user-entered string, in a fixed order (shared fields, then the
+    /// grant's).
+    pub fn texts(&self) -> Vec<&String> {
+        let mut v = vec![
+            &self.token_url,
+            &self.client_id,
+            &self.client_secret,
+            &self.scope,
+        ];
+        match &self.grant {
+            OAuth2Grant::ClientCredentials => {}
+            OAuth2Grant::AuthorizationCode {
+                auth_url,
+                redirect_uri,
+                ..
+            } => v.extend([auth_url, redirect_uri]),
+            OAuth2Grant::Password { username, password } => v.extend([username, password]),
+        }
+        v
+    }
+
+    /// Mutable twin of [`OAuth2::texts`], same order.
+    pub fn texts_mut(&mut self) -> Vec<&mut String> {
+        let mut v = vec![
+            &mut self.token_url,
+            &mut self.client_id,
+            &mut self.client_secret,
+            &mut self.scope,
+        ];
+        match &mut self.grant {
+            OAuth2Grant::ClientCredentials => {}
+            OAuth2Grant::AuthorizationCode {
+                auth_url,
+                redirect_uri,
+                ..
+            } => v.extend([auth_url, redirect_uri]),
+            OAuth2Grant::Password { username, password } => v.extend([username, password]),
+        }
+        v
+    }
+
+    /// The secret-bearing strings: `client_secret`, and `password` for the
+    /// password grant.
+    pub fn secret_texts(&self) -> Vec<&String> {
+        let mut v = vec![&self.client_secret];
+        if let OAuth2Grant::Password { password, .. } = &self.grant {
+            v.push(password);
+        }
+        v
+    }
 }
 
 /// Where the client ID and secret go in the token request.

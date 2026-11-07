@@ -1,7 +1,7 @@
 //! Postman auth → [`Auth`] (R17).
 
 use serde_json::Value;
-use zinne_core::model::{ApiKeyLocation, Auth, ClientAuth, OAuth2};
+use zinne_core::model::{ApiKeyLocation, Auth, ClientAuth, OAuth2, OAuth2Grant};
 use zinne_core::vars::var_refs;
 
 use crate::ReportKind;
@@ -67,6 +67,7 @@ pub(crate) fn map_auth(
                 place = param("clientAuth");
             }
             Auth::OAuth2(OAuth2 {
+                grant: OAuth2Grant::ClientCredentials,
                 token_url: param("accessTokenUrl"),
                 client_id: param("clientId"),
                 client_secret,

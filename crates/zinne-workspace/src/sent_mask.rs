@@ -144,7 +144,7 @@ impl SentMask {
                 }
             }
             Auth::OAuth2(o) => {
-                for text in [&o.token_url, &o.client_id, &o.client_secret, &o.scope] {
+                for text in o.texts() {
                     f.secret(text, 0);
                 }
                 // The fetched token is always a secret.

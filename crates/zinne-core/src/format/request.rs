@@ -79,6 +79,12 @@ pub(crate) struct FileAuth {
     pub scope: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub client_auth: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auth_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub redirect_uri: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pkce: Option<bool>,
     #[serde(rename = "in", skip_serializing_if = "Option::is_none")]
     pub location: Option<String>,
 }
@@ -288,15 +294,25 @@ impl FileAuth {
                 },
             },
             "oauth2" => {
-                match self.grant.as_deref() {
-                    None | Some("") | Some(GRANT_CLIENT_CREDENTIALS) => {}
+                let grant = match self.grant.as_deref() {
+                    None | Some("") | Some("client_credentials") => OAuth2Grant::ClientCredentials,
+                    Some("authorization_code") => OAuth2Grant::AuthorizationCode {
+                        auth_url: s(self.auth_url),
+                        redirect_uri: s(self.redirect_uri),
+                        pkce: self.pkce.unwrap_or(true),
+                    },
+                    Some("password") => OAuth2Grant::Password {
+                        username: s(self.username),
+                        password: s(self.password),
+                    },
                     Some(other) => {
                         return Err(FormatError::new(format!(
                             "unsupported oauth2 grant `{other}`"
                         )));
                     }
-                }
+                };
                 Auth::OAuth2(OAuth2 {
+                    grant,
                     token_url: s(self.token_url),
                     client_id: s(self.client_id),
                     client_secret: s(self.client_secret),
@@ -316,9 +332,6 @@ impl FileAuth {
         })
     }
 }
-
-/// The only OAuth 2.0 grant supported so far.
-const GRANT_CLIENT_CREDENTIALS: &str = "client_credentials";
 
 impl FileBody {
     fn into_model(self) -> Result<Body, FormatError> {
@@ -464,7 +477,29 @@ impl FileAuth {
                 ..kind("apikey")
             },
             Auth::OAuth2(o) => FileAuth {
-                grant: Some(GRANT_CLIENT_CREDENTIALS.to_string()),
+                grant: Some(o.grant.id().to_string()),
+                auth_url: match &o.grant {
+                    OAuth2Grant::AuthorizationCode { auth_url, .. } => Some(auth_url.clone()),
+                    _ => None,
+                },
+                redirect_uri: match &o.grant {
+                    OAuth2Grant::AuthorizationCode { redirect_uri, .. } => {
+                        Some(redirect_uri.clone())
+                    }
+                    _ => None,
+                },
+                pkce: match &o.grant {
+                    OAuth2Grant::AuthorizationCode { pkce: false, .. } => Some(false),
+                    _ => None,
+                },
+                username: match &o.grant {
+                    OAuth2Grant::Password { username, .. } => Some(username.clone()),
+                    _ => None,
+                },
+                password: match &o.grant {
+                    OAuth2Grant::Password { password, .. } => Some(password.clone()),
+                    _ => None,
+                },
                 token_url: Some(o.token_url.clone()),
                 client_id: Some(o.client_id.clone()),
                 client_secret: Some(o.client_secret.clone()),
@@ -605,6 +640,9 @@ fn struct_keys(path: &[&str]) -> Option<&'static [&'static str]> {
             "client_secret",
             "scope",
             "client_auth",
+            "auth_url",
+            "redirect_uri",
+            "pkce",
         ],
         ["body"] => &[
             "type",
@@ -643,14 +681,43 @@ impl Schema for RequestSchema {
             (["auth"], "bearer") => &["token"],
             (["auth"], "basic") => &["username", "password"],
             (["auth"], "apikey") => &["key", "value", "in"],
-            (["auth"], "oauth2") => &[
-                "grant",
-                "token_url",
-                "client_id",
-                "client_secret",
-                "scope",
-                "client_auth",
-            ],
+            (["auth"], "oauth2") => {
+                match table
+                    .get("grant")
+                    .and_then(Item::as_str)
+                    .unwrap_or_default()
+                {
+                    "authorization_code" => &[
+                        "grant",
+                        "token_url",
+                        "client_id",
+                        "client_secret",
+                        "scope",
+                        "client_auth",
+                        "auth_url",
+                        "redirect_uri",
+                        "pkce",
+                    ],
+                    "password" => &[
+                        "grant",
+                        "token_url",
+                        "client_id",
+                        "client_secret",
+                        "scope",
+                        "client_auth",
+                        "username",
+                        "password",
+                    ],
+                    _ => &[
+                        "grant",
+                        "token_url",
+                        "client_id",
+                        "client_secret",
+                        "scope",
+                        "client_auth",
+                    ],
+                }
+            }
             (["auth"], _) => &[],
             (["body"], "json" | "text" | "xml") => &["content"],
             (["body"], "form-urlencoded") => &["fields", "fields_disabled"],
@@ -673,6 +740,7 @@ impl Schema for RequestSchema {
             (["auth"], "type") => str_is(&["", "inherit"]),
             (["auth"], "in") => str_is(&["header"]),
             (["auth"], "client_auth") => str_is(&["basic"]),
+            (["auth"], "pkce") => item.as_bool() == Some(true),
             (["body"], "type") => str_is(&["", "none"]),
             (["body", "part"] | ["assert"] | ["capture"], "enabled") => {
                 item.as_bool() == Some(true)
