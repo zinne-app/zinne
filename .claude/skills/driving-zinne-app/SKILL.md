@@ -1,83 +1,76 @@
 ---
 name: driving-zinne-app
-description: Use when asked to run, launch, screenshot or click through the zinne desktop app (GPUI, macOS), or to confirm a UI change, colour, contrast, menu, dialog or tooltip in the real app rather than in tests.
+description: Use when asked to run, screenshot or click through the zinne desktop app (GPUI, macOS), or to confirm a UI change, colour, contrast, menu, dialog or tooltip as it really renders rather than in headless tests.
 ---
 
 # Driving the zinne app
 
 ## Overview
 
-zinne is a GPUI app: AppleScript `click at` never reaches it, and keystrokes
-go to whatever app is frontmost. These scripts post real mouse events and
-refuse any input unless zinne is frontmost.
+Don't drive the real app through macOS. `crates/zinne-app/tests/visual.rs`
+renders the real shell with Metal in a window that is never shown, sends
+clicks and keys straight into GPUI, and reads screenshots from the rendered
+texture. It needs no AppleScript, no synthetic OS events, and no
+Accessibility, Automation or Screen Recording permission. It never touches
+the user's screen, mouse, keyboard or focus.
 
-Run everything through `zsh`, from the repo root. Shell variables don't
-carry between tool calls, so set `D` in each call:
+Never use `osascript`, System Events, `screencapture` or CGEvent posting to
+drive zinne: security tooling flags them.
 
 ```bash
-zsh .claude/skills/driving-zinne-app/scripts/launch.sh   # builds first: give it a 600000 ms timeout
-D=.claude/skills/driving-zinne-app/scripts/drive.sh
-zsh $D front                                   # once, before the first input
-zsh $D click 379 150                           # screen points (here: the sidebar's "…" button)
-zsh $D shot target/zinne-drive/menu.png        # whole window
-zsh $D quit                                    # always, when done
+cargo test -p zinne-app --test visual              # all checks; first build: 600000 ms timeout
+cargo test -p zinne-app --test visual -- runner    # only checks whose name contains "runner"
+ZINNE_DOCS_SHOTS=1 cargo test -p zinne-app --test visual   # also rewrite docs/mockups/screenshots/
 ```
 
-`launch.sh DIR` opens a collection you choose. Without DIR it opens a fresh
-temp copy of `crates/zinne-core/tests/fixtures/sample-api` (two environments,
-one broken request), so the repo's files are never edited.
+PNGs land in `target/zinne-visual/`, always at 2x (1 window point = 2 image
+pixels) on any display. The window is 1200 x 800 points, the size `main.rs`
+opens, with no macOS title bar.
 
-## Quick reference
+## Adding a check
 
-| Need | Command |
+Write a `fn` in `mod mac` and list it in `run()`. `open(theme, prepare)`
+gives a fresh copy of `sample-api` with `local` active, a mock API that
+answers every path with 200 and `{"path", "access_token"}`, and the theme
+set. `prepare` can edit the copy first (e.g. remove `broken/`).
+
+| Need | Helper |
 |---|---|
-| Window position and size | `zsh $D bounds` → `x y w h` |
-| Left / right click, hover | `zsh $D click X Y`, `zsh $D rclick X Y`, `zsh $D move X Y` |
-| Key | `zsh $D key 53` (Esc), `125` Down, `126` Up, `36` Return, `48` Tab |
-| Shortcut | `zsh $D key 14 command` (⌘E), `zsh $D key 35 command,shift` (⇧⌘P) |
-| Type text | `zsh $D type 'hello'` |
-| Screenshot a box | `zsh $D shot FILE X Y W H` (points) |
-| Text colour in a screenshot | `zsh $D darkest FILE X0 X1 Y0 Y1` → `#rrggbb` (image pixels, X1/Y1 exclusive) |
+| Both themes | `for (name, choice, appearance) in THEMES` |
+| Click an element | `click(&mut s, "sidebar-more")` or `click(&mut s, ("runner-row", 0usize))`, by GPUI element id |
+| Hover | `hover(&mut s, id)` |
+| Keys | `keys(&mut s, "cmd-shift-p")`, `keys(&mut s, "down")`, through the app keymap |
+| Element present, bounds | `find(&mut s, id)` → `Option<ElementSnapshot>` (`.bounds()`, `.label()`, `.value()`) |
+| Model calls | `s.cx.update(\|cx\| s.model.update(cx, \|m, cx\| …))`, e.g. `set_run_data` instead of the file dialog |
+| Wait for HTTP | `wait_run_done(&mut s, t)` or `wait_until(&mut s, "what", \|s\| …)` (real time, 5 s cap) |
+| Screenshot | `shot(&mut s, "name", Some("mocha/runner"))`; the docs path is only written with `ZINNE_DOCS_SHOTS=1` |
+| Bounds to image pixels | `px_box(bounds)` |
+| Text colour | `ink(&img, box, background)`: the pixel furthest from the background, for light or dark text |
 
-## Coordinates
-
-- Input takes **screen points**. Screenshots are **2× points** (Retina).
-- A pixel `(px, py)` in a shot of box `(X, Y, …)` is the point
-  `(X + px/2, Y + py/2)`. If the image viewer says it was shown downscaled,
-  scale back to original pixels first.
-- Find targets by shooting the whole window (`zsh $D shot FILE`), then
-  crop to the area you need. Take a fresh shot after every action; don't
-  reuse coordinates from another run, the window can move.
+Element ids come from `.id(...)` in `crates/zinne-app/src`; `rg '"runner-'`
+lists the runner's.
 
 ## Rules
 
-- `zsh $D front` only before the first input. Calling it again between inputs
-  re-activates the app and closes an open menu or popup.
-- An input refused with `frontmost app is …` means the user switched
-  windows: run `zsh $D front` once and redo the step, never bypass the guard.
-- Look at every screenshot before claiming a result. A blank or unchanged
-  frame is a failure, not a pass.
-- `zsh $D quit` at the end, also after a failure.
+- Look at every PNG before claiming a result. A blank or unchanged frame is
+  a failure, not a pass. Shots are 2400 x 1600: downscale (`sips -Z 1200`)
+  or crop before reading them.
+- Check that a new pixel assertion can fail: break the thing it guards
+  (e.g. undo the change), run it, see it fail, restore.
+- Compare `ink` samples with each other, not with theme hex values;
+  antialiasing makes them a little weaker than the true colour.
+- Only rewrite `docs/mockups/screenshots/` when the user asks for it.
+
+## What it can't show
+
+Native OS pieces aren't GPUI-rendered: the file dialog behind "Select
+file…", the macOS menu bar and title bar, the Dock. Set state through the
+model instead (`set_run_data` for the file dialog) and say what wasn't seen.
+Tooltips appear after a timer: `hover(&mut s, id)`, then
+`s.cx.advance_clock(...)`.
 
 ## GPUI behaviour that looks like bugs
 
-- Tooltips hide on mouse-down but return after the hover delay while the
-  pointer stays put. `zsh $D move` away before a shot.
 - Hovering a menu row also selects it, so hover and arrow keys look the same.
-- The app writes `~/.config/zinne/settings.toml`: every launch adds the
-  collection to `recent_collections`; the theme is `theme = "latte"` etc.
-  Switch themes with the command palette ("Theme: …"), not by editing it.
-- To compare contrast, sample the darkest pixel of a glyph with `darkest`
-  on a shot of the state you are checking. Pad the box a few pixels around
-  the glyph, keeping other text out. Antialiasing makes the result a little
-  lighter than the true colour, so compare samples with each other, not
-  with theme hex values.
-
-## Common mistakes
-
-| Mistake | Fix |
-|---|---|
-| `target/debug/zinne-app` | The binary is `target/debug/zinne` (`launch.sh` runs it) |
-| `osascript … click at {x, y}` | Doesn't reach GPUI; use `zsh $D click` |
-| Raw `osascript keystroke` | Unguarded: types into the browser if zinne lost focus; use `zsh $D key`/`type` |
-| Second launch while running | `launch.sh` refuses; `zsh $D quit` first |
+- The theme comes from `Settings::theme` when the shell opens; setting it on
+  `App` before opening is overwritten.
