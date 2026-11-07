@@ -436,6 +436,183 @@ fn search_counts_matches(cx: &mut TestAppContext) {
     assert!(exists(vcx, "match-hidden"));
 }
 
+/// Click into the filter field and replace its text with `text`.
+fn type_filter(vcx: &mut VisualTestContext, text: &str) {
+    vcx.update(|window, cx| window.click("body-filter", cx));
+    vcx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-a backspace"
+    } else {
+        "ctrl-a backspace"
+    });
+    if !text.is_empty() {
+        vcx.simulate_input(text);
+    }
+    vcx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn filter_narrows_a_json_body(cx: &mut TestAppContext) {
+    let (view, vcx) = body_window(cx);
+    let body = json!({"items": [{"id": 7, "name": "a"}, {"id": 8, "name": "b"}], "total": 2});
+    let body = Bytes::from(serde_json::to_vec(&body).unwrap());
+    view.update(vcx, |v, cx| {
+        v.set_body(body.clone(), Some("application/json".into()), cx)
+    });
+    vcx.run_until_parked();
+    let whole = view.read_with(vcx, |v, _| v.line_count());
+    assert!(exists(vcx, "body-filter"));
+    assert!(!exists(vcx, "filter-status"));
+
+    // `$` may be left out; the matches replace the body.
+    type_filter(vcx, "items[*].id");
+    assert_eq!(label(vcx, "filter-status").as_deref(), Some("2 matches"));
+    assert_eq!(
+        view.read_with(vcx, |v, _| v.text()).as_deref(),
+        Some("[\n  7,\n  8\n]")
+    );
+
+    // Search and Copy work on what is shown.
+    vcx.update(|window, cx| view.read(cx).focus_handle(cx).focus(window, cx));
+    vcx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-f"
+    } else {
+        "ctrl-f"
+    });
+    vcx.simulate_input("8");
+    vcx.run_until_parked();
+    assert_eq!(label(vcx, "match-count").as_deref(), Some("1 / 1"));
+    vcx.update(|window, cx| window.click("body-copy", cx));
+    let copied = vcx.read_from_clipboard().and_then(|c| c.text());
+    assert_eq!(copied.as_deref(), Some("[\n  7,\n  8\n]"));
+
+    // A filter expression with one match.
+    type_filter(vcx, "$.items[?@.id == 8].name");
+    assert_eq!(label(vcx, "filter-status").as_deref(), Some("1 match"));
+    assert_eq!(
+        view.read_with(vcx, |v, _| v.text()).as_deref(),
+        Some("[\n  \"b\"\n]")
+    );
+
+    // A bad path shows the whole body and the error.
+    type_filter(vcx, "$.items[");
+    let error = label(vcx, "filter-status").unwrap();
+    assert!(!error.contains("match"), "{error}");
+    assert_eq!(view.read_with(vcx, |v, _| v.line_count()), whole);
+
+    // A new body keeps the filter and applies it.
+    type_filter(vcx, "total");
+    let next = Bytes::from_static(br#"{"total":5}"#);
+    view.update(vcx, |v, cx| {
+        v.set_body(next, Some("application/json".into()), cx)
+    });
+    vcx.run_until_parked();
+    assert_eq!(
+        view.read_with(vcx, |v, _| v.text()).as_deref(),
+        Some("[\n  5\n]")
+    );
+
+    // Clearing the field shows the whole body again.
+    type_filter(vcx, "");
+    assert!(!exists(vcx, "filter-status"));
+    assert_eq!(
+        view.read_with(vcx, |v, _| v.text()).as_deref(),
+        Some("{\n  \"total\": 5\n}")
+    );
+
+    // Text bodies have no filter.
+    view.update(vcx, |v, cx| {
+        v.set_body(Bytes::from_static(b"plain"), Some("text/plain".into()), cx)
+    });
+    vcx.run_until_parked();
+    assert!(!exists(vcx, "body-filter"));
+}
+
+/// A 3×2 PNG.
+fn png() -> Vec<u8> {
+    let mut out = Vec::new();
+    let img = image::RgbaImage::from_pixel(3, 2, image::Rgba([200, 30, 30, 255]));
+    img.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+        .unwrap();
+    out
+}
+
+#[gpui_kit::test]
+fn image_body_is_drawn(cx: &mut TestAppContext) {
+    let (view, vcx) = body_window(cx);
+    let bytes = png();
+    let size = bytes.len();
+    // Sniffed, whatever the content type says.
+    view.update(vcx, |v, cx| {
+        v.set_body(
+            Bytes::from(bytes),
+            Some("application/octet-stream".into()),
+            cx,
+        )
+    });
+    vcx.run_until_parked();
+    assert!(exists(vcx, "body-image"));
+    assert_eq!(
+        label(vcx, "body-image-caption"),
+        Some(format!("PNG image · {size} B"))
+    );
+    assert!(!exists(vcx, "body-message"));
+    assert!(!exists(vcx, "body-copy"));
+    assert!(!exists(vcx, "body-filter"));
+    assert!(!exists(vcx, "body-open"));
+    assert!(exists(vcx, "body-save"));
+
+    // An SVG is drawn too, not listed as text.
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"/>"#;
+    view.update(vcx, |v, cx| {
+        v.set_body(Bytes::from_static(svg), Some("image/svg+xml".into()), cx)
+    });
+    vcx.run_until_parked();
+    assert!(exists(vcx, "body-image"));
+    assert_eq!(view.read_with(vcx, |v, _| v.line_count()), None);
+
+    // A JSON body afterwards is listed again.
+    view.update(vcx, |v, cx| {
+        v.set_body(Bytes::from_static(b"[1]"), None, cx)
+    });
+    vcx.run_until_parked();
+    assert!(!exists(vcx, "body-image"));
+    assert!(!exists(vcx, "body-image-caption"));
+    assert_eq!(view.read_with(vcx, |v, _| v.line_count()), Some(3));
+}
+
+#[gpui_kit::test]
+fn html_body_opens_in_the_browser(cx: &mut TestAppContext) {
+    let (view, vcx) = body_window(cx);
+    let html = b"<!doctype html><p>hi</p>";
+    view.update(vcx, |v, cx| {
+        v.set_body(
+            Bytes::from_static(html),
+            Some("text/html; charset=utf-8".into()),
+            cx,
+        )
+    });
+    vcx.run_until_parked();
+    // The source is still listed, with an Open button beside Copy.
+    assert_eq!(view.read_with(vcx, |v, _| v.line_count()), Some(1));
+    assert!(exists(vcx, "body-copy"));
+    assert!(exists(vcx, "body-open"));
+    vcx.update(|window, cx| window.click("body-open", cx));
+    vcx.run_until_parked();
+    let url = vcx.opened_url().expect("opened a URL");
+    assert!(
+        url.starts_with("file://") && url.ends_with(".html"),
+        "{url}"
+    );
+    let path = PathBuf::from(url.strip_prefix("file://").unwrap());
+    assert_eq!(fs::read(&path).unwrap(), html);
+    fs::remove_file(path).ok();
+
+    // JSON has no Open button.
+    view.update(vcx, |v, cx| v.set_body(Bytes::from_static(b"{}"), None, cx));
+    vcx.run_until_parked();
+    assert!(!exists(vcx, "body-open"));
+}
+
 #[gpui_kit::test]
 fn tests_tab_summary(cx: &mut TestAppContext) {
     let mut s = open(cx);

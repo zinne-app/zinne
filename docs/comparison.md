@@ -82,8 +82,8 @@ Legend: ✅ supported · ⚠️ partial · ❌ not supported
 |---|---|---|---|
 | Highlighted body with search, copy, save | ✅ | ✅ | ✅ |
 | Timeline (redirect hops, request as sent) | ✅ | ⚠️ Console | ✅ |
-| Image, HTML or PDF preview | ❌ | ✅ | ✅ |
-| JSON filter / JSONPath in the response | ❌ | ⚠️ | ✅ |
+| Image, HTML or PDF preview | ⚠️ Images drawn inline; HTML and PDF open in the system browser or viewer | ✅ | ✅ |
+| JSON filter / JSONPath in the response | ✅ RFC 9535 JSONPath, with search and copy over the result | ⚠️ | ✅ |
 | History | ✅ Per request and global, saved in SQLite, masked | ✅ Cloud | ⚠️ Limited |
 | Command palette and fuzzy request finder | ✅ | ⚠️ | ⚠️ |
 | Keyboard-first, themes | ✅ | ⚠️ | ⚠️ |
@@ -101,7 +101,7 @@ Legend: ✅ supported · ⚠️ partial · ❌ not supported
 ## Where things stand
 
 - **Where Zinne is ahead:** native speed, strong secret handling (masking everywhere, `.local/` kept out of git, no keychain), the OpenAPI three-way sync, asserts and captures you set up without code, and a Postman import that reviews secrets.
-- **Main gaps compared with Bruno:** no GraphQL, WebSocket or gRPC, OAuth2 limited to client credentials, no Digest auth, no code generation, and no response preview.
+- **Main gaps compared with Bruno:** no GraphQL, WebSocket or gRPC, OAuth2 limited to client credentials, no Digest auth, no code generation, and no embedded HTML/PDF preview.
 - **Compared with Postman,** the gap is mostly its cloud platform (mocks, monitors, docs, team workspaces). Zinne leaves that out on purpose.
 
 ## Top features to add
@@ -113,8 +113,7 @@ Should add: how much the feature matters for Zinne's audience (developers testin
 | 1 | **OAuth 2.0, other grants** (authorization code with PKCE, password, refresh tokens) | ★★★☆☆ | High | Client credentials is done. Authorization code needs a browser hand-off and a loopback callback, and refresh-token handling on top of the existing in-memory cache. |
 | 2 | **Code generation beyond cURL** (JavaScript, Python, Go and others, from the request as sent) | ★★★☆☆ | Low | Both competitors have it, and people paste requests into code all the time. Zinne already builds the request as sent for cURL, so each language is a template over that. Secrets need the same warning cURL copy gives. |
 | 3 | **GraphQL requests** (body type with query + variables, schema introspection, autocomplete) | ★★★☆☆ | Medium (basic) / High (with autocomplete) | Both competitors support it, and it is the most common protocol after REST. A query + variables editor sent as JSON is small. Introspection-driven completion and docs are where the effort goes. |
-| 4 | **Response preview and JSON filter** (images, HTML, PDF; a JSONPath filter over the body) | ★★★☆☆ | Low–Medium | Both competitors have it. Images and HTML are the common cases. A filter box over the existing JSON view is small. |
 
-The headless CLI (`zinne-cli`) and OAuth 2.0 client credentials are done.
+The headless CLI (`zinne-cli`), OAuth 2.0 client credentials, response preview and the JSON filter are done.
 
 **Close runners-up:** Digest / AWS SigV4 auth (★★☆☆☆, Medium) and WebSocket (★★☆☆☆, Medium–High).

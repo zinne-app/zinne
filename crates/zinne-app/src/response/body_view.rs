@@ -1,5 +1,7 @@
 //! The response body: formatted off the UI thread, rendered as a virtual list
-//! of highlighted lines, with search, copy and save.
+//! of highlighted lines, with search, a JSONPath filter, copy and save.
+//! Images are drawn instead of the lines; HTML and PDF open in the system
+//! viewer.
 
 use std::ops::Range;
 use std::path::PathBuf;
@@ -14,12 +16,15 @@ use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, FocusHandle, Focusable,
-    HighlightStyle, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _, StyledText,
-    Subscription, Task, TestSupportExt as _, UniformListScrollHandle, Window, div,
-    prelude::FluentBuilder as _, uniform_list,
+    HighlightStyle, Hsla, Image, ImageFormat, InteractiveElement as _, IntoElement, ObjectFit,
+    ParentElement as _, Render, ScrollStrategy, SharedString, StatefulInteractiveElement as _,
+    Styled as _, StyledImage as _, StyledText, Subscription, Task, TestSupportExt as _,
+    UniformListScrollHandle, Window, div, img, prelude::FluentBuilder as _, uniform_list,
 };
+use serde_json::Value;
 use zinne_workspace::body::{BodyDoc, BodyKind, Tok, format_size};
+use zinne_workspace::json_filter;
+use zinne_workspace::preview::{ImageType, Preview, preview_dir, preview_of, write_preview_file};
 
 use crate::actions::FindInBody;
 
@@ -36,11 +41,34 @@ enum BodyState {
     Ready(Arc<BodyDoc>),
 }
 
+/// What the filter field last produced.
+#[derive(Clone, Debug, PartialEq)]
+enum FilterStatus {
+    Matches(usize),
+    /// A bad path or a body that isn't JSON; the whole body is shown.
+    Error(String),
+}
+
 pub struct BodyView {
     focus: FocusHandle,
     /// The bytes as received, for Save.
     raw: Option<Bytes>,
     state: BodyState,
+    /// How the body can be previewed, from its first bytes and content type.
+    preview: Option<Preview>,
+    /// The image drawn in place of the lines.
+    image: Option<Arc<Image>>,
+    filter: Entity<InputState>,
+    /// The filter text the shown result is for.
+    filter_query: String,
+    /// The body parsed once for filtering, kept while the body is shown.
+    json: Option<Arc<Value>>,
+    /// The matches of the filter, shown (and searched and copied) instead
+    /// of the body.
+    filtered: Option<Arc<BodyDoc>>,
+    filter_status: Option<FilterStatus>,
+    filter_generation: u64,
+    filter_task: Option<Task<()>>,
     /// Bumped by every new body, so an older build that lands late is dropped.
     build_generation: u64,
     build: Option<Task<()>>,
@@ -60,25 +88,39 @@ pub struct BodyView {
 impl BodyView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
-        let subscriptions =
-            vec![
-                cx.subscribe_in(&search, window, |this, _, event, _, cx| match event {
-                    InputEvent::Change => {
-                        // Enter can report a change too; only a new query searches.
-                        if this.search.read(cx).value() != this.query {
-                            this.run_search(cx)
-                        }
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter $.items[*].id"));
+        let subscriptions = vec![
+            cx.subscribe_in(&search, window, |this, _, event, _, cx| match event {
+                InputEvent::Change => {
+                    // Enter can report a change too; only a new query searches.
+                    if this.search.read(cx).value() != this.query {
+                        this.run_search(cx)
                     }
-                    InputEvent::PressEnter { shift, .. } => {
-                        this.step(if *shift { -1 } else { 1 }, cx)
-                    }
-                    _ => {}
-                }),
-            ];
+                }
+                InputEvent::PressEnter { shift, .. } => this.step(if *shift { -1 } else { 1 }, cx),
+                _ => {}
+            }),
+            cx.subscribe_in(&filter, window, |this, _, event, _, cx| {
+                if matches!(event, InputEvent::Change)
+                    && this.filter.read(cx).value() != this.filter_query
+                {
+                    this.run_filter(cx)
+                }
+            }),
+        ];
         BodyView {
             focus: cx.focus_handle(),
             raw: None,
             state: BodyState::None,
+            preview: None,
+            image: None,
+            filter,
+            filter_query: String::new(),
+            json: None,
+            filtered: None,
+            filter_status: None,
+            filter_generation: 0,
+            filter_task: None,
             build_generation: 0,
             build: None,
             search,
@@ -95,8 +137,16 @@ impl BodyView {
 
     /// Show a new body. It is formatted off the UI thread, with
     /// "Formatting…" shown meanwhile; a newer body supersedes it.
+    /// A filter typed for an earlier body is applied to this one.
     pub fn set_body(&mut self, body: Bytes, content_type: Option<String>, cx: &mut Context<Self>) {
         self.reset(cx);
+        self.preview = preview_of(&body, content_type.as_deref());
+        if let Some(Preview::Image(kind)) = self.preview {
+            self.image = Some(Arc::new(Image::from_bytes(
+                image_format(kind),
+                body.to_vec(),
+            )));
+        }
         self.raw = Some(body.clone());
         self.state = BodyState::Formatting;
         let generation = self.build_generation;
@@ -111,6 +161,7 @@ impl BodyView {
                 this.state = BodyState::Ready(Arc::new(doc));
                 this.scroll.scroll_to_item(0, ScrollStrategy::Top);
                 this.run_search(cx);
+                this.run_filter(cx);
                 cx.notify();
             })
             .ok();
@@ -127,6 +178,13 @@ impl BodyView {
         self.build = None;
         self.raw = None;
         self.state = BodyState::None;
+        self.preview = None;
+        self.image = None;
+        self.json = None;
+        self.filtered = None;
+        self.filter_status = None;
+        self.filter_generation += 1;
+        self.filter_task = None;
         self.search_generation += 1;
         self.search_task = None;
         self.matches.clear();
@@ -141,10 +199,39 @@ impl BodyView {
         }
     }
 
-    /// A doc with lines to list (JSON or text).
+    /// A doc with lines to list: the filter's matches, or the body when it
+    /// is JSON or text and not drawn as an image.
     fn lines(&self) -> Option<&Arc<BodyDoc>> {
-        self.doc()
-            .filter(|d| matches!(d.kind(), BodyKind::Json | BodyKind::Text))
+        if self.image.is_some() {
+            return None;
+        }
+        self.filtered.as_ref().or_else(|| {
+            self.doc()
+                .filter(|d| matches!(d.kind(), BodyKind::Json | BodyKind::Text))
+        })
+    }
+
+    /// A JSON body, which the filter field is offered for.
+    fn filterable(&self) -> bool {
+        self.doc().is_some_and(|d| d.kind() == BodyKind::Json)
+    }
+
+    /// The image caption, `PNG image · 12.0 KB`, when the body is drawn as one.
+    pub fn image_caption(&self) -> Option<String> {
+        let Some(Preview::Image(kind)) = self.preview else {
+            return None;
+        };
+        let size = self.raw.as_ref().map_or(0, Bytes::len);
+        Some(format!("{} image · {}", kind.name(), format_size(size)))
+    }
+
+    /// `3 matches`, `1 match` or the filter's error.
+    pub fn filter_label(&self) -> Option<String> {
+        match self.filter_status.as_ref()? {
+            FilterStatus::Matches(1) => Some("1 match".to_string()),
+            FilterStatus::Matches(n) => Some(format!("{n} matches")),
+            FilterStatus::Error(e) => Some(e.clone()),
+        }
     }
 
     /// The message shown instead of lines: `Formatting…`,
@@ -153,6 +240,7 @@ impl BodyView {
         match &self.state {
             BodyState::None => None,
             BodyState::Formatting => Some("Formatting…".to_string()),
+            BodyState::Ready(_) if self.image.is_some() => None,
             BodyState::Ready(doc) => match doc.kind() {
                 BodyKind::Binary => {
                     let size = self.raw.as_ref().map_or(0, Bytes::len);
@@ -251,6 +339,102 @@ impl BodyView {
         }
     }
 
+    /// Run the filter off the UI thread; the newest text wins. The body is
+    /// parsed on the first run and kept for the next ones. An empty field,
+    /// a bad path or a body that isn't JSON shows the whole body.
+    fn run_filter(&mut self, cx: &mut Context<Self>) {
+        self.filter_generation += 1;
+        self.filter_query = self.filter.read(cx).value().to_string();
+        let raw = self.raw.clone().filter(|_| self.filterable());
+        let (Some(raw), Some(_)) = (raw, json_filter::normalize(&self.filter_query)) else {
+            self.filter_task = None;
+            self.set_filtered(None, None, cx);
+            return;
+        };
+        let generation = self.filter_generation;
+        let query = self.filter_query.clone();
+        let cached = self.json.clone();
+        let work = cx.background_spawn(async move {
+            let json = match cached {
+                Some(v) => Some(v),
+                None => serde_json::from_slice::<Value>(&raw).ok().map(Arc::new),
+            };
+            let result = match &json {
+                None => Err("Body is not valid JSON".to_string()),
+                Some(v) => json_filter::filter(v, &query).map(|f| {
+                    let doc = BodyDoc::build(f.text.as_bytes(), Some("application/json"));
+                    (Arc::new(doc), f.count)
+                }),
+            };
+            (json, result)
+        });
+        self.filter_task = Some(cx.spawn(async move |this, cx| {
+            let (json, result) = work.await;
+            this.update(cx, |this, cx| {
+                if this.filter_generation != generation {
+                    return;
+                }
+                this.json = json;
+                match result {
+                    Ok((doc, count)) => {
+                        this.set_filtered(Some(doc), Some(FilterStatus::Matches(count)), cx)
+                    }
+                    Err(e) => this.set_filtered(None, Some(FilterStatus::Error(e)), cx),
+                }
+            })
+            .ok();
+        }));
+    }
+
+    /// Show `filtered` (or the body) from the top, searched again.
+    fn set_filtered(
+        &mut self,
+        filtered: Option<Arc<BodyDoc>>,
+        status: Option<FilterStatus>,
+        cx: &mut Context<Self>,
+    ) {
+        let changed = match (&filtered, &self.filtered) {
+            (Some(a), Some(b)) => !Arc::ptr_eq(a, b),
+            (None, None) => false,
+            _ => true,
+        };
+        self.filtered = filtered;
+        self.filter_status = status;
+        if changed {
+            self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+            self.run_search(cx);
+        }
+        cx.notify();
+    }
+
+    /// Hand an HTML page or PDF to the system viewer through a temp file.
+    fn open_external(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(bytes), Some(preview)) = (self.raw.clone(), self.preview) else {
+            return;
+        };
+        if matches!(preview, Preview::Image(_)) {
+            return;
+        }
+        cx.spawn_in(window, async move |_, cx| {
+            let written = cx
+                .background_spawn(
+                    async move { write_preview_file(&preview_dir(), &bytes, preview) },
+                )
+                .await;
+            match written {
+                Ok(url) => {
+                    cx.update(|_, cx| cx.open_url(&url)).ok();
+                }
+                Err(e) => {
+                    let note = error_note(format!("Couldn't open the response: {e}"));
+                    cx.update(|window, cx| window.push_notification(note, cx))
+                        .ok();
+                }
+            }
+        })
+        .detach();
+    }
+
     fn copy(&mut self, cx: &mut Context<Self>) {
         if let Some(doc) = self.lines() {
             cx.write_to_clipboard(ClipboardItem::new_string(doc.text().to_string()));
@@ -263,9 +447,12 @@ impl BodyView {
         let Some(bytes) = self.raw.clone() else {
             return;
         };
-        let name = match self.doc().map(|d| d.kind()) {
-            Some(BodyKind::Json) => "response.json",
-            Some(BodyKind::Text) => "response.txt",
+        let name = match (self.preview, self.doc().map(|d| d.kind())) {
+            (Some(Preview::Image(kind)), _) => image_file_name(kind),
+            (Some(Preview::Html), _) => "response.html",
+            (Some(Preview::Pdf), _) => "response.pdf",
+            (_, Some(BodyKind::Json)) => "response.json",
+            (_, Some(BodyKind::Text)) => "response.txt",
             _ => "response.bin",
         };
         let dir = dirs::download_dir()
@@ -340,6 +527,18 @@ impl BodyView {
 
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let lines = self.lines().is_some();
+        let filterable = self.filterable() && self.image.is_none();
+        let failed = matches!(self.filter_status, Some(FilterStatus::Error(_)));
+        let filter_color = if failed {
+            cx.theme().danger
+        } else {
+            cx.theme().muted_foreground
+        };
+        let open = match self.preview {
+            Some(Preview::Html) => Some("Open in Browser"),
+            Some(Preview::Pdf) => Some("Open in Viewer"),
+            _ => None,
+        };
         h_flex()
             .id("body-toolbar")
             .gap_2()
@@ -350,6 +549,7 @@ impl BodyView {
                     div()
                         .id("body-search")
                         .w_64()
+                        .min_w_24()
                         .child(Input::new(&self.search).small()),
                 )
                 .when_some(self.match_label(), |el, count| {
@@ -373,8 +573,50 @@ impl BodyView {
                             .child("Match beyond the displayed part of the line"),
                     )
                 })
-                .child(div().flex_1())
-                .child(
+            })
+            .when(filterable, |el| {
+                el.child(
+                    div()
+                        .id("body-filter")
+                        .test_support()
+                        .w_64()
+                        .min_w_24()
+                        .child(Input::new(&self.filter).small()),
+                )
+                .when_some(self.filter_label(), |el, text| {
+                    el.child(
+                        div()
+                            .id("filter-status")
+                            .aria_label(text.clone())
+                            .test_support()
+                            // A count never shrinks; a long error is cut.
+                            .map(|el| {
+                                if failed {
+                                    el.min_w_0().max_w_48().truncate()
+                                } else {
+                                    el.flex_none().whitespace_nowrap()
+                                }
+                            })
+                            .text_sm()
+                            .text_color(filter_color)
+                            .child(text),
+                    )
+                })
+            })
+            .when_some(self.image_caption(), |el, caption| {
+                el.child(
+                    div()
+                        .id("body-image-caption")
+                        .aria_label(caption.clone())
+                        .test_support()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(caption),
+                )
+            })
+            .child(div().flex_1())
+            .when(lines, |el| {
+                el.child(
                     div().id("body-copy").test_support().child(
                         Button::new("body-copy-button")
                             .label("Copy")
@@ -383,7 +625,18 @@ impl BodyView {
                     ),
                 )
             })
-            .when(!lines, |el| el.child(div().flex_1()))
+            .when_some(open, |el, label| {
+                el.child(
+                    div().id("body-open").test_support().child(
+                        Button::new("body-open-button")
+                            .label(label)
+                            .small()
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.open_external(window, cx)),
+                            ),
+                    ),
+                )
+            })
             .child(
                 div().id("body-save").test_support().child(
                     Button::new("body-save-button")
@@ -392,6 +645,32 @@ impl BodyView {
                         .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
                 ),
             )
+    }
+}
+
+fn image_format(kind: ImageType) -> ImageFormat {
+    match kind {
+        ImageType::Png => ImageFormat::Png,
+        ImageType::Jpeg => ImageFormat::Jpeg,
+        ImageType::Gif => ImageFormat::Gif,
+        ImageType::Webp => ImageFormat::Webp,
+        ImageType::Svg => ImageFormat::Svg,
+        ImageType::Bmp => ImageFormat::Bmp,
+        ImageType::Ico => ImageFormat::Ico,
+        ImageType::Tiff => ImageFormat::Tiff,
+    }
+}
+
+fn image_file_name(kind: ImageType) -> &'static str {
+    match kind {
+        ImageType::Png => "response.png",
+        ImageType::Jpeg => "response.jpg",
+        ImageType::Gif => "response.gif",
+        ImageType::Webp => "response.webp",
+        ImageType::Svg => "response.svg",
+        ImageType::Bmp => "response.bmp",
+        ImageType::Ico => "response.ico",
+        ImageType::Tiff => "response.tiff",
     }
 }
 
@@ -484,6 +763,26 @@ impl Render for BodyView {
                         .test_support()
                         .text_color(muted)
                         .child(message),
+                )
+                .into_any_element()
+        } else if let Some(image) = self.image.clone() {
+            div()
+                .id("body-image")
+                .test_support()
+                .size_full()
+                .p_2()
+                .child(
+                    img(image)
+                        .size_full()
+                        .object_fit(ObjectFit::ScaleDown)
+                        .with_fallback(move || {
+                            div()
+                                .id("body-image-error")
+                                .test_support()
+                                .text_color(muted)
+                                .child("Couldn't decode the image")
+                                .into_any_element()
+                        }),
                 )
                 .into_any_element()
         } else if let Some(doc) = self.lines() {

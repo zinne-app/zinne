@@ -75,6 +75,7 @@ mod mac {
             ("runner", runner),
             ("runner_data", runner_data),
             ("timeline_script_requests", timeline_script_requests),
+            ("response_body_preview", response_body_preview),
         ];
         let filter: Vec<String> = std::env::args()
             .skip(1)
@@ -188,14 +189,28 @@ mod mac {
 
     /// Answers every request with 200 and a small JSON body, so the
     /// fixture's requests (`/auth/login`, `/users/{{id}}`, …) all pass.
+    /// A path ending in `.png` gets a 160 × 100 red PNG instead.
     fn mock_api() -> axum::Router {
         axum::Router::new().fallback(|uri: axum::http::Uri| async move {
             let path = uri.path_and_query().map_or("/", |p| p.as_str()).to_string();
+            if path.ends_with(".png") {
+                return ([(axum::http::header::CONTENT_TYPE, "image/png")], red_png());
+            }
             (
                 [(axum::http::header::CONTENT_TYPE, "application/json")],
-                format!(r#"{{"path":"{path}","access_token":"t0k3n"}}"#),
+                format!(r#"{{"path":"{path}","access_token":"t0k3n"}}"#).into_bytes(),
             )
         })
+    }
+
+    const RED: Rgba<u8> = Rgba([220, 20, 20, 255]);
+
+    fn red_png() -> Vec<u8> {
+        let mut out = Vec::new();
+        RgbaImage::from_pixel(160, 100, RED)
+            .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+            .unwrap();
+        out
     }
 
     fn copy_dir(from: &Path, to: &Path) {
@@ -436,6 +451,68 @@ mod mac {
 
     /// The Timeline of a request whose pre-request script made two calls:
     /// one answered, one that failed.
+    /// The JSON filter over a response, then a PNG response drawn in the
+    /// Body tab.
+    fn response_body_preview() {
+        for (name, choice, appearance) in THEMES {
+            let mut s = open((choice, appearance), |_| {});
+            let (c, model) = (s.c, s.model.clone());
+            let t = s.cx.update(|cx| {
+                model.update(cx, |m, cx| {
+                    let t =
+                        m.ws.open_request(c, &RelPath::from("auth/login.toml"))
+                            .unwrap();
+                    cx.notify();
+                    t
+                })
+            });
+            settle(&mut s);
+            let send = |s: &mut Setup| {
+                s.cx.update(|cx| model.update(cx, |m, cx| m.send(t, cx)));
+                wait_until(s, "response", |s| {
+                    s.cx.update(|cx| {
+                        matches!(model.read(cx).ws.tab(t).unwrap().run, RunState::Done(_))
+                    })
+                });
+                settle(s);
+            };
+            send(&mut s);
+
+            click(&mut s, "body-filter");
+            s.cx.simulate_input(s.window, "access_token");
+            wait_until(&mut s, "filter result", |s| {
+                find(s, "filter-status")
+                    .and_then(|e| e.label().map(|l| l.to_string()))
+                    .as_deref()
+                    == Some("1 match")
+            });
+            shot(&mut s, &format!("body-filter-{name}"), None);
+
+            s.cx.update(|cx| {
+                model.update(cx, |m, cx| {
+                    m.ws.update_draft(t, |r| {
+                        r.method = zinne_core::model::Method::Get;
+                        r.url = "{{baseUrl}}/logo.png".to_string();
+                        r.body = Default::default();
+                    });
+                    cx.notify();
+                })
+            });
+            settle(&mut s);
+            send(&mut s);
+            assert!(find(&mut s, "body-image-caption").is_some(), "caption");
+            assert!(
+                find(&mut s, "body-filter").is_none(),
+                "no filter on an image"
+            );
+            let image = find(&mut s, "body-image").expect("image").bounds();
+            let img = shot(&mut s, &format!("body-image-{name}"), None);
+            let (l, t, r, b) = px_box(image);
+            let centre = *img.get_pixel((l + r) / 2, (t + b) / 2);
+            assert!(distance(centre, RED) < 30, "centre is {}", hex(centre));
+        }
+    }
+
     fn timeline_script_requests() {
         for (name, choice, appearance) in THEMES {
             let mut s = open((choice, appearance), |_| {});
