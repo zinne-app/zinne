@@ -48,7 +48,9 @@ impl HttpEngine {
         // Redirects are followed by hand in `exchange` so every hop is recorded.
         let builder = Client::builder()
             .redirect(reqwest::redirect::Policy::none())
-            .cookie_provider(self.cookies.clone());
+            .cookie_provider(self.cookies.clone())
+            // A request's own `User-Agent` header replaces this.
+            .user_agent(crate::DEFAULT_USER_AGENT);
         let builder = tls::apply_tls(builder, &self.settings, skip_tls_verify)?;
         let builder = tls::apply_proxy(builder, &self.settings.proxy)?;
         builder.build().map_err(|e| map_error(&e))

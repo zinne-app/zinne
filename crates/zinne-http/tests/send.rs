@@ -147,3 +147,24 @@ async fn gzip_response_decoded() {
     let resp = engine().send(r, CancellationToken::new()).await.unwrap();
     assert_eq!(&resp.body[..], br#"{"gzip":true}"#.as_slice());
 }
+
+#[tokio::test]
+async fn default_user_agent_sent_and_overridable() {
+    let s = zinne_testserver::spawn().await;
+    let e = engine();
+    let resp = e
+        .send(
+            req("GET", format!("{}/echo", s.base_url)),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        json(&resp)["headers"]["user-agent"],
+        zinne_http::DEFAULT_USER_AGENT
+    );
+    let mut r = req("GET", format!("{}/echo", s.base_url));
+    r.headers.push(("User-Agent".into(), "mine/1".into()));
+    let resp = e.send(r, CancellationToken::new()).await.unwrap();
+    assert_eq!(json(&resp)["headers"]["user-agent"], "mine/1");
+}

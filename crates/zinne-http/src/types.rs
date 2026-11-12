@@ -3,6 +3,10 @@ use std::time::Duration;
 
 use bytes::Bytes;
 
+/// The `User-Agent` sent when a request sets none. Some servers and gateways
+/// reject requests without one.
+pub const DEFAULT_USER_AGENT: &str = concat!("Zinne/", env!("CARGO_PKG_VERSION"));
+
 /// A fully resolved request, ready to send.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PreparedRequest {

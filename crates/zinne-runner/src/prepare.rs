@@ -10,7 +10,9 @@ use zinne_core::inherit::EffectiveRequest;
 use zinne_core::model::{ApiKeyLocation, Auth, Body, KeyValue, PartValue};
 use zinne_core::path_params::{path_param_rows, substitute_path_params};
 use zinne_core::vars::VarContext;
-use zinne_http::{HttpSettings, PreparedBody, PreparedPart, PreparedPartKind, PreparedRequest};
+use zinne_http::{
+    DEFAULT_USER_AGENT, HttpSettings, PreparedBody, PreparedPart, PreparedPartKind, PreparedRequest,
+};
 
 pub struct Prepared {
     pub request: PreparedRequest,
@@ -219,6 +221,10 @@ pub fn prepare(
         && !has_name(&headers, "Content-Type")
     {
         headers.push(("Content-Type".into(), ct));
+    }
+    // Added here rather than only by the engine, so it shows in the request as sent.
+    if !has_name(&headers, "User-Agent") {
+        headers.push(("User-Agent".into(), DEFAULT_USER_AGENT.into()));
     }
 
     if !url_text.contains("://") {

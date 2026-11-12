@@ -468,3 +468,16 @@ fn path_param_values_that_look_like_structure_stay_one_segment() {
     let p = run(r, &[]).unwrap();
     assert_eq!(p.request.url, "http://h/x%3Fy/50%25/%7B%7Bother%7D%7D");
 }
+
+#[test]
+fn default_user_agent_not_overriding() {
+    let mut r = req("http://h/");
+    let p = run(r.clone(), &[]).unwrap();
+    assert_eq!(
+        header(&p, "user-agent"),
+        [format!("Zinne/{}", env!("CARGO_PKG_VERSION"))]
+    );
+    r.headers = vec![kv("user-agent", "mine/1", true)];
+    let p = run(r, &[]).unwrap();
+    assert_eq!(header(&p, "User-Agent"), ["mine/1"]);
+}
