@@ -44,10 +44,12 @@ mod mac {
     use tempfile::TempDir;
     use zinne_app::actions::keymap;
     use zinne_app::model::{RunnerGlobal, WorkspaceModel};
+    use zinne_app::request::SubTab;
     use zinne_app::response::DockTab;
     use zinne_app::shell::Shell;
     use zinne_app::theme::{apply_theme_for, load_themes};
     use zinne_core::collection::RelPath;
+    use zinne_core::model::{Auth, KeyValue};
     use zinne_testserver::TestServer;
     use zinne_workspace::runner::RunnerState;
     use zinne_workspace::runs::Runner;
@@ -76,6 +78,7 @@ mod mac {
             ("runner_data", runner_data),
             ("timeline_script_requests", timeline_script_requests),
             ("response_body_preview", response_body_preview),
+            ("headers_sent_automatically", headers_sent_automatically),
         ];
         let filter: Vec<String> = std::env::args()
             .skip(1)
@@ -551,6 +554,63 @@ mod mac {
             }
             assert!(find(&mut s, ("script-request", 1usize)).is_some(), "rows");
             shot(&mut s, &format!("timeline-script-requests-{name}"), None);
+        }
+    }
+
+    /// The Headers tab's "Sent automatically" section: an inherited header,
+    /// the auth and body headers, and the default User-Agent struck through
+    /// under an own `User-Agent`.
+    fn headers_sent_automatically() {
+        for (name, choice, appearance) in THEMES {
+            let mut s = open((choice, appearance), |_| {});
+            let (c, model) = (s.c, s.model.clone());
+            s.cx.update(|cx| {
+                model.update(cx, |m, cx| {
+                    let t =
+                        m.ws.open_request(c, &RelPath::from("auth/login.toml"))
+                            .unwrap();
+                    m.ws.update_draft(t, |r| {
+                        r.auth = Auth::Bearer {
+                            token: "{{token}}".into(),
+                        };
+                        r.headers = vec![KeyValue {
+                            name: "User-Agent".into(),
+                            value: "curl/8.7.1".into(),
+                            enabled: true,
+                        }];
+                    });
+                    cx.notify();
+                })
+            });
+            settle(&mut s);
+            let headers = SubTab::ALL
+                .iter()
+                .position(|t| *t == SubTab::Headers)
+                .unwrap();
+            s.cx.update_window(s.window, |_, window, cx| {
+                window.within("request-subtabs").click(headers, cx)
+            })
+            .unwrap();
+            for _ in 0..3 {
+                s.cx.advance_clock(Duration::from_secs(1));
+                settle(&mut s);
+            }
+            assert!(find(&mut s, "auto-headers-heading").is_some(), "heading");
+            let last = (0..8)
+                .rev()
+                .find_map(|ix| find(&mut s, ("auto-header", ix as usize)))
+                .expect("rows");
+            assert_eq!(
+                last.label(),
+                Some(
+                    format!(
+                        "User-Agent: {} (Zinne default, overridden)",
+                        zinne_http::DEFAULT_USER_AGENT
+                    )
+                    .as_str()
+                )
+            );
+            shot(&mut s, &format!("headers-sent-automatically-{name}"), None);
         }
     }
 

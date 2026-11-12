@@ -1,4 +1,5 @@
 mod assert;
+mod auto_headers;
 mod capture;
 mod collection_run;
 mod oauth;
@@ -8,6 +9,7 @@ mod run;
 mod script_send;
 
 pub use assert::{AssertResult, check, op_name};
+pub use auto_headers::{AutoHeader, AutoSource, automatic_headers};
 pub use capture::{CaptureResult, capture};
 pub use collection_run::{
     CollectionRunEnd, CollectionRunInput, IterationStop, RunEndReason, StepDone, run_collection,

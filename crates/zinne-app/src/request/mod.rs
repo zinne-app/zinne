@@ -32,7 +32,7 @@ use tokio::task::AbortHandle;
 use zinne_core::inherit::{InheritedHeader, inherited_auth, inherited_headers, inherited_scripts};
 use zinne_core::model::{Auth, KeyValue, Request};
 use zinne_core::path_params::{path_param_names, path_param_rows};
-use zinne_runner::{TokenStatus, token_generation};
+use zinne_runner::{AutoHeader, TokenStatus, automatic_headers, token_generation};
 use zinne_workspace::commands::CommandId;
 use zinne_workspace::env_edit::EnvEdit;
 use zinne_workspace::workspace::{CloseOutcome, Tab, TabId, Workspace, WorkspaceError};
@@ -460,10 +460,16 @@ impl SubTab {
     }
 }
 
-/// The label of an inherited header's level: `Inherited from <folder>` or
-/// `Inherited from collection`.
-pub fn inherited_label(header: &InheritedHeader) -> String {
-    format!("Inherited from {}", header.level.label())
+/// The width of the key/value table's enabled checkbox, so read-only rows
+/// line up with its columns.
+const KV_BOX_WIDTH: f32 = 16.;
+
+/// What an automatic header row reads as, e.g.
+/// `User-Agent: Zinne/0.6.0 (Zinne default)`, with `, overridden` when a
+/// header of the request's own replaces it.
+pub fn automatic_label(h: &AutoHeader) -> String {
+    let overridden = if h.overridden { ", overridden" } else { "" };
+    format!("{}: {} ({}{overridden})", h.name, h.value, h.source.label())
 }
 
 /// How often the OAuth 2.0 token status is checked for changes made
@@ -508,6 +514,8 @@ pub struct RequestEditor {
     /// The tab and collections revision the inherited values were read at.
     inherited_at: Option<(TabId, u64)>,
     inherited: Vec<InheritedHeader>,
+    /// The auth a request set to inherit gets, read with `inherited`.
+    inherited_auth: Option<Auth>,
     params: Entity<KvTable>,
     path_params: Entity<PathParamsTable>,
     headers: Entity<KvTable>,
@@ -582,6 +590,7 @@ impl RequestEditor {
             shown: None,
             inherited_at: None,
             inherited: Vec::new(),
+            inherited_auth: None,
             params,
             path_params,
             headers,
@@ -769,18 +778,19 @@ impl RequestEditor {
         SubTab::ALL.iter().map(|s| s.title(&tab.draft)).collect()
     }
 
-    /// The headers the request inherits: name, value and where from.
-    pub fn inherited_rows(&self) -> Vec<(String, String, String)> {
-        self.inherited
-            .iter()
-            .map(|h| {
-                (
-                    h.header.name.clone(),
-                    h.header.value.clone(),
-                    inherited_label(h),
-                )
-            })
-            .collect()
+    /// The headers the shown request sends that aren't in its own table:
+    /// inherited, from its auth and body, and the default `User-Agent`.
+    pub fn automatic_rows(&self, cx: &App) -> Vec<AutoHeader> {
+        let ws = &self.model.read(cx).ws;
+        let Some(tab) = self.shown.and_then(|t| ws.tab(t)) else {
+            return Vec::new();
+        };
+        let d = &tab.draft;
+        let auth = match &d.auth {
+            Auth::Inherit => self.inherited_auth.as_ref().unwrap_or(&Auth::None),
+            own => own,
+        };
+        automatic_headers(&d.headers, &self.inherited, auth, &d.body)
     }
 
     /// Change the shown tab's draft.
@@ -878,6 +888,7 @@ impl RequestEditor {
             };
             self.inherited_at = Some(at);
             self.inherited = headers;
+            self.inherited_auth = auth.as_ref().map(|(a, _)| a.clone());
             self.auth.update(cx, |e, cx| e.set_inherited(auth, cx));
             self.body.update(cx, |e, cx| e.set_root(root, cx));
             self.scripts
@@ -889,23 +900,60 @@ impl RequestEditor {
         cx.notify();
     }
 
-    fn render_inherited(&self, cx: &App) -> impl IntoElement {
+    /// "Sent automatically": read-only rows, struck through when a header
+    /// of the request's own replaces them.
+    fn render_automatic(&self, cx: &App) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
-        let rows = self.inherited.iter().enumerate().map(|(ix, h)| {
-            let from = inherited_label(h);
-            let label = format!("{}: {} ({from})", h.header.name, h.header.value);
-            h_flex()
-                .id(("inherited-header", ix))
-                .aria_label(label)
-                .test_support()
-                .gap_2()
-                .text_sm()
-                .text_color(muted)
-                .child(div().flex_1().child(h.header.name.clone()))
-                .child(div().flex_1().child(h.header.value.clone()))
-                .child(div().flex_none().text_xs().child(from))
-        });
-        v_flex().id("inherited-headers").gap_1().children(rows)
+        let rows = self
+            .automatic_rows(cx)
+            .into_iter()
+            .enumerate()
+            .map(|(ix, h)| {
+                let label = automatic_label(&h);
+                let mut from = h.source.label();
+                if h.overridden {
+                    from.push_str(" · Overridden");
+                }
+                let text = |s: String| {
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .px_2()
+                        .truncate()
+                        .when(h.overridden, |d| d.line_through())
+                        .child(s)
+                };
+                // The key/value table's columns: checkbox, name, value,
+                // remove button; the source is a second line under the name,
+                // so a narrow panel never squeezes the value.
+                h_flex()
+                    .id(("auto-header", ix))
+                    .aria_label(label)
+                    .test_support()
+                    .gap_2()
+                    .text_sm()
+                    .text_color(muted)
+                    .child(div().flex_none().w(px(KV_BOX_WIDTH)))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(text(h.name.clone()))
+                            .child(div().px_2().text_xs().truncate().child(from)),
+                    )
+                    .child(text(h.value.clone()))
+                    .child(div().flex_none().w(px(24.)))
+            });
+        v_flex()
+            .id("auto-headers")
+            .gap_1()
+            .child(section_header(
+                "auto-headers-heading",
+                "Sent automatically",
+                None,
+                cx,
+            ))
+            .children(rows)
     }
 
     /// The query table, below a Path section when the URL has path params.
@@ -932,8 +980,8 @@ impl RequestEditor {
             SubTab::Params => self.render_params(cx),
             SubTab::Headers => v_flex()
                 .gap_2()
-                .child(self.render_inherited(cx))
                 .child(self.headers.clone())
+                .child(self.render_automatic(cx))
                 .into_any_element(),
             SubTab::Body => self.body.clone().into_any_element(),
             SubTab::Auth => self.auth.clone().into_any_element(),

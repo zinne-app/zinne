@@ -481,3 +481,220 @@ fn default_user_agent_not_overriding() {
     let p = run(r, &[]).unwrap();
     assert_eq!(header(&p, "User-Agent"), ["mine/1"]);
 }
+
+use zinne_core::collection::RelPath;
+use zinne_core::inherit::{InheritLevel, InheritedHeader, inherited_headers, resolve_effective};
+use zinne_runner::{AutoHeader, AutoSource, automatic_headers};
+
+fn auto(name: &str, value: &str, source: AutoSource, overridden: bool) -> AutoHeader {
+    AutoHeader {
+        name: name.into(),
+        value: value.into(),
+        source,
+        overridden,
+    }
+}
+
+#[test]
+fn automatic_headers_list_inherited_auth_body_and_default() {
+    let inherited = vec![InheritedHeader {
+        header: kv("X-Team", "core", true),
+        level: InheritLevel::Collection,
+    }];
+    let rows = automatic_headers(
+        &[],
+        &inherited,
+        &Auth::Bearer {
+            token: "{{token}}".into(),
+        },
+        &Body::Json("{}".into()),
+    );
+    assert_eq!(
+        rows,
+        [
+            auto(
+                "X-Team",
+                "core",
+                AutoSource::Inherited(InheritLevel::Collection),
+                false
+            ),
+            auto("Authorization", "Bearer {{token}}", AutoSource::Auth, false),
+            auto("Content-Type", "application/json", AutoSource::Body, false),
+            auto(
+                "User-Agent",
+                &format!("Zinne/{}", env!("CARGO_PKG_VERSION")),
+                AutoSource::Default,
+                false
+            ),
+        ]
+    );
+    assert_eq!(rows[0].source.label(), "Inherited from collection");
+    assert_eq!(rows[1].source.label(), "From Auth");
+    assert_eq!(rows[2].source.label(), "From Body");
+    assert_eq!(rows[3].source.label(), "Zinne default");
+}
+
+#[test]
+fn automatic_headers_overridden_by_enabled_own_headers_only() {
+    let inherited = vec![InheritedHeader {
+        header: kv("X-Team", "core", true),
+        level: InheritLevel::Collection,
+    }];
+    let own = vec![
+        kv("x-team", "mine", true),
+        kv("user-agent", "mine/1", true),
+        kv("content-type", "text/csv", false),
+    ];
+    let rows = automatic_headers(&own, &inherited, &Auth::None, &Body::Text("a".into()));
+    let flags: Vec<(&str, bool)> = rows
+        .iter()
+        .map(|r| (r.name.as_str(), r.overridden))
+        .collect();
+    assert_eq!(
+        flags,
+        [
+            ("X-Team", true),
+            ("Content-Type", false),
+            ("User-Agent", true)
+        ]
+    );
+}
+
+#[test]
+fn inherited_authorization_overrides_auth_tab() {
+    let inherited = vec![InheritedHeader {
+        header: kv("Authorization", "Custom z", true),
+        level: InheritLevel::Collection,
+    }];
+    let rows = automatic_headers(
+        &[],
+        &inherited,
+        &Auth::Bearer { token: "t".into() },
+        &Body::None,
+    );
+    assert!(!rows[0].overridden);
+    assert_eq!(rows[1].source, AutoSource::Auth);
+    assert!(rows[1].overridden);
+}
+
+#[test]
+fn automatic_header_values_never_show_credentials() {
+    let basic = automatic_headers(
+        &[],
+        &[],
+        &Auth::Basic {
+            username: "me".into(),
+            password: "hunter2".into(),
+        },
+        &Body::None,
+    );
+    assert_eq!(basic[0].name, "Authorization");
+    assert!(!basic[0].value.contains("hunter2"));
+    let oauth = automatic_headers(&[], &[], &Auth::OAuth2(Default::default()), &Body::None);
+    assert_eq!(oauth[0].name, "Authorization");
+    assert!(oauth[0].value.starts_with("Bearer "));
+}
+
+#[test]
+fn api_key_in_query_adds_no_header() {
+    let rows = automatic_headers(
+        &[],
+        &[],
+        &Auth::ApiKey {
+            key: "k".into(),
+            value: "v".into(),
+            location: ApiKeyLocation::Query,
+        },
+        &Body::None,
+    );
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].name, "User-Agent");
+}
+
+/// What the Headers tab lists as sent (not overridden) plus the request's own
+/// enabled headers is exactly what `prepare` sends.
+#[test]
+fn automatic_headers_match_prepared_request() {
+    let auths = [
+        Auth::None,
+        Auth::Bearer { token: "t".into() },
+        Auth::Basic {
+            username: "u".into(),
+            password: "p".into(),
+        },
+        Auth::ApiKey {
+            key: "X-Key".into(),
+            value: "v".into(),
+            location: ApiKeyLocation::Header,
+        },
+    ];
+    let bodies = [
+        Body::None,
+        Body::Json("{}".into()),
+        Body::Xml("<a/>".into()),
+        Body::Text("t".into()),
+        Body::FormUrlEncoded(vec![kv("a", "1", true)]),
+    ];
+    let owns = [
+        vec![],
+        vec![
+            kv("Authorization", "mine", true),
+            kv("User-Agent", "u/1", true),
+        ],
+        vec![kv("content-type", "x/y", true), kv("x-key", "mine", true)],
+        vec![
+            kv("X-Inherited", "mine", true),
+            kv("User-Agent", "off", false),
+        ],
+    ];
+    let mut c = collection(&[]);
+    c.meta.headers = vec![kv("X-Inherited", "c", true), kv("Accept", "*/*", true)];
+    let root = RelPath::root();
+    for auth in &auths {
+        for body in &bodies {
+            for own in &owns {
+                let mut r = req("http://h/");
+                r.auth = auth.clone();
+                r.body = body.clone();
+                r.headers = own.clone();
+                let rows = automatic_headers(&r.headers, &inherited_headers(&c, &root), auth, body);
+                let mut shown: Vec<(String, String)> = rows
+                    .iter()
+                    .filter(|h| !h.overridden)
+                    .map(|h| (h.name.to_ascii_lowercase(), h.value.clone()))
+                    .chain(
+                        own.iter()
+                            .filter(|h| h.enabled)
+                            .map(|h| (h.name.to_ascii_lowercase(), h.value.clone())),
+                    )
+                    .collect();
+                let eff = resolve_effective(&c, &root, &r);
+                let rt = RuntimeVars::default();
+                let ctx = VarContext::new(&c, None, &rt);
+                let p = prepare(
+                    &eff,
+                    &ctx,
+                    std::path::Path::new("."),
+                    &HttpSettings::default(),
+                )
+                .unwrap();
+                let mut sent: Vec<(String, String)> = p
+                    .request
+                    .headers
+                    .iter()
+                    .map(|(n, v)| (n.to_ascii_lowercase(), v.clone()))
+                    .collect();
+                // Basic auth's value is shown without the credentials.
+                for list in [&mut shown, &mut sent] {
+                    for (n, v) in list.iter_mut() {
+                        if n == "authorization" && v.starts_with("Basic ") {
+                            *v = "Basic".into();
+                        }
+                    }
+                    list.sort();
+                }
+                assert_eq!(shown, sent, "auth {auth:?}, body {body:?}, own {own:?}");
+            }
+        }
+    }
+}

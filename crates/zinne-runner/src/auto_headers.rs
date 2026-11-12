@@ -1,0 +1,133 @@
+//! The headers a request sends that aren't in its own Headers table: the
+//! inherited ones, the one its auth adds, the body's `Content-Type` and the
+//! default `User-Agent`. They mirror what [`crate::prepare`] adds, so the
+//! Headers tab can list them before anything is sent.
+
+use zinne_core::inherit::{InheritLevel, InheritedHeader};
+use zinne_core::model::{ApiKeyLocation, Auth, Body, KeyValue};
+use zinne_http::DEFAULT_USER_AGENT;
+
+/// Where an automatic header comes from.
+#[derive(Clone, Debug, PartialEq)]
+pub enum AutoSource {
+    Inherited(InheritLevel),
+    Auth,
+    Body,
+    Default,
+}
+
+impl AutoSource {
+    /// How the Headers tab names the source.
+    pub fn label(&self) -> String {
+        match self {
+            AutoSource::Inherited(level) => format!("Inherited from {}", level.label()),
+            AutoSource::Auth => "From Auth".into(),
+            AutoSource::Body => "From Body".into(),
+            AutoSource::Default => "Zinne default".into(),
+        }
+    }
+}
+
+/// A header sent without being in the request's own table.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AutoHeader {
+    pub name: String,
+    /// As written, variables unresolved. Credentials never show: Basic auth
+    /// and an OAuth 2.0 token are described, not encoded.
+    pub value: String,
+    pub source: AutoSource,
+    /// A header of the request's own (or, for auth, body and default, an
+    /// inherited one) takes its place, so it isn't sent.
+    pub overridden: bool,
+}
+
+/// The automatic headers of a request with these own `headers`, the
+/// `inherited` headers of its location, its `auth` (an inherited one already
+/// resolved; `Auth::Inherit` adds nothing) and `body`, in the order
+/// `prepare` adds them.
+pub fn automatic_headers(
+    headers: &[KeyValue],
+    inherited: &[InheritedHeader],
+    auth: &Auth,
+    body: &Body,
+) -> Vec<AutoHeader> {
+    let has = |list: &[&str], name: &str| list.iter().any(|n| n.eq_ignore_ascii_case(name));
+    let own: Vec<&str> = headers
+        .iter()
+        .filter(|h| h.enabled)
+        .map(|h| h.name.as_str())
+        .collect();
+    let mut rows: Vec<AutoHeader> = inherited
+        .iter()
+        .map(|h| AutoHeader {
+            name: h.header.name.clone(),
+            value: h.header.value.clone(),
+            source: AutoSource::Inherited(h.level.clone()),
+            overridden: has(&own, &h.header.name),
+        })
+        .collect();
+    // Every header the request has before auth, body and default are added.
+    let mut sent: Vec<String> = rows
+        .iter()
+        .filter(|r| !r.overridden)
+        .map(|r| r.name.clone())
+        .chain(own.iter().map(|n| n.to_string()))
+        .collect();
+    let mut add = |name: &str, value: String, source: AutoSource| {
+        let names: Vec<&str> = sent.iter().map(String::as_str).collect();
+        let overridden = has(&names, name);
+        if !overridden {
+            sent.push(name.to_string());
+        }
+        rows.push(AutoHeader {
+            name: name.to_string(),
+            value,
+            source,
+            overridden,
+        });
+    };
+
+    match auth {
+        Auth::Inherit | Auth::None => {}
+        Auth::Bearer { token } => add("Authorization", format!("Bearer {token}"), AutoSource::Auth),
+        Auth::Basic { .. } => add(
+            "Authorization",
+            "Basic ‹username:password, Base64›".into(),
+            AutoSource::Auth,
+        ),
+        Auth::ApiKey {
+            key,
+            value,
+            location: ApiKeyLocation::Header,
+        } => add(key, value.clone(), AutoSource::Auth),
+        Auth::ApiKey { .. } => {}
+        Auth::OAuth2(_) => add(
+            "Authorization",
+            "Bearer ‹OAuth 2.0 access token›".into(),
+            AutoSource::Auth,
+        ),
+    }
+    let content_type = match body {
+        Body::None => None,
+        Body::Json(_) => Some("application/json".to_string()),
+        Body::Xml(_) => Some("application/xml".to_string()),
+        Body::Text(_) => Some("text/plain".to_string()),
+        Body::FormUrlEncoded(_) => Some("application/x-www-form-urlencoded".to_string()),
+        Body::File(path) => Some(
+            mime_guess::from_path(path)
+                .first_or_octet_stream()
+                .essence_str()
+                .to_string(),
+        ),
+        Body::Multipart(_) => Some("multipart/form-data; boundary=‹generated›".to_string()),
+    };
+    if let Some(ct) = content_type {
+        add("Content-Type", ct, AutoSource::Body);
+    }
+    add(
+        "User-Agent",
+        DEFAULT_USER_AGENT.to_string(),
+        AutoSource::Default,
+    );
+    rows
+}

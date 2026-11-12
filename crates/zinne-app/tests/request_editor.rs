@@ -379,8 +379,23 @@ fn assert_value_json_or_string(cx: &mut TestAppContext) {
     assert!(label(&mut s, ("assert-value", 0usize)).is_some());
 }
 
+fn auto_rows(s: &mut Setup) -> Vec<(String, String, String, bool)> {
+    s.vcx.update(|_, cx| {
+        s.editor
+            .read(cx)
+            .automatic_rows(cx)
+            .into_iter()
+            .map(|h| (h.name, h.value, h.source.label(), h.overridden))
+            .collect()
+    })
+}
+
+fn row(name: &str, value: &str, from: &str, overridden: bool) -> (String, String, String, bool) {
+    (name.into(), value.into(), from.into(), overridden)
+}
+
 #[gpui_kit::test]
-fn inherited_headers_listed_read_only(cx: &mut TestAppContext) {
+fn automatic_headers_listed_read_only(cx: &mut TestAppContext) {
     let mut s = open(cx, |root| {
         let folder = p("auth/_folder.toml").to_path(root);
         let text = fs::read_to_string(&folder).unwrap();
@@ -388,24 +403,26 @@ fn inherited_headers_listed_read_only(cx: &mut TestAppContext) {
     });
     let t = open_tab(&mut s, "auth/refresh.toml");
     select(&mut s, SubTab::Headers);
-    let rows = s.vcx.update(|_, cx| s.editor.read(cx).inherited_rows());
+    let ua = zinne_http::DEFAULT_USER_AGENT;
     assert_eq!(
-        rows,
+        auto_rows(&mut s),
         [
-            (
-                "Accept".to_string(),
-                "application/json".to_string(),
-                "Inherited from collection".to_string()
+            row(
+                "Accept",
+                "application/json",
+                "Inherited from collection",
+                false
             ),
-            (
-                "X-Team".to_string(),
-                "core".to_string(),
-                "Inherited from auth".to_string()
-            ),
+            row("X-Team", "core", "Inherited from auth", false),
+            row("User-Agent", ua, "Zinne default", false),
         ]
     );
     assert_eq!(
-        label(&mut s, ("inherited-header", 1usize)).as_deref(),
+        label(&mut s, "auto-headers-heading").as_deref(),
+        Some("Sent automatically")
+    );
+    assert_eq!(
+        label(&mut s, ("auto-header", 1usize)).as_deref(),
         Some("X-Team: core (Inherited from auth)")
     );
     // They are not part of the request's own headers.
@@ -416,9 +433,46 @@ fn inherited_headers_listed_read_only(cx: &mut TestAppContext) {
 
     // A request at the root only inherits the collection's.
     open_tab(&mut s, "users/list.toml");
-    let rows = s.vcx.update(|_, cx| s.editor.read(cx).inherited_rows());
-    assert_eq!(rows.len(), 1);
+    let rows = auto_rows(&mut s);
     assert_eq!(rows[0].2, "Inherited from collection");
+    assert!(rows.iter().all(|r| r.2 != "Inherited from auth"));
+}
+
+#[gpui_kit::test]
+fn own_headers_override_automatic_ones_as_typed(cx: &mut TestAppContext) {
+    let mut s = open(cx, |_| {});
+    let t = open_tab(&mut s, "auth/refresh.toml");
+    select(&mut s, SubTab::Headers);
+    s.model.update(s.vcx, |m, cx| {
+        m.ws.update_draft(t, |r| {
+            r.auth = Auth::Bearer {
+                token: "{{token}}".into(),
+            };
+            r.body = Body::Json("{}".into());
+            r.headers = vec![kv("user-agent", "mine/1", true), kv("Accept", "x", false)];
+        });
+        cx.notify();
+    });
+    s.vcx.run_until_parked();
+    let ua = zinne_http::DEFAULT_USER_AGENT;
+    assert_eq!(
+        auto_rows(&mut s),
+        [
+            row(
+                "Accept",
+                "application/json",
+                "Inherited from collection",
+                false
+            ),
+            row("Authorization", "Bearer {{token}}", "From Auth", false),
+            row("Content-Type", "application/json", "From Body", false),
+            row("User-Agent", ua, "Zinne default", true),
+        ]
+    );
+    assert_eq!(
+        label(&mut s, ("auto-header", 3usize)),
+        Some(format!("User-Agent: {ua} (Zinne default, overridden)"))
+    );
 }
 
 const API_KEY_AUTH: &str =
