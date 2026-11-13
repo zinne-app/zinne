@@ -29,7 +29,8 @@ use zinne_workspace::commands::CommandId;
 use zinne_workspace::workspace::{CloseOutcome, CollectionId, FileOp, Workspace};
 
 use crate::actions::{
-    CloseCollection, DeleteItem, DuplicateItem, MoveItemDown, MoveItemUp, NewFolder, NewRequest,
+    CloseCollection, DeleteItem, DuplicateItem, ImportOpenApi, ImportPostmanCollection,
+    ImportPostmanEnvironment, MoveItemDown, MoveItemUp, NewFolder, NewRequest, NewRequestFromCurl,
     OpenCollection, ReloadFromDisk, RenameItem, RunCollection, RunFolder,
 };
 use crate::model::{ModelEvent, WorkspaceModel, order_key, parent_of, sibling_keys};
@@ -993,12 +994,34 @@ impl Render for Sidebar {
                     },
                 )),
             )
-            .child(
-                icon_button("sidebar-more", IconName::Ellipsis, "More Actions").dropdown_menu(
+            .child({
+                let focus = focus.clone();
+                icon_button("sidebar-new-menu", IconName::ChevronDown, "New…").dropdown_menu(
                     move |menu, _, _| {
                         menu.action_context(focus.clone())
                             .menu("New Request", Box::new(NewRequest))
                             .menu("New Folder", Box::new(NewFolder))
+                            .separator()
+                            .menu("New Request From cURL…", Box::new(NewRequestFromCurl))
+                            .separator()
+                            .label("Import")
+                            .menu("Import OpenAPI…", Box::new(ImportOpenApi))
+                            .menu(
+                                "Import Postman Collection…",
+                                Box::new(ImportPostmanCollection),
+                            )
+                            .menu(
+                                "Import Postman Environment…",
+                                Box::new(ImportPostmanEnvironment),
+                            )
+                    },
+                )
+            })
+            .child(
+                icon_button("sidebar-more", IconName::Ellipsis, "More Actions").dropdown_menu(
+                    move |menu, _, _| {
+                        menu.action_context(focus.clone())
+                            .menu("Run Collection…", Box::new(RunCollection))
                             .separator()
                             .menu("Open Collection…", Box::new(OpenCollection))
                             .menu("Reload From Disk", Box::new(ReloadFromDisk))

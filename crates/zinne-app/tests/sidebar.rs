@@ -642,12 +642,73 @@ fn plus_with_nothing_selected_still_adds_a_request(cx: &mut TestAppContext) {
     s.vcx.update(|window, cx| {
         window.render_frame(cx);
         let plus = window.find("sidebar-new").bounds();
+        let new_menu = window.find("sidebar-new-menu").bounds();
         let more = window.find("sidebar-more").bounds();
         let header = window.find("sidebar-header").bounds();
         assert!(
-            more.left() - plus.right() <= gpui_kit::px(8.),
-            "{plus:?} {more:?}"
+            new_menu.left() >= plus.right() && new_menu.left() - plus.right() <= gpui_kit::px(8.),
+            "{plus:?} {new_menu:?}"
+        );
+        assert!(
+            more.left() >= new_menu.right() && more.left() - new_menu.right() <= gpui_kit::px(8.),
+            "{new_menu:?} {more:?}"
         );
         assert!(header.right() - more.right() < gpui_kit::px(12.));
     });
+}
+
+/// The open menu's item labels, top to bottom; `None` when no menu is open.
+fn menu_items(s: &mut Setup) -> Option<Vec<String>> {
+    s.vcx.update(|window, cx| {
+        window.render_frame(cx);
+        window.try_find("popup-menu")?;
+        Some(
+            (0..16usize)
+                .filter_map(|ix| {
+                    window
+                        .within("popup-menu")
+                        .try_find(ix)
+                        .and_then(|e| e.label().map(str::to_string))
+                })
+                .collect(),
+        )
+    })
+}
+
+fn open_menu(s: &mut Setup, id: &'static str) -> Vec<String> {
+    s.vcx.update(|window, cx| {
+        window.render_frame(cx);
+        window.click(id, cx)
+    });
+    s.vcx.run_until_parked();
+    menu_items(s).unwrap_or_else(|| panic!("{id} opened no menu"))
+}
+
+fn has(items: &[String], label: &str) -> bool {
+    items.iter().any(|i| i.starts_with(label))
+}
+
+#[gpui_kit::test]
+fn new_menu_offers_imports(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    let items = open_menu(&mut s, "sidebar-new-menu");
+    for label in [
+        "New Request",
+        "New Folder",
+        "New Request From cURL…",
+        "Import OpenAPI…",
+        "Import Postman Collection…",
+        "Import Postman Environment…",
+    ] {
+        assert!(has(&items, label), "{label} missing from {items:?}");
+    }
+}
+
+#[gpui_kit::test]
+fn more_menu_runs_collection(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    let items = open_menu(&mut s, "sidebar-more");
+    assert!(has(&items, "Run Collection…"), "{items:?}");
+    assert!(has(&items, "Open Collection…"), "{items:?}");
+    assert!(!has(&items, "New Folder"), "{items:?}");
 }
