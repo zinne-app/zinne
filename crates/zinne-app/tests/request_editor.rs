@@ -1510,3 +1510,49 @@ fn oauth2_token_buttons_fit_with_a_long_status(cx: &mut TestAppContext) {
     wait_for_status(&mut s, "No token");
     drop(server);
 }
+
+fn crumbs_of(s: &mut Setup, t: TabId) -> Option<zinne_app::request::header::Crumbs> {
+    s.model
+        .read_with(s.vcx, |m, _| zinne_app::request::header::crumbs(&m.ws, t))
+}
+
+#[gpui_kit::test]
+fn crumbs_for_saved_request(cx: &mut TestAppContext) {
+    let mut s = open(cx, |_| {});
+    let t = open_tab(&mut s, "auth/login.toml");
+    let c = crumbs_of(&mut s, t).expect("crumbs");
+    assert_eq!(c.collection, "Sample API");
+    assert_eq!(c.folders, vec![("auth".to_string(), p("auth"))]);
+    assert_eq!(c.name, "Login");
+    assert!(!c.edited);
+    assert!(!c.draft);
+    s.model.update(s.vcx, |m, _| {
+        m.ws.update_draft(t, |r| r.url = "{{baseUrl}}/x".into())
+    });
+    assert!(crumbs_of(&mut s, t).unwrap().edited);
+}
+
+#[gpui_kit::test]
+fn crumbs_for_root_request_and_draft(cx: &mut TestAppContext) {
+    let mut s = open(cx, |root| {
+        fs::copy(root.join("users/list.toml"), root.join("ping.toml")).unwrap();
+    });
+    let t = open_tab(&mut s, "ping.toml");
+    assert!(crumbs_of(&mut s, t).unwrap().folders.is_empty());
+    let c = s.c;
+    let d = s.model.update(s.vcx, |m, _| m.ws.new_draft(c));
+    let crumbs = crumbs_of(&mut s, d).unwrap();
+    assert_eq!(crumbs.name, "Untitled");
+    assert!(crumbs.draft);
+    assert!(crumbs.folders.is_empty());
+}
+
+#[gpui_kit::test]
+fn crumbs_none_for_runner(cx: &mut TestAppContext) {
+    let mut s = open(cx, |_| {});
+    let c = s.c;
+    let t = s
+        .model
+        .update(s.vcx, |m, cx| m.open_runner(c, RelPath::root(), cx));
+    assert!(crumbs_of(&mut s, t).is_none());
+}
