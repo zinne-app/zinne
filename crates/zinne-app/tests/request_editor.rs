@@ -48,6 +48,7 @@ struct Setup<'a> {
     c: CollectionId,
     model: Entity<WorkspaceModel>,
     editor: Entity<RequestEditor>,
+    shell: Entity<Shell>,
     vcx: &'a mut VisualTestContext,
 }
 
@@ -100,6 +101,7 @@ fn open(cx: &mut TestAppContext, prepare: impl FnOnce(&Path)) -> Setup<'_> {
         c,
         model,
         editor,
+        shell,
         vcx,
     }
 }
@@ -1511,6 +1513,8 @@ fn oauth2_token_buttons_fit_with_a_long_status(cx: &mut TestAppContext) {
     drop(server);
 }
 
+use zinne_app::request::header::{SaveButton, save_button};
+
 fn crumbs_of(s: &mut Setup, t: TabId) -> Option<zinne_app::request::header::Crumbs> {
     s.model
         .read_with(s.vcx, |m, _| zinne_app::request::header::crumbs(&m.ws, t))
@@ -1555,4 +1559,127 @@ fn crumbs_none_for_runner(cx: &mut TestAppContext) {
         .model
         .update(s.vcx, |m, cx| m.open_runner(c, RelPath::root(), cx));
     assert!(crumbs_of(&mut s, t).is_none());
+}
+
+fn element(s: &mut Setup, id: &'static str) -> (Option<String>, Option<bool>) {
+    s.vcx.update(|window, cx| {
+        window.render_frame(cx);
+        let e = window.find(id);
+        (e.label().map(str::to_string), e.disabled())
+    })
+}
+
+fn click_id(s: &mut Setup, id: impl Into<gpui_kit::ElementId>) {
+    let id = id.into();
+    s.vcx.update(|window, cx| {
+        window.render_frame(cx);
+        window.click(id, cx)
+    });
+    s.vcx.run_until_parked();
+}
+
+/// Click the open menu's item labelled `label`.
+fn menu_click(s: &mut Setup, label: &str) {
+    let ix = s.vcx.update(|window, cx| {
+        window.render_frame(cx);
+        (0..16usize)
+            .find(|ix| {
+                window
+                    .within("popup-menu")
+                    .try_find(*ix)
+                    .and_then(|e| e.label().map(str::to_string))
+                    .as_deref()
+                    == Some(label)
+            })
+            .unwrap_or_else(|| panic!("no menu item {label}"))
+    });
+    s.vcx
+        .update(|window, cx| window.within("popup-menu").click(ix, cx));
+    s.vcx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn header_shows_crumbs_and_save_state(cx: &mut TestAppContext) {
+    let mut s = open(cx, |_| {});
+    let t = open_tab(&mut s, "auth/login.toml");
+    let (crumbs, _) = element(&mut s, "request-crumbs");
+    assert_eq!(crumbs.as_deref(), Some("Sample API / auth / Login"));
+    let save = |s: &mut Setup| save_button(&crumbs_of(s, t).unwrap());
+    assert_eq!(
+        save(&mut s),
+        SaveButton {
+            label: "Save",
+            enabled: false
+        }
+    );
+
+    s.model.update(s.vcx, |m, cx| {
+        m.ws.update_draft(t, |r| r.url = "{{baseUrl}}/x".into());
+        cx.notify();
+    });
+    s.vcx.run_until_parked();
+    let (crumbs, _) = element(&mut s, "request-crumbs");
+    assert_eq!(
+        crumbs.as_deref(),
+        Some("Sample API / auth / Login · edited")
+    );
+    assert_eq!(
+        save(&mut s),
+        SaveButton {
+            label: "Save",
+            enabled: true
+        }
+    );
+
+    // Save writes the file and clears the marker.
+    click_id(&mut s, "request-save");
+    let (crumbs, _) = element(&mut s, "request-crumbs");
+    assert_eq!(crumbs.as_deref(), Some("Sample API / auth / Login"));
+    let text = fs::read_to_string(p("auth/login.toml").to_path(s.dir.path())).unwrap();
+    assert!(text.contains("{{baseUrl}}/x"), "{text}");
+}
+
+#[gpui_kit::test]
+fn header_save_on_draft_reads_save_as(cx: &mut TestAppContext) {
+    let mut s = open(cx, |_| {});
+    let c = s.c;
+    s.model.update(s.vcx, |m, cx| {
+        m.ws.new_draft(c);
+        cx.notify();
+    });
+    s.vcx.run_until_parked();
+    let (label, _) = element(&mut s, "request-save");
+    assert_eq!(label.as_deref(), Some("Save As…"));
+}
+
+#[gpui_kit::test]
+fn header_more_menu_renames_via_sidebar(cx: &mut TestAppContext) {
+    let mut s = open(cx, |_| {});
+    open_tab(&mut s, "auth/login.toml");
+    click_id(&mut s, "request-more");
+    menu_click(&mut s, "Rename…");
+    s.vcx.simulate_input("Sign In");
+    s.vcx.simulate_keystrokes("enter");
+    s.vcx.run_until_parked();
+    assert!(p("auth/sign-in.toml").to_path(s.dir.path()).exists());
+    let (crumbs, _) = element(&mut s, "request-crumbs");
+    assert_eq!(crumbs.as_deref(), Some("Sample API / auth / Sign In"));
+}
+
+#[gpui_kit::test]
+fn crumb_folder_selects_in_sidebar(cx: &mut TestAppContext) {
+    let mut s = open(cx, |_| {});
+    open_tab(&mut s, "users/list.toml");
+    click_id(&mut s, ("crumb-folder", 0usize));
+    let c = s.c;
+    let selected = s
+        .vcx
+        .update(|_, cx| s.shell.read(cx).sidebar().read(cx).selected().cloned());
+    assert_eq!(
+        selected,
+        Some(zinne_app::sidebar::RowKey::Node {
+            collection: c,
+            path: p("users")
+        })
+    );
 }

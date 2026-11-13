@@ -55,6 +55,7 @@ use crate::postman::{
     EnvImportDialog, PostmanImportDialog, ReadingPostman, ReadingPostmanEnv, env_imported_message,
 };
 use crate::report::ReportView;
+use crate::request::header::{crumbs, request_header};
 use crate::request::url_bar::UrlBar;
 use crate::request::{RequestEditor, TabBar, cycle_tab};
 use crate::response::ResponseDock;
@@ -1241,6 +1242,11 @@ impl Shell {
             .map(|c| matches!(c, Conflict::Deleted));
         let dock_side = ws.settings().dock;
         let read_only = ws.tab(active).is_some_and(|t| t.history_entry.is_some());
+        let sidebar_visible = ws.settings().sidebar_visible;
+        let header = crumbs(ws, active).zip(ws.tab(active).map(|t| t.collection));
+        let header = header.map(|(crumbs, c)| {
+            request_header(crumbs, c, self.sidebar.clone(), sidebar_visible, cx)
+        });
         let banner = deleted.map(|deleted| conflict_banner(active, deleted, cx));
         let editor = if read_only {
             div()
@@ -1257,6 +1263,7 @@ impl Shell {
                 .test_support()
                 .size_full()
                 .children(banner)
+                .children(header)
                 .child(self.url_bar.clone())
                 .child(div().flex_1().min_h_0().child(self.request_editor.clone()))
                 .into_any_element()

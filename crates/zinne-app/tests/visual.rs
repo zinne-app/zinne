@@ -83,6 +83,7 @@ mod mac {
             ("response_body_selection", response_body_selection),
             ("empty_state_actions", empty_state_actions),
             ("sidebar_footer", sidebar_footer),
+            ("request_header", request_header),
         ];
         let filter: Vec<String> = std::env::args()
             .skip(1)
@@ -415,6 +416,37 @@ mod mac {
                 changed(&closed, &menu) > 1000,
                 "the settings button opened nothing"
             );
+        }
+    }
+
+    /// The row above the URL bar: breadcrumb, Save and ⋯, clean and then
+    /// edited, at the default window with the response on the right.
+    fn request_header() {
+        for (name, choice, appearance) in THEMES {
+            let mut s = open((choice, appearance), |_| {});
+            let (c, model) = (s.c, s.model.clone());
+            let t = s.cx.update(|cx| {
+                model.update(cx, |m, cx| {
+                    let t =
+                        m.ws.open_request(c, &RelPath::from("users/get-by-id.toml"))
+                            .unwrap();
+                    cx.notify();
+                    t
+                })
+            });
+            settle(&mut s);
+            let header = find(&mut s, "request-header").expect("header row").bounds();
+            let more = find(&mut s, "request-more").expect("⋯ button").bounds();
+            assert!(more.right() <= header.right(), "{header:?} {more:?}");
+            shot(&mut s, &format!("request-header-{name}"), None);
+            s.cx.update(|cx| {
+                model.update(cx, |m, cx| {
+                    m.ws.update_draft(t, |r| r.url.push_str("?page=2"));
+                    cx.notify();
+                })
+            });
+            settle(&mut s);
+            shot(&mut s, &format!("request-header-edited-{name}"), None);
         }
     }
 

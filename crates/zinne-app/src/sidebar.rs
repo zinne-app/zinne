@@ -499,7 +499,7 @@ impl Sidebar {
         self.model.update(cx, |m, cx| m.open_runner(c, folder, cx));
     }
 
-    fn rename(&mut self, _: &RenameItem, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn rename(&mut self, _: &RenameItem, window: &mut Window, cx: &mut Context<Self>) {
         let Some((c, path, _)) = self.selected_node().filter(|(_, p, _)| !p.is_root()) else {
             return;
         };
@@ -510,7 +510,7 @@ impl Sidebar {
         self.start_edit(EditKind::Rename { c, path }, &name, window, cx);
     }
 
-    fn duplicate(&mut self, _: &DuplicateItem, _: &mut Window, cx: &mut Context<Self>) {
+    pub fn duplicate(&mut self, _: &DuplicateItem, _: &mut Window, cx: &mut Context<Self>) {
         if let Some((c, path, true)) = self.selected_node() {
             self.model.update(cx, |m, cx| {
                 m.queue_file_op(c, FileOp::Duplicate { path }, cx)
@@ -518,7 +518,7 @@ impl Sidebar {
         }
     }
 
-    fn delete(&mut self, _: &DeleteItem, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn delete(&mut self, _: &DeleteItem, window: &mut Window, cx: &mut Context<Self>) {
         let Some((c, path, _)) = self.selected_node().filter(|(_, p, _)| !p.is_root()) else {
             return;
         };
