@@ -65,10 +65,10 @@ use crate::sidebar_footer::SidebarFooter;
 use crate::theme::apply_theme;
 use crate::ui::dialog::{error_note, info_note};
 use crate::ui::empty::{EmptyHint, action_row, empty_state};
+use crate::ui::segmented::{segment, segmented};
 
 const SIDEBAR_WIDTH: f32 = 240.;
 /// The History panel's height under the sidebar's tree.
-const HISTORY_PANEL_HEIGHT: f32 = 220.;
 /// How many recent collections the empty state lists.
 const RECENT_SHOWN: usize = 5;
 /// The width of the empty state's list of ways to start.
@@ -121,7 +121,8 @@ impl Shell {
         let request_editor = cx.new(|cx| RequestEditor::new(model.clone(), window, cx));
         let history_entry = cx.new(|cx| HistoryEntryView::new(model.clone(), cx));
         let history_panel = cx.new(|cx| HistoryPanel::new(model.clone(), cx));
-        if model.read(cx).ws.settings().history_visible {
+        let settings = model.read(cx).ws.settings();
+        if settings.history_visible && settings.sidebar_visible {
             // Remembered as shown: the file is first read once the window has
             // drawn, so it stays out of the cold start.
             let panel = history_panel.clone();
@@ -527,8 +528,8 @@ impl Shell {
         else {
             return;
         };
-        if !ws.settings().sidebar_visible {
-            self.update_settings(window, cx, |s| s.sidebar_visible = true);
+        if !ws.settings().sidebar_visible || ws.settings().history_visible {
+            self.show_left_view(false, window, cx);
         }
         self.sidebar.update(cx, |sb, cx| {
             sb.select(RowKey::Node { collection, path }, cx)
@@ -1159,17 +1160,31 @@ impl Shell {
         // menu leaves focused) would leave nothing focused, and the shell's
         // keys would stop working.
         if self.sidebar.focus_handle(cx).contains_focused(window, cx)
+            || self.history_panel.read(cx).is_focused(window, cx)
             || self.footer_has_focus(window, cx)
         {
             self.focus.focus(window, cx);
         }
-        self.update_settings(window, cx, |s| s.sidebar_visible = !s.sidebar_visible);
+        let settings = self.model.read(cx).ws.settings();
+        let show = !settings.sidebar_visible;
+        let recent = settings.history_visible;
+        self.history_panel
+            .update(cx, |p, cx| p.set_visible(show && recent, cx));
+        self.update_settings(window, cx, |s| s.sidebar_visible = show);
     }
 
-    /// Show or hide the History panel. Showing it focuses its list; hiding
-    /// it hands focus back to the active tab's editor.
+    /// Switch the left column between the collection tree and Recent. With
+    /// the column hidden, show it on Recent.
     fn toggle_history(&mut self, _: &ToggleHistory, window: &mut Window, cx: &mut Context<Self>) {
-        let show = !self.model.read(cx).ws.settings().history_visible;
+        let settings = self.model.read(cx).ws.settings();
+        let show = !settings.sidebar_visible || !settings.history_visible;
+        self.show_left_view(show, window, cx);
+    }
+
+    /// Show Recent (`recent`) or the collection tree in the left column,
+    /// showing the column if hidden. Recent takes the focus; leaving it hands
+    /// the focus back to the active tab's editor.
+    fn show_left_view(&mut self, show: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.history_panel
             .update(cx, |p, cx| p.set_visible(show, cx));
         if show {
@@ -1185,7 +1200,10 @@ impl Shell {
                 None => self.focus.focus(window, cx),
             }
         }
-        self.update_settings(window, cx, |s| s.history_visible = show);
+        self.update_settings(window, cx, |s| {
+            s.history_visible = show;
+            s.sidebar_visible = true;
+        });
     }
 
     fn clear_all_history(
@@ -1449,21 +1467,33 @@ impl Render for Shell {
             let settings = self.model.read(cx).ws.settings();
             (settings.sidebar_visible, settings.history_visible)
         };
-        let left = match (sidebar_visible, history_visible) {
-            (true, true) => v_resizable("left")
-                .child(resizable_panel().child(self.sidebar.clone()))
-                .child(
-                    resizable_panel()
-                        .size(px(HISTORY_PANEL_HEIGHT))
-                        .child(self.history_panel.clone()),
-                )
-                .into_any_element(),
-            (false, true) => self.history_panel.clone().into_any_element(),
-            _ => self.sidebar.clone().into_any_element(),
+        let view = if history_visible {
+            self.history_panel.clone().into_any_element()
+        } else {
+            self.sidebar.clone().into_any_element()
         };
+        let switcher = segmented("left-view", cx)
+            .child(
+                segment("left-view-collections", "Collections", !history_visible, cx)
+                    .flex_1()
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.show_left_view(false, window, cx)),
+                    ),
+            )
+            .child(
+                segment("left-view-recent", "Recent", history_visible, cx)
+                    .flex_1()
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.show_left_view(true, window, cx)),
+                    ),
+            );
         let left = v_flex()
             .size_full()
-            .child(div().flex_1().min_h_0().child(left))
+            .bg(cx.theme().sidebar)
+            .border_r_1()
+            .border_color(cx.theme().sidebar_border)
+            .child(div().flex_none().p_1p5().child(switcher))
+            .child(div().flex_1().min_h_0().child(view))
             .child(self.sidebar_footer.clone());
         let theme = cx.theme();
         let (background, foreground) = (theme.background, theme.foreground);
@@ -1543,7 +1573,7 @@ impl Render for Shell {
                         .child(
                             resizable_panel()
                                 .size(px(SIDEBAR_WIDTH))
-                                .visible(sidebar_visible || history_visible)
+                                .visible(sidebar_visible)
                                 .child(left),
                         )
                         .child(resizable_panel().child(self.render_main(cx))),

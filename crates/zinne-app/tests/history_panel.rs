@@ -922,3 +922,68 @@ fn enter_on_the_focused_clear_all_button_asks_to_clear(cx: &mut TestAppContext) 
     assert!(!s.vcx.update(|window, cx| window.has_active_dialog(cx)));
     assert!(s.panel.read_with(s.vcx, |p, _| p.error().is_some()));
 }
+
+/// Which of the left column's views is drawn: (collection tree, Recent).
+fn left_views(s: &mut Setup) -> (bool, bool) {
+    s.vcx.update(|window, cx| {
+        window.render_frame(cx);
+        (
+            window.try_find("sidebar").is_some(),
+            window.try_find("history-panel").is_some(),
+        )
+    })
+}
+
+fn visibility(s: &mut Setup) -> (bool, bool) {
+    s.model.read_with(s.vcx, |m, _| {
+        let st = m.ws.settings();
+        (st.sidebar_visible, st.history_visible)
+    })
+}
+
+#[gpui_kit::test]
+fn toggle_switches_left_view(cx: &mut TestAppContext) {
+    let mut s = open(cx, Data::Fresh, false);
+    assert_eq!(left_views(&mut s), (true, false));
+    assert!(label(&mut s, "left-view-collections").is_some());
+    press(&mut s, CommandId::ToggleHistory);
+    assert_eq!(
+        left_views(&mut s),
+        (false, true),
+        "Recent replaces the tree"
+    );
+    press(&mut s, CommandId::ToggleHistory);
+    assert_eq!(left_views(&mut s), (true, false));
+}
+
+#[gpui_kit::test]
+fn toggle_with_sidebar_hidden_shows_recent(cx: &mut TestAppContext) {
+    let mut s = open(cx, Data::Fresh, false);
+    press(&mut s, CommandId::ToggleSidebar);
+    assert_eq!(visibility(&mut s), (false, false));
+    press(&mut s, CommandId::ToggleHistory);
+    assert_eq!(visibility(&mut s), (true, true));
+    assert_eq!(left_views(&mut s), (false, true));
+    assert!(panel_focused(&mut s));
+}
+
+#[gpui_kit::test]
+fn sidebar_toggle_keeps_view(cx: &mut TestAppContext) {
+    let mut s = open(cx, Data::Fresh, false);
+    press(&mut s, CommandId::ToggleHistory);
+    press(&mut s, CommandId::ToggleSidebar);
+    assert_eq!(left_views(&mut s), (false, false), "the column is hidden");
+    press(&mut s, CommandId::ToggleSidebar);
+    assert_eq!(left_views(&mut s), (false, true), "back on Recent");
+}
+
+#[gpui_kit::test]
+fn segments_switch_left_view(cx: &mut TestAppContext) {
+    let mut s = open(cx, Data::Fresh, false);
+    click(&mut s, "left-view-recent");
+    assert_eq!(visibility(&mut s), (true, true));
+    assert_eq!(left_views(&mut s), (false, true));
+    click(&mut s, "left-view-collections");
+    assert_eq!(visibility(&mut s), (true, false));
+    assert_eq!(left_views(&mut s), (true, false));
+}
