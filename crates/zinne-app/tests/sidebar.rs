@@ -877,3 +877,79 @@ fn reveal_selects_and_shows_sidebar(cx: &mut TestAppContext) {
         .update(|window, cx| s.sidebar.focus_handle(cx).contains_focused(window, cx));
     assert!(focused, "the sidebar has the focus");
 }
+
+/// Pick `label` from the ⚙ menu's Theme submenu.
+fn pick_theme(s: &mut Setup, label: &str) {
+    open_menu(s, "footer-settings");
+    let ix = |s: &mut Setup, scope: &'static str, label: &str| {
+        s.vcx.update(|window, cx| {
+            window.render_frame(cx);
+            (0..16usize)
+                .find(|ix| {
+                    window
+                        .within(scope)
+                        .try_find(*ix)
+                        .and_then(|e| e.label().map(str::to_string))
+                        .as_deref()
+                        == Some(label)
+                })
+                .unwrap_or_else(|| panic!("no {label} in {scope}"))
+        })
+    };
+    let theme = ix(s, "popup-menu", "Theme");
+    s.vcx
+        .update(|window, cx| window.within("popup-menu").click(theme, cx));
+    s.vcx.run_until_parked();
+    let item = ix(s, "submenu", label);
+    s.vcx
+        .update(|window, cx| window.within("submenu").click(item, cx));
+    s.vcx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn keys_still_work_after_footer_menu_and_hiding_sidebar(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    pick_theme(&mut s, "Latte");
+    let visible = |s: &mut Setup| {
+        s.model
+            .read_with(s.vcx, |m, _| m.ws.settings().sidebar_visible)
+    };
+    s.vcx.dispatch_action(actions::ToggleSidebar);
+    s.vcx.run_until_parked();
+    assert!(!visible(&mut s));
+    // The shell must still hear its keys: a second toggle brings it back.
+    s.vcx.dispatch_action(actions::ToggleSidebar);
+    s.vcx.run_until_parked();
+    assert!(
+        visible(&mut s),
+        "the second ToggleSidebar never reached the shell"
+    );
+}
+
+#[gpui_kit::test]
+fn popover_names_collection_when_several_are_open(cx: &mut TestAppContext) {
+    let s = open(cx);
+    // A second, clean collection.
+    let other = TempDir::new().unwrap();
+    let fixture =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../zinne-core/tests/fixtures/sample-api");
+    copy_dir(&fixture, other.path());
+    fs::remove_dir_all(other.path().join("broken")).unwrap();
+    s.model.update(s.vcx, |m, cx| {
+        m.ws.open_collection(other.path()).unwrap();
+        cx.notify();
+    });
+    s.vcx.run_until_parked();
+    s.vcx.update(|window, cx| {
+        window.render_frame(cx);
+        window.click("problems-chip", cx);
+    });
+    s.vcx.run_until_parked();
+    s.vcx.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find(("problem-group", 0usize)).label(),
+            Some("Sample API")
+        );
+    });
+}

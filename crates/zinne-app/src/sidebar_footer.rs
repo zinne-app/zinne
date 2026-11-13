@@ -8,8 +8,8 @@ use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    Action, Anchor, AnyElement, App, ClipboardItem, Context, Entity, FocusHandle, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    Action, Anchor, AnyElement, App, ClipboardItem, Context, Entity, FocusHandle, Focusable,
+    FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window, div,
     px,
 };
@@ -158,7 +158,9 @@ impl SidebarFooter {
 fn problems_content(model: &Entity<WorkspaceModel>, cx: &App) -> AnyElement {
     let groups = problem_lines(&model.read(cx).ws);
     let total: usize = groups.iter().map(|(_, lines)| lines.len()).sum();
-    let several = groups.len() > 1;
+    // Name each group whenever more than one collection is open, even if
+    // only one of them has problems.
+    let several = model.read(cx).ws.collections().len() > 1;
     let theme = cx.theme();
     let (muted, danger) = (theme.muted_foreground, theme.danger);
     let title = if total == 1 {
@@ -168,9 +170,17 @@ fn problems_content(model: &Entity<WorkspaceModel>, cx: &App) -> AnyElement {
     };
     let mut list = v_flex().gap_3();
     let mut ix = 0usize;
-    for (name, lines) in groups {
+    for (gix, (name, lines)) in groups.into_iter().enumerate() {
         if several {
-            list = list.child(div().text_xs().text_color(muted).child(name));
+            list = list.child(
+                div()
+                    .id(("problem-group", gix))
+                    .aria_label(SharedString::from(name.clone()))
+                    .test_support()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(name),
+            );
         }
         for line in lines {
             let place = line.place();
@@ -239,6 +249,12 @@ fn problems_content(model: &Entity<WorkspaceModel>, cx: &App) -> AnyElement {
             ),
         )
         .into_any_element()
+}
+
+impl Focusable for SidebarFooter {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
 }
 
 impl Render for SidebarFooter {

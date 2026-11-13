@@ -1147,10 +1147,20 @@ impl Shell {
         apply_theme(choice, window, cx);
     }
 
+    /// Whether the left column's footer holds the focus, as its menus leave it.
+    fn footer_has_focus(&self, window: &Window, cx: &App) -> bool {
+        self.sidebar_footer
+            .focus_handle(cx)
+            .contains_focused(window, cx)
+    }
+
     fn toggle_sidebar(&mut self, _: &ToggleSidebar, window: &mut Window, cx: &mut Context<Self>) {
-        // Hiding the focused sidebar would leave nothing focused, and the
-        // shell's keys would stop working.
-        if self.sidebar.focus_handle(cx).contains_focused(window, cx) {
+        // Hiding the focused sidebar (or the footer under it, which a footer
+        // menu leaves focused) would leave nothing focused, and the shell's
+        // keys would stop working.
+        if self.sidebar.focus_handle(cx).contains_focused(window, cx)
+            || self.footer_has_focus(window, cx)
+        {
             self.focus.focus(window, cx);
         }
         self.update_settings(window, cx, |s| s.sidebar_visible = !s.sidebar_visible);
@@ -1164,7 +1174,9 @@ impl Shell {
             .update(cx, |p, cx| p.set_visible(show, cx));
         if show {
             self.history_panel.focus_handle(cx).focus(window, cx);
-        } else if self.history_panel.read(cx).is_focused(window, cx) {
+        } else if self.history_panel.read(cx).is_focused(window, cx)
+            || self.footer_has_focus(window, cx)
+        {
             match self.active_tab(cx).filter(|&t| !self.is_read_only(t, cx)) {
                 Some(t) if self.is_runner(t, cx) => {
                     self.runner_view.focus_handle(cx).focus(window, cx)
