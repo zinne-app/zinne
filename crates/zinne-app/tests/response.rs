@@ -1383,3 +1383,157 @@ fn waiting_for_sign_in_while_the_browser_is_open(cx: &mut TestAppContext) {
     wait_done(&mut s, t);
     assert_ne!(label(s.vcx, "response-status").as_deref(), Some(waiting));
 }
+
+// --- Text selection -------------------------------------------------------
+
+/// The bounds of row `ix`'s selectable text.
+fn text_bounds(vcx: &mut VisualTestContext, ix: usize) -> gpui_kit::Bounds<gpui_kit::Pixels> {
+    vcx.update(|window, cx| {
+        window.render_frame(cx);
+        window.find(("body-text", ix)).bounds()
+    })
+}
+
+/// A point on row `ix`, `chars` glyphs in from the left of its text (which
+/// is `len` glyphs long; the test font is monospaced), vertically centred.
+fn at(
+    vcx: &mut VisualTestContext,
+    ix: usize,
+    chars: f32,
+    len: f32,
+) -> gpui_kit::Point<gpui_kit::Pixels> {
+    let b = text_bounds(vcx, ix);
+    gpui_kit::point(b.left() + b.size.width * (chars / len), b.center().y)
+}
+
+fn drag(
+    vcx: &mut VisualTestContext,
+    from: gpui_kit::Point<gpui_kit::Pixels>,
+    to: gpui_kit::Point<gpui_kit::Pixels>,
+) {
+    use gpui_kit::{Modifiers, MouseButton};
+    vcx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    vcx.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::none());
+    vcx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    vcx.run_until_parked();
+}
+
+fn selected(vcx: &mut VisualTestContext) -> String {
+    vcx.update(|window, cx| {
+        window.render_frame(cx);
+        gpui_kit::base::TextSelection::selected_text(window, cx)
+    })
+}
+
+fn show_body(view: &Entity<BodyView>, vcx: &mut VisualTestContext, body: &str, ty: &str) {
+    let body = Bytes::from(body.to_string());
+    view.update(vcx, |v, cx| v.set_body(body, Some(ty.into()), cx));
+    vcx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn drag_selects_across_rows(cx: &mut TestAppContext) {
+    let (view, vcx) = body_window(cx);
+    show_body(&view, vcx, "alpha\nbravo\ncharlie\n", "text/plain");
+    let (from, to) = (at(vcx, 0, 0.1, 5.), at(vcx, 1, 3.1, 5.));
+    drag(vcx, from, to);
+    assert_eq!(selected(vcx), "alpha\nbra");
+    vcx.simulate_keystrokes("cmd-c");
+    let copied = vcx.read_from_clipboard().and_then(|c| c.text());
+    assert_eq!(copied.as_deref(), Some("alpha\nbra"));
+}
+
+#[gpui_kit::test]
+fn selection_survives_scrolling_its_start_away(cx: &mut TestAppContext) {
+    let (view, vcx) = body_window(cx);
+    let text: String = (0..10_000).map(|i| format!("line {i}\n")).collect();
+    show_body(&view, vcx, &text, "text/plain");
+    let (from, to) = (at(vcx, 0, 0.1, 6.), at(vcx, 2, 5.9, 6.));
+    drag(vcx, from, to);
+    assert_eq!(selected(vcx), "line 0\nline 1\nline 2");
+    let center = text_bounds(vcx, 1).center();
+    vcx.simulate_event(gpui_kit::ScrollWheelEvent {
+        position: center,
+        delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-50_000.))),
+        modifiers: gpui_kit::Modifiers::none(),
+        touch_phase: gpui_kit::TouchPhase::Moved,
+    });
+    vcx.run_until_parked();
+    assert!(!exists(vcx, ("body-row", 0usize)), "row 0 scrolled away");
+    assert_eq!(selected(vcx), "line 0\nline 1\nline 2");
+}
+
+#[gpui_kit::test]
+fn selection_clears_on_new_body_and_filter(cx: &mut TestAppContext) {
+    let (view, vcx) = body_window(cx);
+    let body = r#"{"a": 1, "b": 2}"#;
+    show_body(&view, vcx, body, "application/json");
+    let (from, to) = (at(vcx, 0, 0.1, 1.), at(vcx, 1, 2.0, 8.));
+    drag(vcx, from, to);
+    assert!(!selected(vcx).is_empty());
+    show_body(&view, vcx, body, "application/json");
+    assert_eq!(selected(vcx), "");
+
+    let (from, to) = (at(vcx, 0, 0.1, 1.), at(vcx, 1, 2.0, 8.));
+    drag(vcx, from, to);
+    assert!(!selected(vcx).is_empty());
+    type_filter(vcx, "$.a");
+    assert_eq!(selected(vcx), "");
+}
+
+#[gpui_kit::test]
+fn selection_copies_multibyte_text_whole(cx: &mut TestAppContext) {
+    let (view, vcx) = body_window(cx);
+    show_body(&view, vcx, r#"{"名前":"café"}"#, "application/json");
+    let line = view.read_with(vcx, |v, _| {
+        v.text().unwrap().lines().nth(1).unwrap().to_string()
+    });
+    let len = line.chars().count() as f32;
+    let (from, to) = (at(vcx, 1, 0.01, len), at(vcx, 1, len - 0.01, len));
+    drag(vcx, from, to);
+    assert_eq!(selected(vcx), line);
+}
+
+#[gpui_kit::test]
+fn selection_across_crlf_lines_keeps_the_line_break(cx: &mut TestAppContext) {
+    let (view, vcx) = body_window(cx);
+    show_body(&view, vcx, "one\r\ntwo\r\n", "text/plain");
+    let (from, to) = (at(vcx, 0, 0.1, 3.), at(vcx, 1, 2.9, 3.));
+    drag(vcx, from, to);
+    assert_eq!(selected(vcx), "one\r\ntwo");
+}
+
+#[gpui_kit::test]
+fn drag_below_the_last_row_selects_to_the_end(cx: &mut TestAppContext) {
+    let (view, vcx) = body_window(cx);
+    show_body(&view, vcx, "alpha\nbravo\ncharlie", "text/plain");
+    let from = at(vcx, 1, 2.1, 5.);
+    let below = text_bounds(vcx, 2).bottom_left() + gpui_kit::point(px(1.), px(200.));
+    drag(vcx, from, below);
+    assert_eq!(selected(vcx), "avo\ncharlie");
+}
+
+#[test]
+fn selection_layers_over_syntax_and_marks() {
+    use zinne_app::response::selection::with_selection;
+    let (red, yellow, blue) = (
+        hsla(0., 1., 0.5, 1.),
+        hsla(0.15, 1., 0.5, 1.),
+        hsla(0.6, 1., 0.5, 1.),
+    );
+    let styled = |bg| HighlightStyle {
+        color: Some(red),
+        background_color: Some(bg),
+        ..Default::default()
+    };
+    let input = vec![(0..6, styled(yellow))];
+    assert_eq!(with_selection(input.clone(), None, blue), input);
+    assert_eq!(
+        with_selection(input, Some(2..4), blue),
+        vec![
+            (0..2, styled(yellow)),
+            (2..4, styled(blue)),
+            (4..6, styled(yellow))
+        ]
+    );
+}

@@ -3,12 +3,16 @@
 //! Images are drawn instead of the lines; HTML and PDF open in the system
 //! viewer.
 
+use std::cell::RefCell;
 use std::ops::Range;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 
+use crate::response::selection::{BodyGeometry, BodySelectionLayer, BodyText, with_selection};
 use crate::ui::dialog::error_note;
 use bytes::Bytes;
+use gpui_kit::base::{TextSelection, TextSelectionContentKey, TextSelectionHandle};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::highlighter::HighlightTheme;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -18,8 +22,8 @@ use gpui_kit::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, FocusHandle, Focusable,
     HighlightStyle, Hsla, Image, ImageFormat, InteractiveElement as _, IntoElement, ObjectFit,
     ParentElement as _, Render, ScrollStrategy, SharedString, StatefulInteractiveElement as _,
-    Styled as _, StyledImage as _, StyledText, Subscription, Task, TestSupportExt as _,
-    UniformListScrollHandle, Window, div, img, prelude::FluentBuilder as _, uniform_list,
+    Styled as _, StyledImage as _, Subscription, Task, TestSupportExt as _,
+    UniformListScrollHandle, Window, WindowId, div, img, prelude::FluentBuilder as _, uniform_list,
 };
 use serde_json::Value;
 use zinne_workspace::body::{BodyDoc, BodyKind, Tok, format_size};
@@ -82,6 +86,11 @@ pub struct BodyView {
     scroll: UniformListScrollHandle,
     /// How many rows the list built in its last frame.
     rows_built: usize,
+    /// The body's part in the window text selection; its keys are byte
+    /// offsets into the shown doc's text.
+    selection: TextSelectionHandle,
+    geometry: Rc<RefCell<BodyGeometry>>,
+    window_id: WindowId,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -89,7 +98,51 @@ impl BodyView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter $.items[*].id"));
+        let selection = TextSelectionHandle::new("", cx);
+        let geometry = Rc::new(RefCell::new(BodyGeometry::default()));
+        let weak = cx.entity().downgrade();
+        selection.resolve_content_key_with(
+            {
+                let (weak, geometry) = (weak.clone(), geometry.clone());
+                move |point, cx| {
+                    let view = weak.upgrade()?;
+                    let view = view.read(cx);
+                    let doc = view.lines()?;
+                    geometry
+                        .borrow()
+                        .key_at(point, doc)
+                        .map(TextSelectionContentKey::new)
+                }
+            },
+            cx,
+        );
+        selection.copy_with(
+            {
+                let weak = weak.clone();
+                move |cx| {
+                    weak.upgrade()
+                        .and_then(|v| v.read(cx).selected_text(cx))
+                        .unwrap_or_default()
+                }
+            },
+            cx,
+        );
+        let focus = cx.focus_handle();
+        selection.focus_with(
+            {
+                let focus = focus.clone();
+                move |window, cx| window.focus(&focus, cx)
+            },
+            cx,
+        );
+        let repaint = selection.subscribe(
+            move |_, cx| {
+                weak.update(cx, |_, cx| cx.notify()).ok();
+            },
+            cx,
+        );
         let subscriptions = vec![
+            repaint,
             cx.subscribe_in(&search, window, |this, _, event, _, cx| match event {
                 InputEvent::Change => {
                     // Enter can report a change too; only a new query searches.
@@ -109,7 +162,7 @@ impl BodyView {
             }),
         ];
         BodyView {
-            focus: cx.focus_handle(),
+            focus,
             raw: None,
             state: BodyState::None,
             preview: None,
@@ -131,6 +184,9 @@ impl BodyView {
             search_task: None,
             scroll: UniformListScrollHandle::new(),
             rows_built: 0,
+            selection,
+            geometry,
+            window_id: window.window_handle().window_id(),
             _subscriptions: subscriptions,
         }
     }
@@ -174,6 +230,7 @@ impl BodyView {
     }
 
     fn reset(&mut self, cx: &mut Context<Self>) {
+        self.clear_selection(cx);
         self.build_generation += 1;
         self.build = None;
         self.raw = None;
@@ -286,6 +343,40 @@ impl BodyView {
             Some(ix) => format!("{} / {}", ix + 1, self.matches.len()),
             None => "0 / 0".to_string(),
         })
+    }
+
+    /// The selected byte range of the shown doc's text, if the window
+    /// selection is in the body and not empty.
+    pub fn selected_range(&self, cx: &App) -> Option<Range<usize>> {
+        let snapshot = self.selection.snapshot(cx)?;
+        let me = Some(self.selection.entity_id());
+        if snapshot.anchor().entity_id() != me || snapshot.cursor().entity_id() != me {
+            return None;
+        }
+        let len = self.lines()?.text().len();
+        let a = (snapshot.anchor().content_key()?.value() as usize).min(len);
+        let b = (snapshot.cursor().content_key()?.value() as usize).min(len);
+        (a != b).then(|| a.min(b)..a.max(b))
+    }
+
+    /// The selected text, as ⌘C copies it.
+    pub fn selected_text(&self, cx: &App) -> Option<String> {
+        let range = self.selected_range(cx)?;
+        self.lines()?.text().get(range).map(str::to_string)
+    }
+
+    /// Drop a selection made in the body: its keys point into a doc that is
+    /// no longer shown.
+    fn clear_selection(&mut self, cx: &mut Context<Self>) {
+        let me = Some(self.selection.entity_id());
+        let ours = self
+            .selection
+            .snapshot(cx)
+            .is_some_and(|s| s.anchor().entity_id() == me || s.cursor().entity_id() == me);
+        if ours {
+            TextSelection::clear_for_window(self.window_id, cx);
+        }
+        self.selection.set_local_selection(false, cx);
     }
 
     fn find(&mut self, _: &FindInBody, window: &mut Window, cx: &mut Context<Self>) {
@@ -401,6 +492,7 @@ impl BodyView {
         self.filtered = filtered;
         self.filter_status = status;
         if changed {
+            self.clear_selection(cx);
             self.scroll.scroll_to_item(0, ScrollStrategy::Top);
             self.run_search(cx);
         }
@@ -486,6 +578,8 @@ impl BodyView {
         let theme = cx.theme();
         let syntax = theme.highlight_theme.clone();
         let (match_bg, current_bg) = (theme.selection, theme.warning.opacity(0.5));
+        let select_bg = theme.selection;
+        let selected = self.selected_range(cx);
         range
             .map(|ix| {
                 let line = doc.line_prefix(ix, MAX_LINE_BYTES);
@@ -508,18 +602,37 @@ impl BodyView {
                     &marks,
                     |tok| tok_style(tok, &syntax),
                 );
+                let start = doc.line_start(ix);
+                let in_row = selected.as_ref().and_then(|s| {
+                    let (a, b) = (s.start.max(start), s.end.min(start + line.len()));
+                    (a < b).then(|| a - start..b - start)
+                });
+                let highlights = with_selection(highlights, in_row, select_bg);
                 let mut text = line.to_string();
                 if clipped {
                     text.push('…');
                 }
                 let text = SharedString::from(text);
-                div()
+                h_flex()
                     .id(("body-row", ix))
                     .aria_label(text.clone())
                     .test_support()
-                    .px_2()
                     .whitespace_nowrap()
-                    .child(StyledText::new(text).with_highlights(highlights))
+                    // Room for a line-number gutter; it takes no part in selection.
+                    .child(div().id(("body-gutter", ix)).px_1())
+                    .child(
+                        div()
+                            .id(("body-text", ix))
+                            .test_support()
+                            .pr_2()
+                            .child(BodyText::new(
+                                ix,
+                                text,
+                                line.len(),
+                                highlights,
+                                self.geometry.clone(),
+                            )),
+                    )
                     .into_any_element()
             })
             .collect()
@@ -785,8 +898,8 @@ impl Render for BodyView {
                         }),
                 )
                 .into_any_element()
-        } else if let Some(doc) = self.lines() {
-            uniform_list(
+        } else if let Some(doc) = self.lines().cloned() {
+            let list = uniform_list(
                 "body-rows",
                 doc.line_count(),
                 cx.processor(|this, range: Range<usize>, _, cx| this.render_rows(range, cx)),
@@ -795,6 +908,14 @@ impl Render for BodyView {
             .size_full()
             .font_family(mono)
             .text_sm()
+            .into_any_element();
+            BodySelectionLayer::new(
+                list,
+                self.scroll.clone(),
+                self.selection.clone(),
+                self.geometry.clone(),
+                doc,
+            )
             .into_any_element()
         } else {
             div().into_any_element()

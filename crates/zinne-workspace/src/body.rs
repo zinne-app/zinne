@@ -83,6 +83,11 @@ impl BodyDoc {
         self.line_starts.len()
     }
 
+    /// Byte offset of line `i` in [`BodyDoc::text`]. Panics when out of range.
+    pub fn line_start(&self, i: usize) -> usize {
+        self.line_starts[i]
+    }
+
     /// Line `i` without its `\n` / `\r\n`. Panics when out of range.
     pub fn line(&self, i: usize) -> &str {
         let start = self.line_starts[i];

@@ -230,3 +230,11 @@ fn prefix_spans_lex_only_the_clipped_part() {
     let text = BodyDoc::build(b"plain text", Some("text/plain"));
     assert_eq!(text.spans_prefix(0, 5), vec![(0..5, Tok::Plain)]);
 }
+
+#[test]
+fn line_start_is_the_byte_offset_of_each_line() {
+    let doc = BodyDoc::build(b"ab\r\ncd\nef", None);
+    assert_eq!(doc.line_start(0), 0);
+    assert_eq!(doc.line_start(1), 4);
+    assert_eq!(doc.line_start(2), 7);
+}

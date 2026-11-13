@@ -5,6 +5,7 @@ pub mod body_view;
 pub mod console;
 pub mod headers;
 pub mod history_tab;
+pub mod selection;
 pub mod tests_tab;
 pub mod timeline;
 
