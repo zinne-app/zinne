@@ -528,12 +528,18 @@ impl Shell {
         else {
             return;
         };
-        if !ws.settings().sidebar_visible || ws.settings().history_visible {
+        self.show_row(RowKey::Node { collection, path }, window, cx);
+    }
+
+    /// Show `key`'s row: the left column comes back on Collections if needed,
+    /// the row's folders unfold, and the row is selected and focused, so it
+    /// takes keys right away.
+    pub fn show_row(&mut self, key: RowKey, window: &mut Window, cx: &mut Context<Self>) {
+        let settings = self.model.read(cx).ws.settings();
+        if !settings.sidebar_visible || settings.history_visible {
             self.show_left_view(false, window, cx);
         }
-        self.sidebar.update(cx, |sb, cx| {
-            sb.select(RowKey::Node { collection, path }, cx)
-        });
+        self.sidebar.update(cx, |sb, cx| sb.select(key, cx));
         self.sidebar.focus_handle(cx).focus(window, cx);
     }
 
@@ -1272,11 +1278,9 @@ impl Shell {
             .map(|c| matches!(c, Conflict::Deleted));
         let dock_side = ws.settings().dock;
         let read_only = ws.tab(active).is_some_and(|t| t.history_entry.is_some());
-        let sidebar_visible = ws.settings().sidebar_visible;
         let header = crumbs(ws, active).zip(ws.tab(active).map(|t| t.collection));
-        let header = header.map(|(crumbs, c)| {
-            request_header(crumbs, c, self.sidebar.clone(), sidebar_visible, cx)
-        });
+        let header =
+            header.map(|(crumbs, c)| request_header(crumbs, c, cx.entity().downgrade(), cx));
         let banner = deleted.map(|deleted| conflict_banner(active, deleted, cx));
         let editor = if read_only {
             div()

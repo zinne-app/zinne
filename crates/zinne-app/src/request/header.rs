@@ -5,23 +5,28 @@ use gpui_kit::component::button::Button;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _, h_flex};
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Context, Entity, Focusable as _, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div,
-    prelude::FluentBuilder as _, px,
+    AnyElement, App, ClickEvent, Context, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    TestSupportExt as _, WeakEntity, Window, div, prelude::FluentBuilder as _, px, relative,
 };
 use zinne_core::collection::RelPath;
 use zinne_workspace::workspace::{CollectionId, TabId, Workspace};
 
 use crate::actions::{
-    CopyAsCurl, DeleteItem, DuplicateItem, RenameItem, RevealInSidebar, Save, SaveAs, ToggleSidebar,
+    CopyAsCurl, DeleteItem, DuplicateItem, RenameItem, RevealInSidebar, Save, SaveAs,
 };
 use crate::model::parent_of;
+use crate::shell::Shell;
 use crate::sidebar::{RowKey, Sidebar};
 use crate::ui::buttons::icon_button;
 
 /// The row's height.
 const HEADER_HEIGHT: f32 = 28.;
+/// The narrowest a collection or folder crumb gets: room for "a…".
+const CRUMB_MIN_WIDTH: f32 = 24.;
+/// The most of the crumb row the request name takes before it, too, ends in
+/// an ellipsis.
+const NAME_MAX_SHARE: f32 = 0.6;
 
 /// What the header row shows for one request tab.
 #[derive(Clone, Debug, PartialEq)]
@@ -87,26 +92,21 @@ pub fn crumbs(ws: &Workspace, tab: TabId) -> Option<Crumbs> {
     })
 }
 
-/// Select the request's row in the sidebar, focus the sidebar, then run
-/// `act` on it: Rename, Duplicate and Delete act on the sidebar's row. A
-/// hidden sidebar is shown first.
+/// Show the request's row in the sidebar (see [`Shell::show_row`]), then
+/// run `act` on it: Rename, Duplicate and Delete act on the sidebar's row.
 fn on_row(
-    sidebar: Entity<Sidebar>,
+    shell: WeakEntity<Shell>,
     key: Option<RowKey>,
-    sidebar_visible: bool,
     act: fn(&mut Sidebar, &mut Window, &mut Context<Sidebar>),
 ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
     move |_, window, cx| {
         let Some(key) = key.clone() else {
             return;
         };
-        if !sidebar_visible {
-            window.dispatch_action(Box::new(ToggleSidebar), cx);
-        }
-        sidebar.focus_handle(cx).focus(window, cx);
-        sidebar.update(cx, |sb, cx| {
-            sb.select(key, cx);
-            act(sb, window, cx);
+        let _ = shell.update(cx, |shell, cx| {
+            shell.show_row(key, window, cx);
+            let sidebar = shell.sidebar().clone();
+            sidebar.update(cx, |sb, cx| act(sb, window, cx));
         });
     }
 }
@@ -115,8 +115,7 @@ fn on_row(
 pub fn request_header(
     crumbs: Crumbs,
     c: CollectionId,
-    sidebar: Entity<Sidebar>,
-    sidebar_visible: bool,
+    shell: WeakEntity<Shell>,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
@@ -132,27 +131,36 @@ pub fn request_header(
         text.push_str(" · edited");
     }
     let separator = || div().flex_none().child("/");
+    // The collection and folders give way first (each down to a stub with an
+    // ellipsis); the name keeps at least part of the row.
+    let crumb = |text: String| {
+        div()
+            .min_w(px(CRUMB_MIN_WIDTH))
+            .overflow_hidden()
+            .text_ellipsis()
+            .child(text)
+    };
     let folders = crumbs.folders.iter().enumerate().map(|(ix, (name, path))| {
-        let sidebar = sidebar.clone();
+        let shell = shell.clone();
         let key = RowKey::Node {
             collection: c,
             path: path.clone(),
         };
-        h_flex().gap_1().flex_none().child(separator()).child(
-            div()
-                .id(("crumb-folder", ix))
-                .test_support()
-                .cursor_pointer()
-                .hover(|s| s.text_color(fg))
-                .child(name.clone())
-                .on_click(move |_, window, cx| {
-                    if !sidebar_visible {
-                        window.dispatch_action(Box::new(ToggleSidebar), cx);
-                    }
-                    sidebar.update(cx, |sb, cx| sb.select(key.clone(), cx));
-                    sidebar.focus_handle(cx).focus(window, cx);
-                }),
-        )
+        h_flex()
+            .gap_1()
+            .min_w(px(CRUMB_MIN_WIDTH))
+            .child(separator())
+            .child(
+                crumb(name.clone())
+                    .id(("crumb-folder", ix))
+                    .test_support()
+                    .cursor_pointer()
+                    .hover(|s| s.text_color(fg))
+                    .on_click(move |_, window, cx| {
+                        let key = key.clone();
+                        let _ = shell.update(cx, |shell, cx| shell.show_row(key, window, cx));
+                    }),
+            )
     });
     let crumb_row = h_flex()
         .id("request-crumbs")
@@ -165,19 +173,30 @@ pub fn request_header(
         .whitespace_nowrap()
         .text_sm()
         .text_color(muted)
-        .child(div().flex_none().child(crumbs.collection.clone()))
+        .child(crumb(crumbs.collection.clone()))
         .children(folders)
         .child(separator())
         .child(
             div()
-                .min_w_0()
+                .id("request-crumb-name")
+                .test_support()
+                .flex_shrink_0()
+                .max_w(relative(NAME_MAX_SHARE))
+                .overflow_hidden()
                 .text_ellipsis()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(fg)
                 .child(crumbs.name.clone()),
         )
         .when(crumbs.edited, |el| {
-            el.child(div().flex_none().text_color(accent).child("· edited"))
+            el.child(
+                div()
+                    .id("request-crumb-edited")
+                    .test_support()
+                    .flex_none()
+                    .text_color(accent)
+                    .child("· edited"),
+            )
         });
     let draft = crumbs.draft;
     let state = save_button(&crumbs);
@@ -192,7 +211,7 @@ pub fn request_header(
         .on_click(|_, window, cx| window.dispatch_action(Box::new(Save), cx));
     let more = icon_button("request-more", IconName::Ellipsis, "More Actions").dropdown_menu(
         move |menu, _, _| {
-            let on = |act| on_row(sidebar.clone(), row.clone(), sidebar_visible, act);
+            let on = |act| on_row(shell.clone(), row.clone(), act);
             menu.menu("Copy as cURL", Box::new(CopyAsCurl))
                 .menu("Save As…", Box::new(SaveAs))
                 .separator()

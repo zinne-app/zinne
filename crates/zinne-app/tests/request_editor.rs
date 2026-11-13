@@ -8,7 +8,8 @@ use std::time::Duration;
 use gpui_kit::base::Root;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    AppContext as _, Entity, KeyDownEvent, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext,
+    AppContext as _, Entity, Focusable as _, KeyDownEvent, KeyUpEvent, Keystroke, TestAppContext,
+    VisualTestContext,
 };
 use serde_json::json;
 use tempfile::TempDir;
@@ -1682,4 +1683,82 @@ fn crumb_folder_selects_in_sidebar(cx: &mut TestAppContext) {
             path: p("users")
         })
     );
+}
+
+#[gpui_kit::test]
+fn long_crumbs_keep_the_name_visible(cx: &mut TestAppContext) {
+    let deep = "payments-platform-billing/version-two-of-the-api/customers-and-accounts/subscriptions-and-renewals";
+    let mut s = open(cx, |root| {
+        fs::create_dir_all(root.join(deep)).unwrap();
+        fs::copy(
+            root.join("users/list.toml"),
+            root.join(deep).join("list.toml"),
+        )
+        .unwrap();
+    });
+    let t = open_tab(&mut s, &format!("{deep}/list.toml"));
+    s.model.update(s.vcx, |m, cx| {
+        m.ws.update_draft(t, |r| r.url.push_str("?page=2"));
+        cx.notify();
+    });
+    s.vcx.run_until_parked();
+    s.vcx.update(|window, cx| {
+        window.render_frame(cx);
+        let row = window.find("request-crumbs").bounds();
+        let name = window.find("request-crumb-name").bounds();
+        let edited = window.find("request-crumb-edited").bounds();
+        assert!(
+            name.size.width > gpui_kit::px(40.),
+            "name squeezed: {name:?}"
+        );
+        assert!(name.right() <= row.right(), "{row:?} {name:?}");
+        assert!(
+            edited.right() <= row.right() + gpui_kit::px(1.),
+            "{row:?} {edited:?}"
+        );
+    });
+}
+
+fn hide_sidebar(s: &mut Setup) {
+    s.vcx.dispatch_action(zinne_app::actions::ToggleSidebar);
+    s.vcx.run_until_parked();
+    assert!(
+        !s.model
+            .read_with(s.vcx, |m, _| m.ws.settings().sidebar_visible)
+    );
+}
+
+fn sidebar_focused(s: &mut Setup) -> bool {
+    let sidebar = s.vcx.update(|_, cx| s.shell.read(cx).sidebar().clone());
+    s.vcx.update(|window, cx| {
+        window.render_frame(cx);
+        sidebar.focus_handle(cx).contains_focused(window, cx)
+    })
+}
+
+#[gpui_kit::test]
+fn crumb_click_with_sidebar_hidden_shows_and_focuses_it(cx: &mut TestAppContext) {
+    let mut s = open(cx, |_| {});
+    open_tab(&mut s, "users/list.toml");
+    hide_sidebar(&mut s);
+    click_id(&mut s, ("crumb-folder", 0usize));
+    assert!(
+        s.model
+            .read_with(s.vcx, |m, _| m.ws.settings().sidebar_visible)
+    );
+    assert!(sidebar_focused(&mut s), "the revealed row can take keys");
+}
+
+#[gpui_kit::test]
+fn duplicate_with_sidebar_hidden_shows_and_focuses_it(cx: &mut TestAppContext) {
+    let mut s = open(cx, |_| {});
+    open_tab(&mut s, "users/list.toml");
+    hide_sidebar(&mut s);
+    click_id(&mut s, "request-more");
+    menu_click(&mut s, "Duplicate");
+    assert!(
+        s.model
+            .read_with(s.vcx, |m, _| m.ws.settings().sidebar_visible)
+    );
+    assert!(sidebar_focused(&mut s), "the copy's row can take keys");
 }
