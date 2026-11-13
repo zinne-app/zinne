@@ -10,6 +10,7 @@ mod rows;
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::sync::Arc;
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, IconName, h_resizable, resizable_panel, v_flex};
@@ -19,6 +20,7 @@ use gpui_kit::{
     Styled as _, Subscription, TestSupportExt as _, UniformListScrollHandle, Window, div, px,
     uniform_list,
 };
+use zinne_core::data_file::DataFile;
 use zinne_core::vars::VarContext;
 use zinne_workspace::commands::CommandId;
 use zinne_workspace::runner::{RunOptions, RunStep, RunSteps, RunnerState, RunnerTab};
@@ -27,7 +29,7 @@ use zinne_workspace::workspace::{TabId, Workspace};
 use crate::model::WorkspaceModel;
 use crate::response::ResponseDock;
 use crate::ui::empty::{EmptyHint, empty_state};
-use data::DataShown;
+use data::data_hint;
 use header::{Shown, parse_delay, parse_iterations};
 use rows::{detail_row, failure_count, failure_lines, iteration_row, step_row};
 
@@ -46,16 +48,14 @@ enum Item {
     Detail(usize, usize),
 }
 
-/// The data row iteration `iteration` ran with, as `id = 2, name = Bob`;
-/// `None` without a usable data file.
-fn iteration_hint(ws: &Workspace, runner: &RunnerTab, iteration: usize) -> Option<String> {
-    let choice = runner.data.as_ref()?;
-    let open = ws
-        .active_tab()
-        .and_then(|t| ws.tab(t))
-        .and_then(|t| ws.collection(t.collection));
-    let vars = open.map(|o| VarContext::new(&o.collection, o.active_env.as_deref(), &o.runtime));
-    DataShown::of(choice, vars.as_ref()).hint(iteration)
+/// The step the dock shows: the pinned one, else the newest; with
+/// `failed_only`, only a failed step (a pinned step the filter hides counts as
+/// unpinned).
+fn shown_index(steps: &[RunStep], selected: Option<usize>, failed_only: bool) -> Option<usize> {
+    let shown = |ix: usize| !failed_only || !steps[ix].passed;
+    selected
+        .filter(|&ix| ix < steps.len() && shown(ix))
+        .or_else(|| (0..steps.len()).rev().find(|&ix| shown(ix)))
 }
 
 /// The list's lines for `steps`: each step, and under a failed one that isn't
@@ -110,6 +110,12 @@ struct TabView {
     problems_open: bool,
     /// The list shows failed steps only.
     failed_only: bool,
+    /// The setup form was unfolded at the last frame.
+    was_open: bool,
+    /// The data file the current run used and its secret columns, taken when
+    /// the run started, so its results keep their labels whatever is chosen
+    /// later.
+    run_data: Option<(Arc<DataFile>, Vec<String>)>,
     /// The setup form is unfolded (`Some(true)`) or folded by hand; `None`
     /// unfolds it until the tab has results, then folds it.
     setup_open: Option<bool>,
@@ -217,20 +223,34 @@ impl RunnerView {
             return;
         };
         let view = self.views.entry(tab).or_default();
-        if let RunnerState::Running { run_id, .. } = runner.state
-            && view.run != Some(run_id)
+        if let RunnerState::Running {
+            run_id, snapshot, ..
+        } = &runner.state
+            && view.run != Some(*run_id)
         {
-            view.run = Some(run_id);
+            view.run = Some(*run_id);
             view.selected = None;
             view.folded.clear();
             view.followed = 0;
+            view.run_data = snapshot.data().map(|file| {
+                let open = ws.tab(tab).and_then(|t| ws.collection(t.collection));
+                let secret = open
+                    .map(|o| {
+                        let vars = VarContext::new(&o.collection, snapshot.env(), &o.runtime);
+                        file.columns
+                            .iter()
+                            .filter(|c| vars.is_secret(c))
+                            .cloned()
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                (Arc::clone(file), secret)
+            });
         }
+        let failed_only = view.failed_only;
         let shown = steps_of(&runner.state).and_then(|steps| {
             let steps = steps.steps();
-            let ix = view
-                .selected
-                .filter(|&ix| ix < steps.len())
-                .or(steps.len().checked_sub(1))?;
+            let ix = shown_index(steps, view.selected, failed_only)?;
             let step = &steps[ix];
             Some((step.result.clone(), step.mask.clone(), step.body_dropped))
         });
@@ -240,9 +260,13 @@ impl RunnerView {
     /// The step the dock shows for the active tab, if any.
     fn shown_step(&self, cx: &App) -> Option<usize> {
         let (tab, runner) = active_runner(&self.model.read(cx).ws)?;
-        let len = steps_of(&runner.state)?.steps().len();
-        let selected = self.views.get(&tab).and_then(|v| v.selected);
-        selected.filter(|&ix| ix < len).or(len.checked_sub(1))
+        let steps = steps_of(&runner.state)?.steps();
+        let view = self.views.get(&tab);
+        shown_index(
+            steps,
+            view.and_then(|v| v.selected),
+            view.is_some_and(|v| v.failed_only),
+        )
     }
 
     fn active_view(&mut self, cx: &App) -> Option<&mut TabView> {
@@ -399,7 +423,11 @@ impl RunnerView {
                     .iter()
                     .take_while(|s| s.iteration == iteration)
                     .find_map(|s| s.ended_iteration.clone());
-                let hint = iteration_hint(ws, runner, iteration);
+                let hint = self
+                    .views
+                    .get(&tab)
+                    .and_then(|v| v.run_data.as_ref())
+                    .and_then(|(file, secret)| data_hint(file, iteration, secret));
                 iteration_row(iteration, stop.as_ref(), hint.as_deref(), cx)
             }
             Item::Step(ix) => {
@@ -485,7 +513,7 @@ impl Focusable for RunnerView {
 }
 
 impl Render for RunnerView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let shown = {
             let ws = &self.model.read(cx).ws;
             active_runner(ws).map(|(tab, runner)| Shown::of(ws, tab, runner))
@@ -503,6 +531,19 @@ impl Render for RunnerView {
         view.followed = len;
         let failed_only = view.failed_only;
         let setup_open = view.setup_open.unwrap_or(!shown.has_steps);
+        let folding = view.was_open && !setup_open;
+        view.was_open = setup_open;
+        // A field that folds away must not keep the focus: the runner's keys
+        // (Escape to cancel) and the shell's would stop working.
+        if folding
+            && (self
+                .iterations
+                .focus_handle(cx)
+                .contains_focused(window, cx)
+                || self.delay.focus_handle(cx).contains_focused(window, cx))
+        {
+            self.focus.focus(window, cx);
+        }
         let theme = cx.theme();
         let border = theme.border;
         let left = v_flex()

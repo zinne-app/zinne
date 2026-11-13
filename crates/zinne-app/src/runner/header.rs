@@ -500,6 +500,8 @@ impl RunnerView {
         let pick = |failed_only: bool| {
             cx.listener(move |this: &mut Self, _: &ClickEvent, _, cx| {
                 this.views.entry(tab).or_default().failed_only = failed_only;
+                // The dock follows the list.
+                this.sync(cx);
                 cx.notify();
             })
         };

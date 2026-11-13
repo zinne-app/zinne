@@ -77,11 +77,6 @@ fn cut_hint(value: &str) -> String {
 }
 
 impl DataShown {
-    /// The data row iteration `iteration` ran with (see [`data_hint`]).
-    pub(super) fn hint(&self, iteration: usize) -> Option<String> {
-        data_hint(self.file.as_deref()?, iteration, &self.secret_columns)
-    }
-
     /// The file's name, e.g. `users.csv`.
     pub(super) fn name(&self) -> &str {
         &self.name

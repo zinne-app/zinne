@@ -1343,3 +1343,80 @@ fn summary_marks_failures(cx: &mut TestAppContext) {
         Some("1 failed, 1 passed")
     );
 }
+
+fn sidebar_visible(s: &mut Setup) -> bool {
+    s.model
+        .read_with(s.vcx, |m, _| m.ws.settings().sidebar_visible)
+}
+
+#[gpui_kit::test]
+fn hide_setup_with_field_focused_keeps_keys(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    let t = open_runner(&mut s, "users");
+    click(&mut s, "runner-run");
+    wait_done(&mut s, t);
+    click(&mut s, "runner-edit");
+    type_into(&mut s, "runner-iterations", "2");
+    click(&mut s, "runner-edit");
+    assert!(find(&mut s, "runner-iterations").is_none());
+    assert!(sidebar_visible(&mut s));
+    press(&mut s, CommandId::ToggleSidebar);
+    assert!(!sidebar_visible(&mut s), "the shell still hears its keys");
+}
+
+#[gpui_kit::test]
+fn auto_fold_with_field_focused_keeps_escape(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    let t = open_runner(&mut s, "slow");
+    type_into(&mut s, "runner-iterations", "3");
+    press(&mut s, CommandId::Send);
+    wait_until(&mut s, "no step landed", |s| step_count(s, t) >= 1);
+    assert!(is_running(&mut s, t));
+    // The form folded away under the focused field.
+    assert!(find(&mut s, "runner-iterations").is_none());
+    s.vcx.simulate_keystrokes("escape");
+    s.vcx.run_until_parked();
+    let (_, reason) = wait_done(&mut s, t);
+    assert_eq!(reason, RunEndReason::Cancelled);
+}
+
+#[gpui_kit::test]
+fn failed_filter_shows_a_failed_step_in_the_dock(cx: &mut TestAppContext) {
+    let mut s = open_with(cx, failing_checks);
+    let t = open_runner(&mut s, "checks");
+    click(&mut s, "runner-run");
+    wait_done(&mut s, t);
+    // The newest step passed: the dock shows it.
+    let status = label(&mut s, "response-status").unwrap();
+    assert!(!status.starts_with("500"), "{status}");
+    click(&mut s, "runner-filter-failed");
+    let status = label(&mut s, "response-status").unwrap();
+    assert!(
+        status.starts_with("500"),
+        "the dock follows the list: {status}"
+    );
+}
+
+#[gpui_kit::test]
+fn iteration_labels_keep_the_runs_data(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    let c = s.c;
+    let t = open_runner(&mut s, "users");
+    let path = data_file(&s, "users.csv", "name,password\nada,pw1\nbob,pw2\n");
+    set_data(&mut s, t, Some(path));
+    click(&mut s, "runner-run");
+    wait_done(&mut s, t);
+    let want = Some("Iteration 2 · name = bob, password = ••••••".to_string());
+    assert_eq!(label(&mut s, ("runner-iteration", 1usize)), want);
+    // Choosing another file, or another environment, doesn't rewrite the
+    // results of the run that already happened.
+    let other = data_file(&s, "other.csv", "name,password\nyan,pw8\nzed,pw9\n");
+    set_data(&mut s, t, Some(other));
+    assert_eq!(label(&mut s, ("runner-iteration", 1usize)), want);
+    s.model.update(s.vcx, |m, cx| {
+        m.ws.set_active_env(c, None);
+        cx.notify();
+    });
+    s.vcx.run_until_parked();
+    assert_eq!(label(&mut s, ("runner-iteration", 1usize)), want);
+}
