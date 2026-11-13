@@ -79,6 +79,7 @@ fn init(cx: &mut TestAppContext) {
         gpui_kit::init(cx);
         load_themes(cx);
         cx.bind_keys(keymap());
+        cx.bind_keys(zinne_app::response::body_view::key_bindings());
     });
 }
 
@@ -1579,4 +1580,82 @@ fn triple_click_selects_line(cx: &mut TestAppContext) {
     let point = at(vcx, 1, 5.5, line.len() as f32);
     multi_click(vcx, point, 3);
     assert_eq!(selected(vcx), line);
+}
+
+fn focus_body(view: &Entity<BodyView>, vcx: &mut VisualTestContext) {
+    vcx.update(|window, cx| {
+        let focus = view.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+    });
+}
+
+#[gpui_kit::test]
+fn select_all_copies_whole_body(cx: &mut TestAppContext) {
+    let (view, vcx) = body_window(cx);
+    let text: String = (0..10_000).map(|i| format!("line {i}\n")).collect();
+    show_body(&view, vcx, &text, "text/plain");
+    focus_body(&view, vcx);
+    vcx.simulate_keystrokes("cmd-a cmd-c");
+    let copied = vcx
+        .read_from_clipboard()
+        .and_then(|c| c.text())
+        .unwrap_or_default();
+    let text = view.read_with(vcx, |v, _| v.text()).unwrap();
+    assert!(
+        copied == text,
+        "copied {} bytes, ending {:?}",
+        copied.len(),
+        &copied[copied.len().saturating_sub(20)..]
+    );
+}
+
+#[gpui_kit::test]
+fn drag_after_select_all_replaces_it(cx: &mut TestAppContext) {
+    let (view, vcx) = body_window(cx);
+    show_body(&view, vcx, "alpha\nbravo\n", "text/plain");
+    focus_body(&view, vcx);
+    vcx.simulate_keystrokes("cmd-a");
+    let (from, to) = (at(vcx, 0, 0.1, 5.), at(vcx, 0, 2.9, 5.));
+    drag(vcx, from, to);
+    assert_eq!(selected(vcx), "alp");
+    assert_eq!(
+        view.read_with(vcx, |v, cx| v.selected_range(cx)),
+        Some(0..3)
+    );
+}
+
+#[gpui_kit::test]
+fn select_all_in_search_field_stays_in_the_field(cx: &mut TestAppContext) {
+    let (view, vcx) = body_window(cx);
+    show_body(&view, vcx, "alpha\nbravo\nx\n", "text/plain");
+    let (from, to) = (at(vcx, 0, 0.1, 5.), at(vcx, 0, 2.9, 5.));
+    drag(vcx, from, to);
+    focus_body(&view, vcx);
+    vcx.simulate_keystrokes("cmd-f");
+    vcx.simulate_input("abc");
+    vcx.simulate_keystrokes("cmd-a");
+    vcx.simulate_input("x");
+    vcx.run_until_parked();
+    assert_ne!(
+        view.read_with(vcx, |v, cx| v.selected_range(cx)),
+        Some(0..14),
+        "⌘A in the search field doesn't select the body"
+    );
+    assert_eq!(
+        label(vcx, "match-count").as_deref(),
+        Some("1 / 1"),
+        "query is `x`"
+    );
+}
+
+#[gpui_kit::test]
+fn copy_keeps_leading_indentation(cx: &mut TestAppContext) {
+    let (view, vcx) = body_window(cx);
+    show_body(&view, vcx, r#"{"a": 1, "b": 2}"#, "application/json");
+    // Rows 1 and 2 are `  "a": 1,` and `  "b": 2`.
+    let (from, to) = (at(vcx, 1, 0.01, 9.), at(vcx, 2, 7.99, 8.));
+    drag(vcx, from, to);
+    vcx.simulate_keystrokes("cmd-c");
+    let copied = vcx.read_from_clipboard().and_then(|c| c.text());
+    assert_eq!(copied.as_deref(), Some("  \"a\": 1,\n  \"b\": 2"));
 }

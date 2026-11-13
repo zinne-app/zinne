@@ -20,10 +20,11 @@ use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, FocusHandle, Focusable,
-    HighlightStyle, Hsla, Image, ImageFormat, InteractiveElement as _, IntoElement, ObjectFit,
-    ParentElement as _, Render, ScrollStrategy, SharedString, StatefulInteractiveElement as _,
-    Styled as _, StyledImage as _, Subscription, Task, TestSupportExt as _,
-    UniformListScrollHandle, Window, WindowId, div, img, prelude::FluentBuilder as _, uniform_list,
+    HighlightStyle, Hsla, Image, ImageFormat, InteractiveElement as _, IntoElement, KeyBinding,
+    ObjectFit, ParentElement as _, Render, ScrollStrategy, SharedString,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Task,
+    TestSupportExt as _, UniformListScrollHandle, Window, WindowId, actions, div, img,
+    prelude::FluentBuilder as _, uniform_list,
 };
 use serde_json::Value;
 use zinne_workspace::body::{BodyDoc, BodyKind, Tok, format_size};
@@ -37,6 +38,24 @@ use crate::actions::FindInBody;
 pub const MAX_LINE_BYTES: usize = 2000;
 
 const CONTEXT: &str = "ResponseBody";
+
+actions!(rc, [SelectAllBody, CopySelection]);
+
+/// The body's own keys, for its key context `ResponseBody`. A field inside
+/// it (search, filter) keeps its own ⌘A.
+pub fn key_bindings() -> Vec<KeyBinding> {
+    let (all, copy) = if cfg!(target_os = "macos") {
+        ("cmd-a", "cmd-c")
+    } else {
+        ("ctrl-a", "ctrl-c")
+    };
+    vec![
+        KeyBinding::new(all, SelectAllBody, Some(CONTEXT)),
+        // The window's own copy trims the text, which would cut the
+        // indentation off a block of JSON.
+        KeyBinding::new(copy, CopySelection, Some(CONTEXT)),
+    ]
+}
 
 enum BodyState {
     /// No response, or one without a body to show.
@@ -348,6 +367,12 @@ impl BodyView {
     /// The selected byte range of the shown doc's text, if the window
     /// selection is in the body and not empty.
     pub fn selected_range(&self, cx: &App) -> Option<Range<usize>> {
+        // Select All holds the body's own selection until the window's
+        // next one replaces it.
+        if self.selection.has_local_selection(cx) {
+            let len = self.lines()?.text().len();
+            return (len > 0).then_some(0..len);
+        }
         let snapshot = self.selection.snapshot(cx)?;
         let me = Some(self.selection.entity_id());
         if snapshot.anchor().entity_id() != me || snapshot.cursor().entity_id() != me {
@@ -377,6 +402,22 @@ impl BodyView {
             TextSelection::clear_for_window(self.window_id, cx);
         }
         self.selection.set_local_selection(false, cx);
+    }
+
+    fn select_all(&mut self, _: &SelectAllBody, window: &mut Window, cx: &mut Context<Self>) {
+        if self.lines().is_none() {
+            return;
+        }
+        TextSelection::clear(window, cx);
+        self.selection.set_local_selection(true, cx);
+        cx.notify();
+    }
+
+    fn copy_selection(&mut self, _: &CopySelection, _: &mut Window, cx: &mut Context<Self>) {
+        match self.selected_text(cx) {
+            Some(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+            None => cx.propagate(),
+        }
     }
 
     fn find(&mut self, _: &FindInBody, window: &mut Window, cx: &mut Context<Self>) {
@@ -926,6 +967,8 @@ impl Render for BodyView {
             .track_focus(&self.focus)
             .size_full()
             .on_action(cx.listener(Self::find))
+            .on_action(cx.listener(Self::select_all))
+            .on_action(cx.listener(Self::copy_selection))
             .when(toolbar, |el| el.child(self.render_toolbar(cx)))
             .child(div().flex_1().min_h_0().child(content))
     }

@@ -37,6 +37,7 @@ fn main() {
             cx.bind_keys(zinne_app::env::list::key_bindings());
             cx.bind_keys(zinne_app::history::panel::key_bindings());
             cx.bind_keys(zinne_app::response::history_tab::key_bindings());
+            cx.bind_keys(zinne_app::response::body_view::key_bindings());
             cx.bind_keys(zinne_app::openapi::sync_key_bindings());
             cx.bind_keys(zinne_app::postman::key_bindings());
             cx.set_global(RunnerGlobal(app_runner));
