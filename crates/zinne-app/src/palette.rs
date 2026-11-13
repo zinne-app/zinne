@@ -81,7 +81,7 @@ impl Situation {
         let active = ws.active_tab().and_then(|t| ws.tab(t));
         let row = sidebar
             .selected()
-            .filter(|_| ws.settings().sidebar_visible)
+            .filter(|_| ws.settings().tree_visible())
             .and_then(|key| sidebar.rows().iter().find(|r| &r.key == key));
         let selected = match row.map(|r| (&r.key, &r.kind)) {
             Some((RowKey::Node { path, .. }, kind)) if !path.is_root() => match kind {
@@ -357,8 +357,9 @@ impl Palette {
             return;
         };
         close_command_dialog(&self.restore, window, cx);
-        // A hidden sidebar can't take focus; the command goes to the shell.
-        if routes_to_sidebar(id) && self.model.read(cx).ws.settings().sidebar_visible {
+        // A tree that isn't drawn can't take focus; the command goes to the
+        // shell.
+        if routes_to_sidebar(id) && self.model.read(cx).ws.settings().tree_visible() {
             self.sidebar.focus_handle(cx).focus(window, cx);
         }
         window.dispatch_action(action_for(id), cx);

@@ -94,7 +94,7 @@ pub struct Settings {
     pub theme: ThemeChoice,
     pub dock: DockSide,
     pub sidebar_visible: bool,
-    /// The History panel under the sidebar.
+    /// The left column shows Recent rather than the collection tree.
     pub history_visible: bool,
     /// Most recent first. Stored as strings, so a non-UTF-8 path is saved
     /// lossily (invalid bytes become U+FFFD).
@@ -266,6 +266,13 @@ pub fn default_history_path() -> Option<PathBuf> {
 }
 
 impl Settings {
+    /// Whether the collection tree is on screen: the left column is shown,
+    /// on Collections rather than Recent. A selection in a tree that isn't
+    /// drawn can't be acted on.
+    pub fn tree_visible(&self) -> bool {
+        self.sidebar_visible && !self.history_visible
+    }
+
     /// `~/.config/zinne/settings.toml` (or under `$XDG_CONFIG_HOME`) on every
     /// platform, macOS included, like Zed: one hand-editable path.
     pub fn default_path() -> Option<PathBuf> {

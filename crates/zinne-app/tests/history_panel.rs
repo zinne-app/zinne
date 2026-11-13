@@ -987,3 +987,35 @@ fn segments_switch_left_view(cx: &mut TestAppContext) {
     assert_eq!(visibility(&mut s), (true, false));
     assert_eq!(left_views(&mut s), (true, false));
 }
+
+#[gpui_kit::test]
+fn palette_disables_tree_commands_on_recent(cx: &mut TestAppContext) {
+    let mut s = open(cx, Data::Fresh, false);
+    let c = s.c;
+    let sidebar = s.vcx.update(|_, cx| s.shell.read(cx).sidebar().clone());
+    sidebar.update(s.vcx, |sb, cx| {
+        sb.select(
+            zinne_app::sidebar::RowKey::Node {
+                collection: c,
+                path: zinne_core::collection::RelPath::from("users/list.toml"),
+            },
+            cx,
+        )
+    });
+    press(&mut s, CommandId::ToggleHistory);
+    assert_eq!(left_views(&mut s), (false, true));
+    press(&mut s, CommandId::CommandPalette);
+    let rename = palette_rows(&mut s)
+        .into_iter()
+        .find(|r| r.id == CommandId::RenameItem)
+        .expect("listed");
+    assert!(
+        !rename.enabled,
+        "the tree isn't showing, so its row can't be renamed"
+    );
+    s.vcx.simulate_keystrokes("escape");
+    s.vcx.run_until_parked();
+    // The shell still hears its keys.
+    press(&mut s, CommandId::ToggleSidebar);
+    assert_eq!(visibility(&mut s), (false, true));
+}

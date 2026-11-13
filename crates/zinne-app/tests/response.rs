@@ -1280,7 +1280,7 @@ fn detached_body_dropped_note(cx: &mut TestAppContext) {
     assert_eq!(
         label(vcx, "response-body-dropped").as_deref(),
         Some(
-            "Body not kept: this run keeps the newest 200 MB of responses. The global History panel has a copy (up to 1 MB)."
+            "Body not kept: this run keeps the newest 200 MB of responses. The sidebar's Recent list has a copy (up to 1 MB)."
         )
     );
     assert!(!exists(vcx, ("body-row", 0usize)));

@@ -488,7 +488,7 @@ impl Sidebar {
     /// a problem row or a draft selected, the action goes on to the shell,
     /// which uses the active request tab.
     fn run_folder(&mut self, _: &RunFolder, _: &mut Window, cx: &mut Context<Self>) {
-        let visible = self.model.read(cx).ws.settings().sidebar_visible;
+        let visible = self.model.read(cx).ws.settings().tree_visible();
         let target = self
             .selected_node()
             .filter(|(_, path, _)| visible && !path.is_root())

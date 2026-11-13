@@ -50,7 +50,7 @@ const TICK: Duration = Duration::from_millis(100);
 pub const WAITING_FOR_SIGN_IN: &str = "Waiting for sign-in in your browser…";
 
 /// The copy shown in place of a body the runner no longer keeps (§5.5a).
-pub const BODY_NOT_KEPT: &str = "Body not kept: this run keeps the newest 200 MB of responses. The global History panel has a copy (up to 1 MB).";
+pub const BODY_NOT_KEPT: &str = "Body not kept: this run keeps the newest 200 MB of responses. The sidebar's Recent list has a copy (up to 1 MB).";
 
 /// Whether the dock follows the active request tab, or shows what it is
 /// given (a runner step).
