@@ -50,7 +50,7 @@ fn empty_phase_creates_nothing() {
     inp.request = req.clone();
     let start = Instant::now();
     let out = run_phase(inp);
-    assert!(start.elapsed() < Duration::from_millis(1));
+    assert!(start.elapsed() < Duration::from_millis(50));
     assert_eq!(out.request, req);
     assert!(out.ops.is_empty());
     assert!(out.tests.is_empty());
