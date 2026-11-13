@@ -5,13 +5,13 @@
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, FontWeight, InteractiveElement as _, IntoElement, Keystroke,
+    AnyElement, App, ElementId, FontWeight, InteractiveElement as _, IntoElement, Keystroke,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
     TestSupportExt as _, div,
 };
 use zinne_workspace::commands::{COMMANDS, CommandId};
 
-use crate::actions::default_key;
+use crate::actions::{action_for, default_key};
 
 /// The line under an empty state's title.
 pub enum EmptyHint {
@@ -93,5 +93,40 @@ pub fn empty_state(
                 .child(title),
         )
         .children(hint_el)
+        .into_any_element()
+}
+
+/// A full-width row that runs `command`: `label` on the left, the command's
+/// keys on the right when it has a default key. Its accessible name is
+/// `{label} {keys}`, or `label` alone.
+pub fn action_row(
+    id: impl Into<ElementId>,
+    label: &'static str,
+    command: CommandId,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.theme();
+    let key = keystroke(command);
+    let name = match &key {
+        Some(key) => format!("{label} {}", Kbd::format(key)),
+        None => label.to_string(),
+    };
+    h_flex()
+        .id(id)
+        .aria_label(SharedString::from(name))
+        .test_support()
+        .w_full()
+        .justify_between()
+        .gap_4()
+        .px_2()
+        .py_1()
+        .rounded(theme.radius)
+        .text_sm()
+        .text_color(theme.foreground)
+        .cursor_pointer()
+        .hover(|s| s.bg(theme.list_hover))
+        .child(label)
+        .children(key.map(Kbd::new))
+        .on_click(move |_, window, cx| window.dispatch_action(action_for(command), cx))
         .into_any_element()
 }

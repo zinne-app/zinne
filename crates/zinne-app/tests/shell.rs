@@ -523,3 +523,62 @@ fn selected_segment_is_raised_in_every_flavour(cx: &mut TestAppContext) {
         }
     });
 }
+
+/// A view holding two action rows; it counts the New Request actions that
+/// reach it.
+struct ActionRows {
+    focus: gpui_kit::FocusHandle,
+    new_requests: usize,
+}
+
+impl gpui_kit::Render for ActionRows {
+    fn render(
+        &mut self,
+        _: &mut gpui_kit::Window,
+        cx: &mut gpui_kit::Context<Self>,
+    ) -> impl gpui_kit::IntoElement {
+        use gpui_kit::{InteractiveElement as _, ParentElement as _, Styled as _};
+        gpui_kit::div()
+            .size_full()
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &actions::NewRequest, _, _| this.new_requests += 1))
+            .child(zinne_app::ui::empty::action_row(
+                "row-new",
+                "New Request",
+                CommandId::NewRequest,
+                cx,
+            ))
+            .child(zinne_app::ui::empty::action_row(
+                "row-import",
+                "Import OpenAPI…",
+                CommandId::ImportOpenApi,
+                cx,
+            ))
+    }
+}
+
+#[gpui_kit::test]
+fn action_row_labels_and_dispatches(cx: &mut TestAppContext) {
+    init(cx);
+    let (view, vcx) = cx.add_window_view(|_, cx| ActionRows {
+        focus: cx.focus_handle(),
+        new_requests: 0,
+    });
+    vcx.update(|window, cx| view.read(cx).focus.clone().focus(window, cx));
+    let new = if cfg!(target_os = "macos") {
+        "⌘N"
+    } else {
+        "Ctrl+N"
+    };
+    vcx.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("row-new").label(),
+            Some(format!("New Request {new}").as_str())
+        );
+        assert_eq!(window.find("row-import").label(), Some("Import OpenAPI…"));
+        window.click("row-new", cx);
+    });
+    vcx.run_until_parked();
+    assert_eq!(view.read_with(vcx, |v, _| v.new_requests), 1);
+}
