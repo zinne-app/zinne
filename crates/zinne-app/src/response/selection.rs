@@ -30,6 +30,21 @@ struct BodyRun {
     bounds: Bounds<Pixels>,
 }
 
+impl BodyRun {
+    /// The character edge nearest `x`, as a text cursor lands: a drag
+    /// takes in a character once it passes the character's middle.
+    fn nearest_index(&self, x: Pixels) -> usize {
+        self.layout
+            .line_layouts()
+            .first()
+            .map_or(0, |l| {
+                l.unwrapped_layout
+                    .closest_index_for_x(x - self.bounds.left())
+            })
+            .min(self.drawn_len)
+    }
+}
+
 /// The rows painted in the last frame, and where the list sat.
 #[derive(Default)]
 pub struct BodyGeometry {
@@ -77,10 +92,7 @@ impl BodyGeometry {
         } else if point.y >= run.bounds.bottom() {
             run.drawn_len
         } else {
-            run.layout
-                .index_for_position(point)
-                .unwrap_or_else(|ix| ix)
-                .min(run.drawn_len)
+            run.nearest_index(point.x)
         };
         Some((doc.line_start(run.line) + ix) as u64)
     }
@@ -130,6 +142,20 @@ fn word_range(text: &str, mut offset: usize) -> Option<Range<usize>> {
     Some(start..end)
 }
 
+/// `range` clamped to `text` and widened to whole characters. A key from a
+/// frame painted before the shown doc changed can fall inside a character.
+pub fn snap_to_chars(text: &str, range: Range<usize>) -> Range<usize> {
+    let mut start = range.start.min(text.len());
+    while !text.is_char_boundary(start) {
+        start -= 1;
+    }
+    let mut end = range.end.min(text.len());
+    while !text.is_char_boundary(end) {
+        end += 1;
+    }
+    start..end
+}
+
 /// Rows in the point's band first, then the closest band.
 fn line_distance(point: Point<Pixels>, bounds: Bounds<Pixels>) -> (bool, u32) {
     let outside = point.y < bounds.top() || point.y >= bounds.bottom();
@@ -151,7 +177,8 @@ fn distance(point: Point<Pixels>, bounds: Bounds<Pixels>) -> f32 {
 }
 
 /// `highlights` (non-overlapping, as `row_highlights` makes them) with the
-/// `selected` range's background set to `color`. Text colours are kept.
+/// `selected` range's background set to `color`. Text colours are kept, and
+/// search marks (the only backgrounds) stay visible over the selection.
 pub fn with_selection(
     highlights: Vec<(Range<usize>, HighlightStyle)>,
     selected: Option<Range<usize>>,
@@ -179,7 +206,8 @@ pub fn with_selection(
                 (None, false) => None,
                 (style, inside) => {
                     let mut style = style.unwrap_or_default();
-                    if inside {
+                    // A search mark keeps its own background.
+                    if inside && style.background_color.is_none() {
                         style.background_color = Some(color);
                     }
                     Some((start..end, style))

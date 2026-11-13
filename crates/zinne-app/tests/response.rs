@@ -1515,7 +1515,7 @@ fn drag_below_the_last_row_selects_to_the_end(cx: &mut TestAppContext) {
 }
 
 #[test]
-fn selection_layers_over_syntax_and_marks() {
+fn selection_layers_under_marks_over_syntax() {
     use zinne_app::response::selection::with_selection;
     let (red, yellow, blue) = (
         hsla(0., 1., 0.5, 1.),
@@ -1527,14 +1527,26 @@ fn selection_layers_over_syntax_and_marks() {
         background_color: Some(bg),
         ..Default::default()
     };
-    let input = vec![(0..6, styled(yellow))];
+    let plain = HighlightStyle {
+        color: Some(red),
+        ..Default::default()
+    };
+    let selected = HighlightStyle {
+        background_color: Some(blue),
+        ..plain
+    };
+    // A search mark (a background) stays visible over the selection; text
+    // colours are kept under it.
+    let input = vec![(0..2, plain), (2..4, styled(yellow)), (4..8, plain)];
     assert_eq!(with_selection(input.clone(), None, blue), input);
     assert_eq!(
-        with_selection(input, Some(2..4), blue),
+        with_selection(input, Some(1..6), blue),
         vec![
-            (0..2, styled(yellow)),
-            (2..4, styled(blue)),
-            (4..6, styled(yellow))
+            (0..1, plain),
+            (1..2, selected),
+            (2..4, styled(yellow)),
+            (4..6, selected),
+            (6..8, plain)
         ]
     );
 }
@@ -1658,4 +1670,27 @@ fn copy_keeps_leading_indentation(cx: &mut TestAppContext) {
     vcx.simulate_keystrokes("cmd-c");
     let copied = vcx.read_from_clipboard().and_then(|c| c.text());
     assert_eq!(copied.as_deref(), Some("  \"a\": 1,\n  \"b\": 2"));
+}
+
+#[gpui_kit::test]
+fn drag_ends_at_the_nearest_character_edge(cx: &mut TestAppContext) {
+    let (view, vcx) = body_window(cx);
+    show_body(&view, vcx, "alpha\n", "text/plain");
+    // Past the middle of the last `a`: it is in; before the middle of `l`'s
+    // successor `p`, `p` is out.
+    let (from, to) = (at(vcx, 0, 0.4, 5.), at(vcx, 0, 4.6, 5.));
+    drag(vcx, from, to);
+    assert_eq!(selected(vcx), "alpha");
+    let (from, to) = (at(vcx, 0, 0.4, 5.), at(vcx, 0, 2.4, 5.));
+    drag(vcx, from, to);
+    assert_eq!(selected(vcx), "al");
+}
+
+#[test]
+fn selection_offsets_snap_to_whole_characters() {
+    use zinne_app::response::selection::snap_to_chars;
+    // `é` is bytes 1..3 of "aéz".
+    assert_eq!(snap_to_chars("aéz", 2..3), 1..3);
+    assert_eq!(snap_to_chars("aéz", 0..2), 0..3);
+    assert_eq!(snap_to_chars("aéz", 0..99), 0..4);
 }

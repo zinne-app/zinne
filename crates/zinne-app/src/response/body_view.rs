@@ -9,7 +9,9 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use crate::response::selection::{BodyGeometry, BodySelectionLayer, BodyText, with_selection};
+use crate::response::selection::{
+    BodyGeometry, BodySelectionLayer, BodyText, snap_to_chars, with_selection,
+};
 use crate::ui::dialog::error_note;
 use bytes::Bytes;
 use gpui_kit::base::{TextSelection, TextSelectionContentKey, TextSelectionHandle};
@@ -378,10 +380,10 @@ impl BodyView {
         if snapshot.anchor().entity_id() != me || snapshot.cursor().entity_id() != me {
             return None;
         }
-        let len = self.lines()?.text().len();
-        let a = (snapshot.anchor().content_key()?.value() as usize).min(len);
-        let b = (snapshot.cursor().content_key()?.value() as usize).min(len);
-        (a != b).then(|| a.min(b)..a.max(b))
+        let a = snapshot.anchor().content_key()?.value() as usize;
+        let b = snapshot.cursor().content_key()?.value() as usize;
+        let range = snap_to_chars(self.lines()?.text(), a.min(b)..a.max(b));
+        (!range.is_empty()).then_some(range)
     }
 
     /// The selected text, as ⌘C copies it.
@@ -658,6 +660,7 @@ impl BodyView {
                     .id(("body-row", ix))
                     .aria_label(text.clone())
                     .test_support()
+                    .pr_2()
                     .whitespace_nowrap()
                     // Room for a line-number gutter; it takes no part in selection.
                     .child(div().id(("body-gutter", ix)).px_1())
@@ -665,7 +668,6 @@ impl BodyView {
                         div()
                             .id(("body-text", ix))
                             .test_support()
-                            .pr_2()
                             .child(BodyText::new(
                                 ix,
                                 text,
