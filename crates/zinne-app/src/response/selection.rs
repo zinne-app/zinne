@@ -4,7 +4,7 @@
 //! whose start has scrolled away still paints and copies.
 //! Mirrors the diff viewer's bridge in `gpui-component/src/diff/selection.rs`.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -13,8 +13,9 @@ use gpui_kit::base::{
 };
 use gpui_kit::{
     AnyElement, App, Bounds, Element, ElementId, GlobalElementId, HighlightStyle, Hitbox,
-    HitboxBehavior, Hsla, InspectorElementId, IntoElement, LayoutId, Pixels, Point, SharedString,
-    StyledText, TextLayout, UniformListScrollHandle, Window,
+    HitboxBehavior, Hsla, InspectorElementId, IntoElement, LayoutId, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, StyledText, TextLayout,
+    UniformListScrollHandle, Window,
 };
 use zinne_workspace::body::BodyDoc;
 
@@ -34,6 +35,10 @@ struct BodyRun {
 pub struct BodyGeometry {
     bounds: Bounds<Pixels>,
     scroll_offset: Point<Pixels>,
+    /// A double or triple click being resolved: `(click count, window
+    /// position, anchor resolved)`. The selection asks for the anchor key,
+    /// then the cursor key; they are the word's (or line's) two ends.
+    multi_click: Cell<Option<(usize, Point<Pixels>, bool)>>,
     runs: Vec<BodyRun>,
 }
 
@@ -42,12 +47,28 @@ impl BodyGeometry {
     /// the window selection reports it): the nearest painted row, clamped to
     /// its drawn text. Above a row is its start, below it its end.
     pub fn key_at(&self, point: Point<Pixels>, doc: &BodyDoc) -> Option<u64> {
+        if let Some((count, position, cursor)) = self.multi_click.get() {
+            let run = self.run_at(position)?;
+            if run.line >= doc.line_count() {
+                return None;
+            }
+            let ix = run
+                .layout
+                .index_for_position(position)
+                .unwrap_or_else(|ix| ix)
+                .min(run.drawn_len);
+            let range = if count >= 3 {
+                0..run.drawn_len
+            } else {
+                word_range(&run.text[..run.drawn_len], ix)?
+            };
+            self.multi_click
+                .set((!cursor).then_some((count, position, true)));
+            let ix = if cursor { range.end } else { range.start };
+            return Some((doc.line_start(run.line) + ix) as u64);
+        }
         let point = point + self.bounds.origin + self.scroll_offset;
-        let run = self.runs.iter().min_by(|a, b| {
-            line_distance(point, a.bounds)
-                .cmp(&line_distance(point, b.bounds))
-                .then_with(|| distance(point, a.bounds).total_cmp(&distance(point, b.bounds)))
-        })?;
+        let run = self.run_at(point)?;
         if run.line >= doc.line_count() {
             return None;
         }
@@ -63,6 +84,50 @@ impl BodyGeometry {
         };
         Some((doc.line_start(run.line) + ix) as u64)
     }
+
+    /// The painted row nearest a window point.
+    fn run_at(&self, point: Point<Pixels>) -> Option<&BodyRun> {
+        self.runs.iter().min_by(|a, b| {
+            line_distance(point, a.bounds)
+                .cmp(&line_distance(point, b.bounds))
+                .then_with(|| distance(point, a.bounds).total_cmp(&distance(point, b.bounds)))
+        })
+    }
+}
+
+/// The word around byte `offset` of `text`, matching the window selection's
+/// own word rule: letters, digits and `_` join; a run of spaces is a word;
+/// any other character stands alone. Bounded to 128 characters a side.
+fn word_range(text: &str, mut offset: usize) -> Option<Range<usize>> {
+    offset = offset.min(text.len());
+    while !text.is_char_boundary(offset) {
+        offset -= 1;
+    }
+    let character = text[offset..].chars().next()?;
+    let class = |c: char| {
+        if c == '_' || c.is_alphanumeric() {
+            1
+        } else if c.is_whitespace() {
+            2
+        } else {
+            0
+        }
+    };
+    let kind = class(character);
+    let joins = |c: &char| kind != 0 && class(*c) == kind;
+    let start = text[..offset]
+        .chars()
+        .rev()
+        .take(128)
+        .take_while(joins)
+        .fold(offset, |o, c| o - c.len_utf8());
+    let end = offset + character.len_utf8();
+    let end = text[end..]
+        .chars()
+        .take(128)
+        .take_while(joins)
+        .fold(end, |o, c| o + c.len_utf8());
+    Some(start..end)
 }
 
 /// Rows in the point's band first, then the closest band.
@@ -340,6 +405,34 @@ impl Element for BodySelectionLayer {
             })
             .collect();
         self.selection.update_runs(&runs, cx);
+        // Capture-phase, so the click count is known before the selection
+        // resolves its keys.
+        window.on_mouse_event({
+            let geometry = self.geometry.clone();
+            move |event: &MouseDownEvent, phase, _, _| {
+                if phase.capture() && event.button == MouseButton::Left {
+                    let multi = (event.click_count >= 2).then_some((
+                        event.click_count,
+                        event.position,
+                        false,
+                    ));
+                    geometry.borrow().multi_click.set(multi);
+                }
+            }
+        });
+        // Any move or release ends the multi-click.
+        let geometry = self.geometry.clone();
+        window.on_mouse_event(move |_: &MouseMoveEvent, phase, _, _| {
+            if phase.capture() {
+                geometry.borrow().multi_click.set(None);
+            }
+        });
+        let geometry = self.geometry.clone();
+        window.on_mouse_event(move |_: &MouseUpEvent, phase, _, _| {
+            if phase.capture() {
+                geometry.borrow().multi_click.set(None);
+            }
+        });
         self.child.paint(window, cx);
     }
 }

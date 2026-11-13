@@ -1537,3 +1537,46 @@ fn selection_layers_over_syntax_and_marks() {
         ]
     );
 }
+
+fn multi_click(vcx: &mut VisualTestContext, at: gpui_kit::Point<gpui_kit::Pixels>, count: usize) {
+    use gpui_kit::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent};
+    for click_count in 1..=count {
+        vcx.simulate_event(MouseDownEvent {
+            position: at,
+            modifiers: Modifiers::none(),
+            button: MouseButton::Left,
+            click_count,
+            first_mouse: false,
+        });
+        vcx.simulate_event(MouseUpEvent {
+            position: at,
+            modifiers: Modifiers::none(),
+            button: MouseButton::Left,
+            click_count,
+        });
+    }
+    vcx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn double_click_selects_word(cx: &mut TestAppContext) {
+    let (view, vcx) = body_window(cx);
+    show_body(&view, vcx, r#"{"user_name": "ada"}"#, "application/json");
+    // Row 1 is `  "user_name": "ada"`: glyph 5 is inside `user_name`.
+    let len = view.read_with(vcx, |v, _| v.text().unwrap().lines().nth(1).unwrap().len());
+    let point = at(vcx, 1, 5.5, len as f32);
+    multi_click(vcx, point, 2);
+    assert_eq!(selected(vcx), "user_name");
+}
+
+#[gpui_kit::test]
+fn triple_click_selects_line(cx: &mut TestAppContext) {
+    let (view, vcx) = body_window(cx);
+    show_body(&view, vcx, r#"{"user_name": "ada"}"#, "application/json");
+    let line = view.read_with(vcx, |v, _| {
+        v.text().unwrap().lines().nth(1).unwrap().to_string()
+    });
+    let point = at(vcx, 1, 5.5, line.len() as f32);
+    multi_click(vcx, point, 3);
+    assert_eq!(selected(vcx), line);
+}
