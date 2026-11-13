@@ -704,7 +704,9 @@ mod mac {
             let (r1, r2) = (row(&mut s, 1), row(&mut s, 2));
             let before = shot(&mut s, &format!("body-select-before-{name}"), None);
             // Line numbers are drawn, dimmer than the body text beside them.
-            let g2 = find(&mut s, ("body-gutter", 2usize)).expect("gutter").bounds();
+            let g2 = find(&mut s, ("body-gutter", 2usize))
+                .expect("gutter")
+                .bounds();
             let bg = before.get_pixel(
                 (f32::from(g2.left() - px(4.)) * SCALE) as u32,
                 (f32::from(g2.center().y) * SCALE) as u32,

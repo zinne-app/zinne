@@ -366,13 +366,12 @@ impl EnvEditor {
     fn new_input(&self, name: &str, window: &mut Window, cx: &mut Context<Self>) -> RowInput {
         let value = cx.new(|cx| InputState::new(window, cx));
         let key = name.to_string();
-        let subscription = cx.subscribe_in(&value, window, move |this, _, event, _, cx| {
-            match event {
+        let subscription =
+            cx.subscribe_in(&value, window, move |this, _, event, _, cx| match event {
                 InputEvent::Change => this.apply_value_later(&key, cx),
                 InputEvent::Blur | InputEvent::PressEnter { .. } => this.apply_value(&key, cx),
                 _ => {}
-            }
-        });
+            });
         RowInput {
             name: name.to_string(),
             value,
