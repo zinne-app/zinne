@@ -9,7 +9,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     AnyElement, App, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, px,
+    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div,
+    prelude::FluentBuilder as _, px,
 };
 use zinne_core::collection::{LoadProblem, RelPath};
 use zinne_core::run_plan::plan;
@@ -260,15 +261,104 @@ fn number_field(
 }
 
 impl RunnerView {
+    /// The Run and Cancel buttons, and, once the tab has results, the button
+    /// that folds or unfolds the setup.
+    fn render_run_buttons(&self, shown: &Shown, open: bool, cx: &mut Context<Self>) -> AnyElement {
+        let tab = shown.tab;
+        h_flex()
+            .flex_none()
+            .gap_2()
+            .when(shown.has_steps, |row| {
+                row.child(
+                    Button::new("runner-edit")
+                        .small()
+                        .ghost()
+                        .label(if open { "Hide Setup" } else { "Edit Run" })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.views.entry(tab).or_default().setup_open = Some(!open);
+                            cx.notify();
+                        })),
+                )
+            })
+            .child(
+                Button::new("runner-run")
+                    .primary()
+                    .small()
+                    .icon(IconName::Play)
+                    .label("Run")
+                    .disabled(!shown.run_enabled())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.focus.focus(window, cx);
+                        this.model.update(cx, |m, cx| m.run_collection(tab, cx));
+                    })),
+            )
+            .child(
+                Button::new("runner-cancel")
+                    .small()
+                    .label("Cancel")
+                    .disabled(!shown.cancel_enabled())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.model
+                            .update(cx, |m, cx| m.cancel_collection_run(tab, cx));
+                    })),
+            )
+            .into_any_element()
+    }
+
+    /// The setup: the run's header line, options, data file, iterations and
+    /// delay, and the buttons. Folded (`open` false), one line: what will
+    /// run, and the buttons.
     pub(super) fn render_controls(
         &self,
         shown: &Shown,
+        open: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let tab = shown.tab;
         let theme = cx.theme();
         let fg = theme.foreground;
         let options = shown.options;
+        if !open {
+            let mut line = shown.header.clone();
+            if let Some(data) = &shown.data {
+                line.push_str(" · ");
+                line.push_str(data.name());
+            }
+            return h_flex()
+                .flex_none()
+                .gap_2()
+                .px_3()
+                .py_2()
+                .child(
+                    h_flex()
+                        .id("runner-setup-line")
+                        .aria_label(SharedString::from(line))
+                        .test_support()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_1()
+                        .text_sm()
+                        .text_color(fg)
+                        .child(
+                            div()
+                                .id("runner-header")
+                                .aria_label(SharedString::from(shown.header.clone()))
+                                .test_support()
+                                .min_w_0()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .truncate()
+                                .child(shown.header.clone()),
+                        )
+                        .children(shown.data.as_ref().map(|data| {
+                            div()
+                                .flex_none()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(format!("· {}", data.name()))
+                        })),
+                )
+                .child(self.render_run_buttons(shown, open, cx))
+                .into_any_element();
+        }
         v_flex()
             .flex_none()
             .gap_2()
@@ -319,32 +409,8 @@ impl RunnerView {
                     ))
                     .child(number_field("Delay (ms)", "runner-delay", &self.delay)),
             )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        Button::new("runner-run")
-                            .primary()
-                            .small()
-                            .icon(IconName::Play)
-                            .label("Run")
-                            .disabled(!shown.run_enabled())
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.focus.focus(window, cx);
-                                this.model.update(cx, |m, cx| m.run_collection(tab, cx));
-                            })),
-                    )
-                    .child(
-                        Button::new("runner-cancel")
-                            .small()
-                            .label("Cancel")
-                            .disabled(!shown.cancel_enabled())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.model
-                                    .update(cx, |m, cx| m.cancel_collection_run(tab, cx));
-                            })),
-                    ),
-            )
+            .child(self.render_run_buttons(shown, open, cx))
+            .into_any_element()
     }
 
     /// `Skipped {n} files with errors`, unfolding to each file and its error.

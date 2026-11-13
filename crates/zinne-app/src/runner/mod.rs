@@ -54,6 +54,9 @@ struct TabView {
     /// The run these belong to: a new run clears them.
     run: Option<u64>,
     problems_open: bool,
+    /// The setup form is unfolded (`Some(true)`) or folded by hand; `None`
+    /// unfolds it until the tab has results, then folds it.
+    setup_open: Option<bool>,
     /// The data file's preview is unfolded.
     preview_open: bool,
     scroll: UniformListScrollHandle,
@@ -442,13 +445,14 @@ impl Render for RunnerView {
             view.scroll.scroll_to_item(len - 1, ScrollStrategy::Nearest);
         }
         view.followed = len;
+        let setup_open = view.setup_open.unwrap_or(!shown.has_steps);
         let theme = cx.theme();
         let border = theme.border;
         let left = v_flex()
             .size_full()
             .border_r_1()
             .border_color(border)
-            .child(self.render_controls(&shown, cx))
+            .child(self.render_controls(&shown, setup_open, cx))
             .children(self.render_problems(&shown, cx))
             .children(self.render_summary(&shown, cx))
             .child(

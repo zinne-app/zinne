@@ -42,6 +42,11 @@ pub(super) struct DataShown {
 }
 
 impl DataShown {
+    /// The file's name, e.g. `users.csv`.
+    pub(super) fn name(&self) -> &str {
+        &self.name
+    }
+
     pub(super) fn of(choice: &DataChoice, vars: Option<&VarContext>) -> DataShown {
         let name = choice.path.file_name().map_or_else(
             || choice.path.display().to_string(),

@@ -1234,3 +1234,43 @@ fn detail_follows_newest_across_iterations(cx: &mut TestAppContext) {
     let status = label(&mut s, "response-status").unwrap();
     assert!(status.starts_with("201"), "stays pinned: {status}");
 }
+
+#[gpui_kit::test]
+fn fresh_runner_shows_setup(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    open_runner(&mut s, "users");
+    assert!(find(&mut s, "runner-iterations").is_some());
+    assert!(find(&mut s, "runner-setup-line").is_none());
+}
+
+#[gpui_kit::test]
+fn setup_folds_after_run(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    let t = open_runner(&mut s, "users");
+    let header = label(&mut s, "runner-header").unwrap();
+    click(&mut s, "runner-run");
+    wait_done(&mut s, t);
+    assert!(
+        find(&mut s, "runner-iterations").is_none(),
+        "the form folds away"
+    );
+    assert_eq!(label(&mut s, "runner-setup-line"), Some(header));
+    // Run and Cancel stay in the folded line.
+    assert_eq!(buttons(&mut s), (true, false));
+}
+
+#[gpui_kit::test]
+fn edit_run_unfolds(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    let t = open_runner(&mut s, "users");
+    click(&mut s, "runner-run");
+    wait_done(&mut s, t);
+    click(&mut s, "runner-edit");
+    assert!(find(&mut s, "runner-iterations").is_some());
+    // Opened by hand, it stays open through the next run.
+    click(&mut s, "runner-run");
+    wait_done(&mut s, t);
+    assert!(find(&mut s, "runner-iterations").is_some());
+    click(&mut s, "runner-edit");
+    assert!(find(&mut s, "runner-iterations").is_none());
+}
