@@ -82,6 +82,7 @@ mod mac {
             ("headers_sent_automatically", headers_sent_automatically),
             ("response_body_selection", response_body_selection),
             ("empty_state_actions", empty_state_actions),
+            ("sidebar_footer", sidebar_footer),
         ];
         let filter: Vec<String> = std::env::args()
             .skip(1)
@@ -389,6 +390,31 @@ mod mac {
                 .bounds();
             assert!(first.top() > title.top(), "{title:?} {first:?}");
             shot(&mut s, &format!("empty-actions-{name}"), None);
+        }
+    }
+
+    /// The footer under the sidebar: the problems chip and its popover, and
+    /// the settings menu.
+    fn sidebar_footer() {
+        for (name, choice, appearance) in THEMES {
+            let mut s = open((choice, appearance), |_| {});
+            let footer = find(&mut s, "sidebar-footer").expect("footer").bounds();
+            let rows = find(&mut s, "sidebar").expect("sidebar").bounds();
+            assert!(
+                footer.top() >= rows.bottom() - gpui_kit::px(1.),
+                "{rows:?} {footer:?}"
+            );
+            let closed = shot(&mut s, &format!("footer-{name}"), None);
+            click(&mut s, "problems-chip");
+            let popover = shot(&mut s, &format!("footer-problems-{name}"), None);
+            assert!(changed(&closed, &popover) > 1000, "the chip opened nothing");
+            keys(&mut s, "escape");
+            click(&mut s, "footer-settings");
+            let menu = shot(&mut s, &format!("footer-menu-{name}"), None);
+            assert!(
+                changed(&closed, &menu) > 1000,
+                "the settings button opened nothing"
+            );
         }
     }
 

@@ -4,16 +4,24 @@
 use std::path::PathBuf;
 
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    Anchor, AnyElement, App, ClipboardItem, Context, Entity, FontWeight, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, TestSupportExt as _, Window, div, px,
+    Action, Anchor, AnyElement, App, ClipboardItem, Context, Entity, FocusHandle, FontWeight,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window, div,
+    px,
 };
+use zinne_workspace::settings::ThemeChoice;
 use zinne_workspace::workspace::Workspace;
 
+use crate::actions::{
+    CommandPalette, EditEnvironment, ShowCookies, ThemeFrappe, ThemeLatte, ThemeMacchiato,
+    ThemeMocha, ThemeSystem, ToggleHistory,
+};
 use crate::model::WorkspaceModel;
+use crate::ui::buttons::icon_button;
 
 /// The footer's height.
 const FOOTER_HEIGHT: f32 = 32.;
@@ -75,6 +83,8 @@ fn count_text(n: usize) -> String {
 
 pub struct SidebarFooter {
     model: Entity<WorkspaceModel>,
+    /// Menu commands are dispatched from here, so they reach the shell.
+    focus: FocusHandle,
     _observe: Subscription,
 }
 
@@ -83,8 +93,42 @@ impl SidebarFooter {
         let observe = cx.observe(&model, |_, _, cx| cx.notify());
         SidebarFooter {
             model,
+            focus: cx.focus_handle(),
             _observe: observe,
         }
+    }
+
+    /// The ⚙ menu: app-wide commands that have no other button.
+    fn render_settings(&self) -> impl IntoElement {
+        let focus = self.focus.clone();
+        let model = self.model.clone();
+        icon_button("footer-settings", IconName::Settings, "Settings").dropdown_menu(
+            move |menu, window, cx| {
+                let current = model.read(cx).ws.settings().theme;
+                menu.action_context(focus.clone())
+                    .menu("Environments…", Box::new(EditEnvironment))
+                    .menu("Cookies…", Box::new(ShowCookies))
+                    .separator()
+                    .submenu("Theme", window, cx, move |menu, _, _| {
+                        let item = |menu: PopupMenu, label, choice, action: Box<dyn Action>| {
+                            menu.menu_with_check(label, current == choice, action)
+                        };
+                        let menu = item(menu, "System", ThemeChoice::System, Box::new(ThemeSystem));
+                        let menu = item(menu, "Latte", ThemeChoice::Latte, Box::new(ThemeLatte));
+                        let menu = item(menu, "Frappé", ThemeChoice::Frappe, Box::new(ThemeFrappe));
+                        let menu = item(
+                            menu,
+                            "Macchiato",
+                            ThemeChoice::Macchiato,
+                            Box::new(ThemeMacchiato),
+                        );
+                        item(menu, "Mocha", ThemeChoice::Mocha, Box::new(ThemeMocha))
+                    })
+                    .menu("Toggle History", Box::new(ToggleHistory))
+                    .separator()
+                    .menu("All Commands…", Box::new(CommandPalette))
+            },
+        )
     }
 
     fn render_chip(&self, count: usize, cx: &App) -> AnyElement {
@@ -219,7 +263,9 @@ impl Render for SidebarFooter {
             .border_t_1()
             .border_r_1()
             .border_color(theme.sidebar_border)
+            .track_focus(&self.focus)
             .children((count > 0).then(|| self.render_chip(count, cx)))
             .child(div().flex_1())
+            .child(self.render_settings())
     }
 }

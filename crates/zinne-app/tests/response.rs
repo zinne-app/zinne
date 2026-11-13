@@ -28,7 +28,7 @@ use zinne_testserver::TestServer;
 use zinne_workspace::body::{Tok, status_line};
 use zinne_workspace::runs::Runner;
 use zinne_workspace::sent_mask::SentMask;
-use zinne_workspace::settings::{ProxyPref, Settings};
+use zinne_workspace::settings::{DockSide, ProxyPref, Settings};
 use zinne_workspace::workspace::{CollectionId, RunState, TabId, Workspace};
 
 fn p(s: &str) -> RelPath {
@@ -1755,4 +1755,28 @@ fn drag_from_the_gutter_selects_whole_lines_without_numbers(cx: &mut TestAppCont
     vcx.simulate_keystrokes("cmd-c");
     let copied = vcx.read_from_clipboard().and_then(|c| c.text());
     assert_eq!(copied.as_deref(), Some("alpha\nbra"));
+}
+
+#[gpui_kit::test]
+fn dock_side_button_toggles(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    let t = open_tab(&mut s, "users/list.toml");
+    send(&mut s, t);
+    wait_done(&mut s, t);
+    let dock = |s: &mut Setup| s.model.read_with(s.vcx, |m, _| m.ws.settings().dock);
+    assert_eq!(dock(&mut s), DockSide::Right);
+    assert_eq!(
+        label(s.vcx, "dock-side").as_deref(),
+        Some("Move Response Below")
+    );
+    s.vcx.update(|window, cx| {
+        window.render_frame(cx);
+        window.click("dock-side", cx)
+    });
+    s.vcx.run_until_parked();
+    assert_eq!(dock(&mut s), DockSide::Bottom);
+    assert_eq!(
+        label(s.vcx, "dock-side").as_deref(),
+        Some("Move Response Right")
+    );
 }

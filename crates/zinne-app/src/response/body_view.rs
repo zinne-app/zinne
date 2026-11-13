@@ -25,8 +25,8 @@ use gpui_kit::{
     HighlightStyle, Hsla, Image, ImageFormat, InteractiveElement as _, IntoElement, KeyBinding,
     ObjectFit, ParentElement as _, Pixels, Render, ScrollStrategy, SharedString,
     StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Task,
-    TestSupportExt as _, UniformListScrollHandle, Window, WindowId, actions, div, img,
-    font, prelude::FluentBuilder as _, rems, uniform_list,
+    TestSupportExt as _, UniformListScrollHandle, Window, WindowId, actions, div, font, img,
+    prelude::FluentBuilder as _, rems, uniform_list,
 };
 use serde_json::Value;
 use zinne_workspace::body::{BodyDoc, BodyKind, Tok, format_size};

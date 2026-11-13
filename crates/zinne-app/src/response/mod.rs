@@ -29,11 +29,14 @@ use zinne_workspace::body::status_line;
 use zinne_workspace::commands::CommandId;
 use zinne_workspace::history::SessionSend;
 use zinne_workspace::sent_mask::SentMask;
+use zinne_workspace::settings::DockSide;
 use zinne_workspace::workspace::{RunState, TabId};
 
+use crate::actions::ToggleDockSide;
 use crate::model::WorkspaceModel;
 use crate::ui::TabTitle;
 use crate::ui::badge::{status_badge, status_color};
+use crate::ui::buttons::icon_button;
 use crate::ui::empty::{EmptyHint, empty_state};
 use body_view::BodyView;
 use console::ConsoleView;
@@ -769,6 +772,8 @@ impl Render for ResponseDock {
             .unwrap_or(0);
         let result = self.shown.as_ref().map(|s| s.result.as_ref());
         let history_len = self.history.len();
+        // The runner's detached dock has no side to move to.
+        let side = (!detached).then(|| dock_side_button(self.model.read(cx).ws.settings().dock));
         let tabs: Vec<_> = dock_tabs
             .iter()
             .enumerate()
@@ -792,6 +797,7 @@ impl Render for ResponseDock {
                     DockTabBar::new("dock-tabs")
                         .underline()
                         .px_2()
+                        .when_some(side, |bar, button| bar.suffix(button))
                         .selected_index(selected)
                         .on_click(
                             cx.listener(|this, ix: &usize, _, cx| this.select(dock_tabs[*ix], cx)),
@@ -802,4 +808,20 @@ impl Render for ResponseDock {
             })
             .into_any_element()
     }
+}
+
+/// The button that moves the response between the right and the bottom.
+fn dock_side_button(side: DockSide) -> impl IntoElement {
+    let (icon, tooltip) = match side {
+        DockSide::Right => (IconName::PanelBottom, "Move Response Below"),
+        DockSide::Bottom => (IconName::PanelRight, "Move Response Right"),
+    };
+    div()
+        .id("dock-side")
+        .test_support()
+        .aria_label(tooltip)
+        .child(
+            icon_button("dock-side-button", icon, tooltip)
+                .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleDockSide), cx)),
+        )
 }

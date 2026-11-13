@@ -790,3 +790,58 @@ fn chip_opens_popover(cx: &mut TestAppContext) {
         assert!(window.find("problems-reload").visible());
     });
 }
+
+#[gpui_kit::test]
+fn settings_menu_lists_app_commands(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    let items = open_menu(&mut s, "footer-settings");
+    for label in [
+        "Environments…",
+        "Cookies…",
+        "Theme",
+        "Toggle History",
+        "All Commands…",
+    ] {
+        assert!(has(&items, label), "{label} missing from {items:?}");
+    }
+}
+
+#[gpui_kit::test]
+fn theme_submenu_sets_theme(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    open_menu(&mut s, "footer-settings");
+    let theme = s.vcx.update(|window, cx| {
+        window.render_frame(cx);
+        (0..16usize)
+            .find(|ix| {
+                window
+                    .within("popup-menu")
+                    .try_find(*ix)
+                    .and_then(|e| e.label().map(str::to_string))
+                    .as_deref()
+                    == Some("Theme")
+            })
+            .expect("Theme item")
+    });
+    s.vcx
+        .update(|window, cx| window.within("popup-menu").click(theme, cx));
+    s.vcx.run_until_parked();
+    let latte = s.vcx.update(|window, cx| {
+        window.render_frame(cx);
+        (0..8usize)
+            .find(|ix| {
+                window
+                    .within("submenu")
+                    .try_find(*ix)
+                    .and_then(|e| e.label().map(str::to_string))
+                    .as_deref()
+                    == Some("Latte")
+            })
+            .expect("Latte in the Theme submenu")
+    });
+    s.vcx
+        .update(|window, cx| window.within("submenu").click(latte, cx));
+    s.vcx.run_until_parked();
+    let theme = s.model.read_with(s.vcx, |m, _| m.ws.settings().theme);
+    assert_eq!(theme, zinne_workspace::settings::ThemeChoice::Latte);
+}
