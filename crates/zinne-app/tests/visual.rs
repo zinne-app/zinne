@@ -81,6 +81,7 @@ mod mac {
             ("response_body_preview", response_body_preview),
             ("headers_sent_automatically", headers_sent_automatically),
             ("response_body_selection", response_body_selection),
+            ("empty_state_actions", empty_state_actions),
         ];
         let filter: Vec<String> = std::env::args()
             .skip(1)
@@ -376,6 +377,20 @@ mod mac {
     }
 
     // ---- Checks ----
+
+    /// With a collection open and no tab, the main area lists the ways to
+    /// start under its title.
+    fn empty_state_actions() {
+        for (name, choice, appearance) in THEMES {
+            let mut s = open((choice, appearance), |_| {});
+            let title = find(&mut s, "empty-request").expect("empty state").bounds();
+            let first = find(&mut s, ("empty-action", 0usize))
+                .expect("action rows")
+                .bounds();
+            assert!(first.top() > title.top(), "{title:?} {first:?}");
+            shot(&mut s, &format!("empty-actions-{name}"), None);
+        }
+    }
 
     /// Clicking the sidebar's "…" button opens its menu.
     fn sidebar_more_menu() {

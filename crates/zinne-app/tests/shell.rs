@@ -273,6 +273,11 @@ fn empty_states_render(cx: &mut TestAppContext) {
             request.label(),
             Some(format!("No request open. Press {new} to create one").as_str())
         );
+        // With no collection, the first way to start is opening one.
+        assert_eq!(
+            window.find(("empty-action", 0usize)).label(),
+            Some(format!("Open Collection… {open}").as_str())
+        );
         // Layout C: the top bar holds the tab strip and the environment slot.
         assert!(window.find("tab-bar").visible());
         assert!(window.find("env-switcher").visible());
@@ -581,4 +586,43 @@ fn action_row_labels_and_dispatches(cx: &mut TestAppContext) {
     });
     vcx.run_until_parked();
     assert_eq!(view.read_with(vcx, |v, _| v.new_requests), 1);
+}
+
+#[gpui_kit::test]
+fn empty_state_lists_actions(cx: &mut TestAppContext) {
+    init(cx);
+    let dir = TempDir::new().unwrap();
+    let fixture =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../zinne-core/tests/fixtures/sample-api");
+    copy_dir(&fixture, dir.path());
+    let mut ws = Workspace::new(Settings::default());
+    ws.open_collection(dir.path()).unwrap();
+    let model = cx.new(|_| WorkspaceModel::new(ws, None));
+    let (_root, vcx) = cx.add_window_view(move |window, cx| {
+        let shell = cx.new(|cx| Shell::new(model, window, cx));
+        Root::new(shell, window, cx)
+    });
+    vcx.run_until_parked();
+    let mac = cfg!(target_os = "macos");
+    let key = |m: &str, o: &str| if mac { m.to_string() } else { o.to_string() };
+    let expected = [
+        format!("New Request {}", key("⌘N", "Ctrl+N")),
+        format!("Find Request {}", key("⌘P", "Ctrl+P")),
+        "New Request From cURL…".to_string(),
+        "Import OpenAPI…".to_string(),
+        "Import Postman Collection…".to_string(),
+        "Run Collection…".to_string(),
+    ];
+    vcx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("empty-request").visible());
+        for (ix, label) in expected.iter().enumerate() {
+            assert_eq!(
+                window.find(("empty-action", ix)).label(),
+                Some(label.as_str()),
+                "row {ix}"
+            );
+        }
+        assert!(window.try_find(("empty-action", expected.len())).is_none());
+    });
 }

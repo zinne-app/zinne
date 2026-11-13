@@ -62,13 +62,15 @@ use crate::runner::RunnerView;
 use crate::sidebar::Sidebar;
 use crate::theme::apply_theme;
 use crate::ui::dialog::{error_note, info_note};
-use crate::ui::empty::{EmptyHint, empty_state};
+use crate::ui::empty::{EmptyHint, action_row, empty_state};
 
 const SIDEBAR_WIDTH: f32 = 240.;
 /// The History panel's height under the sidebar's tree.
 const HISTORY_PANEL_HEIGHT: f32 = 220.;
 /// How many recent collections the empty state lists.
 const RECENT_SHOWN: usize = 5;
+/// The width of the empty state's list of ways to start.
+const EMPTY_ACTIONS_WIDTH: f32 = 320.;
 
 /// The window's root view, inside gpui-kit's `Root`.
 pub struct Shell {
@@ -1249,15 +1251,35 @@ impl Shell {
     /// collections to reopen.
     fn render_empty(&self, cx: &mut Context<Self>) -> AnyElement {
         let ws = &self.model.read(cx).ws;
-        let recent: Vec<PathBuf> = if ws.collections().is_empty() {
+        let has_collection = !ws.collections().is_empty();
+        let recent: Vec<PathBuf> = if has_collection {
+            Vec::new()
+        } else {
             let recent = &ws.settings().recent_collections;
             recent.iter().take(RECENT_SHOWN).cloned().collect()
-        } else {
-            Vec::new()
         };
-        if recent.is_empty() {
-            return no_request(cx);
-        }
+        let starts: &[(&'static str, CommandId)] = if has_collection {
+            &[
+                ("New Request", CommandId::NewRequest),
+                ("Find Request", CommandId::FindRequest),
+                ("New Request From cURL…", CommandId::NewRequestFromCurl),
+                ("Import OpenAPI…", CommandId::ImportOpenApi),
+                (
+                    "Import Postman Collection…",
+                    CommandId::ImportPostmanCollection,
+                ),
+                ("Run Collection…", CommandId::RunCollection),
+            ]
+        } else {
+            &[("Open Collection…", CommandId::OpenCollection)]
+        };
+        let actions = v_flex()
+            .id("empty-actions")
+            .test_support()
+            .gap_0p5()
+            .children(starts.iter().enumerate().map(|(ix, (label, command))| {
+                action_row(("empty-action", ix), label, *command, cx)
+            }));
         let theme = cx.theme();
         let (muted, hover) = (theme.muted_foreground, theme.list_hover);
         let rows =
@@ -1277,6 +1299,13 @@ impl Shell {
                         this.open_root(root.clone(), window, cx)
                     }))
             });
+        let rows: Vec<_> = rows.collect();
+        let recent = (!rows.is_empty()).then(|| {
+            v_flex()
+                .gap_1()
+                .child(div().px_2().text_color(muted).child("Recent collections"))
+                .children(rows)
+        });
         v_flex()
             .size_full()
             .items_center()
@@ -1285,9 +1314,11 @@ impl Shell {
             .child(div().w_full().h(px(120.)).child(no_request(cx)))
             .child(
                 v_flex()
-                    .gap_1()
-                    .child(div().text_color(muted).child("Recent collections"))
-                    .children(rows),
+                    .w(px(EMPTY_ACTIONS_WIDTH))
+                    .max_w_full()
+                    .gap_4()
+                    .child(actions)
+                    .children(recent),
             )
             .into_any_element()
     }
