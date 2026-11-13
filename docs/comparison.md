@@ -1,6 +1,6 @@
 # Zinne vs Postman vs Bruno
 
-Feature comparison as of 2026-11-07 (Zinne v0.6.0). The Zinne column comes from the code and README; the Postman and Bruno columns are from general knowledge and were not re-checked against their current releases, so verify any row you rely on.
+Feature comparison as of 2026-11-07 (Zinne v0.7.0). The Zinne column comes from the code and README; the Postman and Bruno columns are from general knowledge and were not re-checked against their current releases, so verify any row you rely on.
 
 Legend: ✅ supported · ⚠️ partial · ❌ not supported
 
