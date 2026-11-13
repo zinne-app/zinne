@@ -37,8 +37,9 @@ mod mac {
     use gpui_kit::base::Root;
     use gpui_kit::test::{ElementSnapshot, TestWindowExt as _};
     use gpui_kit::{
-        AnyWindowHandle, AppContext as _, Bounds, ElementId, Entity, Pixels, VisualTestAppContext,
-        WindowAppearance, WindowBounds, WindowOptions, point, px, size,
+        AnyWindowHandle, AppContext as _, Bounds, ElementId, Entity, Modifiers, MouseButton,
+        Pixels, VisualTestAppContext, WindowAppearance, WindowBounds, WindowOptions, point, px,
+        size,
     };
     use image::{Rgba, RgbaImage};
     use tempfile::TempDir;
@@ -79,6 +80,7 @@ mod mac {
             ("timeline_script_requests", timeline_script_requests),
             ("response_body_preview", response_body_preview),
             ("headers_sent_automatically", headers_sent_automatically),
+            ("response_body_selection", response_body_selection),
         ];
         let filter: Vec<String> = std::env::args()
             .skip(1)
@@ -127,6 +129,7 @@ mod mac {
             load_themes(cx);
             cx.bind_keys(keymap());
             cx.bind_keys(zinne_app::sidebar::key_bindings());
+            cx.bind_keys(zinne_app::response::body_view::key_bindings());
             apply_theme_for(theme.0, theme.1, cx);
         });
 
@@ -513,6 +516,62 @@ mod mac {
             let (l, t, r, b) = px_box(image);
             let centre = *img.get_pixel((l + r) / 2, (t + b) / 2);
             assert!(distance(centre, RED) < 30, "centre is {}", hex(centre));
+        }
+    }
+
+    /// Drag over response rows with a search match in them, copy, then ⌘A.
+    fn response_body_selection() {
+        for (name, choice, appearance) in THEMES {
+            let mut s = open((choice, appearance), |_| {});
+            let (c, model) = (s.c, s.model.clone());
+            let t = s.cx.update(|cx| {
+                model.update(cx, |m, cx| {
+                    let t =
+                        m.ws.open_request(c, &RelPath::from("auth/login.toml"))
+                            .unwrap();
+                    cx.notify();
+                    t
+                })
+            });
+            settle(&mut s);
+            s.cx.update(|cx| model.update(cx, |m, cx| m.send(t, cx)));
+            wait_until(&mut s, "response", |s| {
+                s.cx.update(|cx| matches!(model.read(cx).ws.tab(t).unwrap().run, RunState::Done(_)))
+            });
+            settle(&mut s);
+            let row = |s: &mut Setup, ix: usize| find(s, ("body-text", ix)).expect("row").bounds();
+            // Focus the body, then search, so a match sits under the selection.
+            let r3 = row(&mut s, 3);
+            s.cx.simulate_click(s.window, r3.center(), Modifiers::none());
+            keys(&mut s, "cmd-f");
+            s.cx.simulate_input(s.window, "path");
+            settle(&mut s);
+            let (r1, r2) = (row(&mut s, 1), row(&mut s, 2));
+            let before = shot(&mut s, &format!("body-select-before-{name}"), None);
+            let from = point(r1.left() + px(1.), r1.center().y);
+            let to = point(r2.left() + r2.size.width / 2., r2.center().y);
+            s.cx.simulate_mouse_down(s.window, from, MouseButton::Left, Modifiers::none());
+            s.cx.simulate_mouse_move(s.window, to, MouseButton::Left, Modifiers::none());
+            s.cx.simulate_mouse_up(s.window, to, MouseButton::Left, Modifiers::none());
+            let after = shot(&mut s, &format!("body-select-drag-{name}"), None);
+            let (l, top, r, b) = px_box(r1);
+            let differ = (top..b)
+                .flat_map(|y| (l..r).map(move |x| (x, y)))
+                .filter(|&(x, y)| before.get_pixel(x, y) != after.get_pixel(x, y))
+                .count();
+            assert!(
+                differ > 100,
+                "row 1 shows the selection ({differ} px changed)"
+            );
+            keys(&mut s, "cmd-c");
+            let copied =
+                s.cx.read_from_clipboard()
+                    .and_then(|c| c.text())
+                    .unwrap_or_default();
+            println!("  copied: {copied:?}");
+            assert!(copied.starts_with("  \"path\""), "{copied:?}");
+            keys(&mut s, "cmd-a");
+            shot(&mut s, &format!("body-select-all-{name}"), None);
         }
     }
 
