@@ -12,7 +12,7 @@ use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
 use tempfile::TempDir;
 use zinne_app::actions::{default_key, keymap};
 use zinne_app::cookies::CookiesView;
-use zinne_app::env::editor::{EnvEditor, EnvRowView};
+use zinne_app::env::editor::{APPLY_DELAY, EnvEditor, EnvRowView};
 use zinne_app::env::env_target;
 use zinne_app::env::list::{EnvListRow, NameField, delete_env_prompt};
 use zinne_app::env::switcher::EnvSwitcher;
@@ -429,7 +429,7 @@ fn editing_var_clears_override_marker(cx: &mut TestAppContext) {
     assert_eq!(email.value, "dev@example.com");
     assert!(label(&mut s, ("env-runtime", ix)).is_some());
 
-    // Typing alone changes nothing; Enter applies.
+    // Typing applies nothing until it pauses; Enter applies at once.
     type_value(&mut s, ix, "new@x");
     assert!(read(&s, "environments/local.toml").contains("dev@example.com"));
     s.vcx.simulate_keystrokes("enter");
@@ -477,6 +477,27 @@ fn editing_var_clears_override_marker(cx: &mut TestAppContext) {
     click(&mut s, ("env-delete", added));
     assert!(!read(&s, "environments/local.toml").contains("added"));
     assert!(rows(&mut s).iter().all(|r| r.name != "added"));
+}
+
+#[gpui_kit::test]
+fn value_applies_when_typing_pauses(cx: &mut TestAppContext) {
+    let mut s = open(cx, "", false);
+    press(&mut s, CommandId::EditEnvironment);
+    let (ix, _) = row(&mut s, "email");
+    type_value(&mut s, ix, "paused@x");
+    s.vcx.executor().advance_clock(APPLY_DELAY / 2);
+    s.vcx.run_until_parked();
+    assert!(!read(&s, "environments/local.toml").contains("paused@x"));
+    // More typing restarts the wait.
+    s.vcx.simulate_input("y");
+    s.vcx.executor().advance_clock(APPLY_DELAY / 2);
+    s.vcx.run_until_parked();
+    assert!(!read(&s, "environments/local.toml").contains("paused@x"));
+    s.vcx.executor().advance_clock(APPLY_DELAY);
+    s.vcx.run_until_parked();
+    assert!(read(&s, "environments/local.toml").contains("paused@xy"));
+    // The field keeps focus and its text.
+    assert_eq!(row(&mut s, "email").1.value, "paused@xy");
 }
 
 #[gpui_kit::test]

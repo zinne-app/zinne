@@ -2,13 +2,15 @@
 //! with its inline name field for Add, Rename and Duplicate) and, on the
 //! right, the selected scope's variables: a row per variable, and
 //! an add row at the bottom (with a Secret box for an environment; a name
-//! already listed is refused). Edits apply when a field loses focus or on
-//! Enter, through the model's disk-op queue, so files are written off the UI
-//! thread.
+//! already listed is refused). A value applies once typing pauses for
+//! [`APPLY_DELAY`], or at once on Enter or when its field loses focus; the
+//! add row adds its variable on Enter or when the row loses focus. Edits go
+//! through the model's disk-op queue, so files are written off the UI thread.
 
 use crate::ui::dialog::{DialogSize, done_action_footer};
 use crate::ui::empty::empty_state;
 use std::cell::Cell;
+use std::time::Duration;
 
 use gpui_kit::base::actions::Confirm;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -20,7 +22,7 @@ use gpui_kit::component::{
 use gpui_kit::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _,
-    Subscription, TestSupportExt as _, Window, div, prelude::FluentBuilder as _, px,
+    Subscription, Task, TestSupportExt as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use zinne_workspace::env_edit::{EnvEdit, EnvRow, VarScope};
 use zinne_workspace::sent_mask::MASK;
@@ -33,6 +35,9 @@ use crate::request::kv_table::enabled_box;
 use crate::ui::buttons::delete_button;
 use crate::ui::dialog::error_note;
 use crate::ui::dialog::message_element;
+
+/// How long typing in a value field must pause before the value applies.
+pub const APPLY_DELAY: Duration = Duration::from_millis(400);
 
 /// A variable row as shown.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -68,6 +73,9 @@ struct RowInput {
     revealed: bool,
     /// The value last queued, so Enter followed by a blur writes once.
     pending: Option<String>,
+    /// Applies the value once typing pauses; replaced on each change, and
+    /// dropped (so cancelled) when the value applies sooner.
+    apply_later: Option<Task<()>>,
     _subscription: Subscription,
 }
 
@@ -359,8 +367,10 @@ impl EnvEditor {
         let value = cx.new(|cx| InputState::new(window, cx));
         let key = name.to_string();
         let subscription = cx.subscribe_in(&value, window, move |this, _, event, _, cx| {
-            if matches!(event, InputEvent::Blur | InputEvent::PressEnter { .. }) {
-                this.apply_value(&key, cx);
+            match event {
+                InputEvent::Change => this.apply_value_later(&key, cx),
+                InputEvent::Blur | InputEvent::PressEnter { .. } => this.apply_value(&key, cx),
+                _ => {}
             }
         });
         RowInput {
@@ -368,6 +378,7 @@ impl EnvEditor {
             value,
             revealed: false,
             pending: None,
+            apply_later: None,
             _subscription: subscription,
         }
     }
@@ -377,11 +388,24 @@ impl EnvEditor {
         self.model.update(cx, |m, cx| m.queue_env_edit(c, edit, cx));
     }
 
+    /// Apply the row's field once typing has paused for [`APPLY_DELAY`].
+    fn apply_value_later(&mut self, name: &str, cx: &mut Context<Self>) {
+        let Some(input) = self.inputs.iter_mut().find(|i| i.name == name) else {
+            return;
+        };
+        let key = name.to_string();
+        input.apply_later = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(APPLY_DELAY).await;
+            this.update(cx, |this, cx| this.apply_value(&key, cx)).ok();
+        }));
+    }
+
     /// Write the row's field if it differs from the workspace.
     fn apply_value(&mut self, name: &str, cx: &mut Context<Self>) {
         let Some(ix) = self.inputs.iter().position(|i| i.name == name) else {
             return;
         };
+        self.inputs[ix].apply_later = None;
         let value = self.inputs[ix].value.read(cx).value().to_string();
         if self.data.get(ix).is_none_or(|r| r.value == value)
             || self.inputs[ix].pending.as_ref() == Some(&value)
