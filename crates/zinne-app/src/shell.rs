@@ -34,10 +34,10 @@ use crate::actions::{
     CloseTab, CommandPalette, CopyAsCurl, DeleteEnvironment, DuplicateEnvironment, EditEnvironment,
     FindRequest, FocusUrl, ImportOpenApi, ImportPostmanCollection, ImportPostmanEnvironment,
     NewEnvironment, NewRequest, NewRequestFromCurl, NextTab, OpenAsDraft, OpenCollection, PrevTab,
-    Quit, ReloadFromDisk, RenameEnvironment, RunCollection, RunFolder, Save, SaveAs, Send,
-    ShowConsole, ShowCookies, ShowRequestHistory, SwitchEnvironment, ThemeFrappe, ThemeLatte,
-    ThemeMacchiato, ThemeMocha, ThemeSystem, ToggleDockSide, ToggleHistory, ToggleSidebar,
-    UpdateFromOpenApi,
+    Quit, ReloadFromDisk, RenameEnvironment, RevealInSidebar, RunCollection, RunFolder, Save,
+    SaveAs, Send, ShowConsole, ShowCookies, ShowRequestHistory, SwitchEnvironment, ThemeFrappe,
+    ThemeLatte, ThemeMacchiato, ThemeMocha, ThemeSystem, ToggleDockSide, ToggleHistory,
+    ToggleSidebar, UpdateFromOpenApi,
 };
 use crate::cookies::{CookiesView, clear_cookies};
 use crate::curl::{CurlDialog, copy_as_curl};
@@ -59,7 +59,7 @@ use crate::request::url_bar::UrlBar;
 use crate::request::{RequestEditor, TabBar, cycle_tab};
 use crate::response::ResponseDock;
 use crate::runner::RunnerView;
-use crate::sidebar::Sidebar;
+use crate::sidebar::{RowKey, Sidebar};
 use crate::sidebar_footer::SidebarFooter;
 use crate::theme::apply_theme;
 use crate::ui::dialog::{error_note, info_note};
@@ -504,6 +504,35 @@ impl Shell {
             Some(dialog) => self.curl_dialog = Some(dialog.downgrade()),
             None => cx.propagate(),
         }
+    }
+
+    /// Show the active request in the sidebar: the sidebar comes back if
+    /// hidden, the row's folders unfold, and the row is selected and focused.
+    /// A draft has no row, so nothing happens.
+    fn reveal_in_sidebar(
+        &mut self,
+        _: &RevealInSidebar,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self.active_tab(cx) else {
+            return cx.propagate();
+        };
+        let ws = &self.model.read(cx).ws;
+        let Some((collection, path)) = ws
+            .tab(tab)
+            .filter(|t| t.runner.is_none() && t.history_entry.is_none())
+            .and_then(|t| Some((t.collection, t.location.clone()?)))
+        else {
+            return;
+        };
+        if !ws.settings().sidebar_visible {
+            self.update_settings(window, cx, |s| s.sidebar_visible = true);
+        }
+        self.sidebar.update(cx, |sb, cx| {
+            sb.select(RowKey::Node { collection, path }, cx)
+        });
+        self.sidebar.focus_handle(cx).focus(window, cx);
     }
 
     /// Copy the active tab's request as a cURL command, asking once per
@@ -1463,6 +1492,7 @@ impl Render for Shell {
             .on_action(cx.listener(Self::new_request))
             .on_action(cx.listener(Self::new_request_from_curl))
             .on_action(cx.listener(Self::copy_as_curl))
+            .on_action(cx.listener(Self::reveal_in_sidebar))
             .on_action(cx.listener(Self::save))
             .on_action(cx.listener(Self::save_as))
             .on_action(cx.listener(Self::open_collection))

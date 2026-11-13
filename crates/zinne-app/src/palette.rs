@@ -123,7 +123,7 @@ pub fn applies(id: CommandId, s: &Situation) -> bool {
         // On a runner tab Send runs its folder.
         Send => s.has_tab && !s.read_only,
         // A request tab's, saved or draft; not a runner tab's.
-        Save | SaveAs | CopyAsCurl | FocusUrl | ShowRequestHistory => {
+        Save | SaveAs | CopyAsCurl | RevealInSidebar | FocusUrl | ShowRequestHistory => {
             s.has_tab && !s.read_only && !s.runner_tab
         }
         // On a History panel row it clears that row's request.

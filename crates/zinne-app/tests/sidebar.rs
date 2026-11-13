@@ -845,3 +845,35 @@ fn theme_submenu_sets_theme(cx: &mut TestAppContext) {
     let theme = s.model.read_with(s.vcx, |m, _| m.ws.settings().theme);
     assert_eq!(theme, zinne_workspace::settings::ThemeChoice::Latte);
 }
+
+#[gpui_kit::test]
+fn reveal_selects_and_shows_sidebar(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    let c = s.c;
+    s.model.update(s.vcx, |m, cx| {
+        m.ws.open_request(c, &p("users/list.toml")).unwrap();
+        cx.notify();
+    });
+    // Collapse `users`, then hide the sidebar.
+    select(&mut s, node(c, "users"));
+    s.vcx.simulate_keystrokes("left");
+    s.vcx.dispatch_action(actions::ToggleSidebar);
+    s.vcx.run_until_parked();
+    assert!(
+        !s.model
+            .read_with(s.vcx, |m, _| m.ws.settings().sidebar_visible)
+    );
+
+    s.vcx.dispatch_action(actions::RevealInSidebar);
+    s.vcx.run_until_parked();
+    assert!(
+        s.model
+            .read_with(s.vcx, |m, _| m.ws.settings().sidebar_visible)
+    );
+    let selected = s.vcx.update(|_, cx| s.sidebar.read(cx).selected().cloned());
+    assert_eq!(selected, Some(node(c, "users/list.toml")));
+    let focused = s
+        .vcx
+        .update(|window, cx| s.sidebar.focus_handle(cx).contains_focused(window, cx));
+    assert!(focused, "the sidebar has the focus");
+}
