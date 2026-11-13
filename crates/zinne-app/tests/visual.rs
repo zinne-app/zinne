@@ -548,6 +548,17 @@ mod mac {
             settle(&mut s);
             let (r1, r2) = (row(&mut s, 1), row(&mut s, 2));
             let before = shot(&mut s, &format!("body-select-before-{name}"), None);
+            // Line numbers are drawn, dimmer than the body text beside them.
+            let g2 = find(&mut s, ("body-gutter", 2usize)).expect("gutter").bounds();
+            let bg = before.get_pixel(
+                (f32::from(g2.left() - px(4.)) * SCALE) as u32,
+                (f32::from(g2.center().y) * SCALE) as u32,
+            );
+            let (number, text) = (ink(&before, px_box(g2), *bg), ink(&before, px_box(r2), *bg));
+            let (dn, dt) = (distance(number, *bg), distance(text, *bg));
+            println!("  number ink {dn}, text ink {dt}");
+            assert!(dn > 60, "line number drawn ({dn})");
+            assert!(dn < dt, "line number dimmer than text ({dn} vs {dt})");
             let from = point(r1.left() + px(1.), r1.center().y);
             let to = point(r2.left() + r2.size.width / 2., r2.center().y);
             s.cx.simulate_mouse_down(s.window, from, MouseButton::Left, Modifiers::none());
