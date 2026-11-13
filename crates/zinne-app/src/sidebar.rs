@@ -8,14 +8,13 @@ use crate::ui::buttons::icon_button;
 use crate::ui::dialog::{DialogSize, confirm_footer, message_element};
 use crate::ui::header::panel_header;
 use crate::ui::list_row::list_row;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use crate::ui::dialog::error_note;
 use gpui_kit::base::actions::{Confirm, SelectDown, SelectLeft, SelectRight, SelectUp};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _, v_flex};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, DragMoveEvent, Entity, FocusHandle, Focusable,
@@ -24,7 +23,7 @@ use gpui_kit::{
     TestSupportExt as _, UniformListScrollHandle, Window, div, prelude::FluentBuilder as _, px,
     uniform_list,
 };
-use zinne_core::collection::{Folder, Node, RelPath};
+use zinne_core::collection::{Folder, LoadProblem, Node, RelPath};
 use zinne_workspace::commands::CommandId;
 use zinne_workspace::workspace::{CloseOutcome, CollectionId, FileOp, Workspace};
 
@@ -58,10 +57,6 @@ pub enum RowKey {
         collection: CollectionId,
         path: RelPath,
     },
-    /// The "Problems (N)" node of a collection.
-    Problems(CollectionId),
-    /// One load problem, by index.
-    Problem(CollectionId, usize),
     /// The inline input for a new request or folder.
     Draft,
 }
@@ -71,8 +66,6 @@ pub enum RowKind {
     Collection { expanded: bool },
     Folder { expanded: bool },
     Request { method: SharedString },
-    Problems { expanded: bool },
-    Problem,
     Draft,
 }
 
@@ -82,13 +75,14 @@ pub struct Row {
     pub depth: usize,
     pub label: SharedString,
     pub kind: RowKind,
+    /// A collection root or folder that holds a file that failed to load.
+    pub has_problem: bool,
 }
 
 impl RowKey {
     fn collection(&self) -> Option<CollectionId> {
         match self {
             RowKey::Node { collection, .. } => Some(*collection),
-            RowKey::Problems(c) | RowKey::Problem(c, _) => Some(*c),
             RowKey::Draft => None,
         }
     }
@@ -104,9 +98,7 @@ impl RowKey {
 impl RowKind {
     fn expanded(&self) -> Option<bool> {
         match self {
-            RowKind::Collection { expanded }
-            | RowKind::Folder { expanded }
-            | RowKind::Problems { expanded } => Some(*expanded),
+            RowKind::Collection { expanded } | RowKind::Folder { expanded } => Some(*expanded),
             _ => None,
         }
     }
@@ -236,15 +228,6 @@ impl Sidebar {
                         .insert(RowKey::node(*collection, ancestor.clone()), true);
                 }
             }
-            RowKey::Problem(c, _) => {
-                self.expanded
-                    .insert(RowKey::node(*c, RelPath::root()), true);
-                self.expanded.insert(RowKey::Problems(*c), true);
-            }
-            RowKey::Problems(c) => {
-                self.expanded
-                    .insert(RowKey::node(*c, RelPath::root()), true);
-            }
             RowKey::Draft => {}
         }
         self.selected = Some(key);
@@ -290,29 +273,24 @@ impl Sidebar {
                 depth: 0,
                 label: col.meta.name.clone().into(),
                 kind: RowKind::Collection { expanded },
+                has_problem: false,
             });
             if !expanded {
                 continue;
             }
             self.push_children(c, &col.tree, 1, &mut rows);
-            if col.problems.is_empty() {
-                continue;
-            }
-            let key = RowKey::Problems(c);
-            let expanded = self.is_expanded(&key, true);
-            rows.push(Row {
-                key,
-                depth: 1,
-                label: format!("Problems ({})", col.problems.len()).into(),
-                kind: RowKind::Problems { expanded },
-            });
-            if expanded {
-                rows.extend(col.problems.iter().enumerate().map(|(i, p)| Row {
-                    key: RowKey::Problem(c, i),
-                    depth: 2,
-                    label: format!("{}: {}", p.path.as_str(), p.error).into(),
-                    kind: RowKind::Problem,
-                }));
+        }
+        // Mark the root and every folder that holds a file that failed to load.
+        for open in ws.collections() {
+            let flagged = problem_folders(&open.collection.problems);
+            for row in rows.iter_mut() {
+                if let RowKey::Node { collection, path } = &row.key
+                    && *collection == open.id
+                    && !matches!(row.kind, RowKind::Request { .. })
+                    && flagged.contains(path)
+                {
+                    row.has_problem = true;
+                }
             }
         }
         self.rows = rows;
@@ -330,6 +308,7 @@ impl Sidebar {
                 depth,
                 label: SharedString::default(),
                 kind: RowKind::Draft,
+                has_problem: false,
             });
         }
         for child in &folder.children {
@@ -342,6 +321,7 @@ impl Sidebar {
                         depth,
                         label: f.name.clone().into(),
                         kind: RowKind::Folder { expanded },
+                        has_problem: false,
                     });
                     if expanded {
                         self.push_children(c, f, depth + 1, rows);
@@ -354,6 +334,7 @@ impl Sidebar {
                     kind: RowKind::Request {
                         method: r.request.method.as_str().to_string().into(),
                     },
+                    has_problem: false,
                 }),
             }
         }
@@ -398,8 +379,6 @@ impl Sidebar {
             RowKey::Node { collection, path } if !path.is_root() => {
                 Some(RowKey::node(*collection, parent_of(path)))
             }
-            RowKey::Problems(c) => Some(RowKey::node(*c, RelPath::root())),
-            RowKey::Problem(c, _) => Some(RowKey::Problems(*c)),
             _ => None,
         };
         if let Some(parent) = parent {
@@ -829,7 +808,6 @@ impl Sidebar {
             None => div().w(px(14.)).into_any_element(),
         };
         let label_color = match row.kind {
-            RowKind::Problems { .. } | RowKind::Problem => theme.danger,
             _ if selected => theme.sidebar_accent_foreground,
             _ => theme.sidebar_foreground,
         };
@@ -838,13 +816,7 @@ impl Sidebar {
             .as_ref()
             .filter(|(k, _)| *k == row.key)
             .map(|(_, p)| *p);
-        // A problem's parse error is usually longer than the sidebar is
-        // wide: hovering shows all of it.
-        let problem = matches!(row.kind, RowKind::Problem).then(|| row.label.clone());
         let mut el = base
-            .when_some(problem, |el, text| {
-                el.tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx))
-            })
             .when(drop_place == Some(DropPlace::Into), |el| {
                 el.bg(theme.drop_target)
             })
@@ -869,6 +841,17 @@ impl Sidebar {
                     .text_ellipsis()
                     .child(row.label.clone()),
             )
+            .when(row.has_problem, |el| {
+                el.child(
+                    div()
+                        .id(("row-problem", ix))
+                        .test_support()
+                        .flex_none()
+                        .size(px(6.))
+                        .rounded_full()
+                        .bg(theme.danger),
+                )
+            })
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, window, cx| this.click_row(ix, window, cx)),
@@ -1074,6 +1057,23 @@ impl Render for Sidebar {
             .child(header)
             .child(div().flex_1().min_h_0().child(body))
     }
+}
+
+/// The root and every folder above a file that failed to load.
+fn problem_folders(problems: &[LoadProblem]) -> HashSet<RelPath> {
+    let mut folders = HashSet::new();
+    for problem in problems {
+        let mut folder = parent_of(&problem.path);
+        loop {
+            let done = folder.is_root();
+            folders.insert(folder.clone());
+            if done {
+                break;
+            }
+            folder = parent_of(&folder);
+        }
+    }
+    folders
 }
 
 /// The confirmation text for deleting `path`. Deleting closes the tabs on

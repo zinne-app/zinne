@@ -88,9 +88,7 @@ impl Situation {
                 RowKind::Request { .. } => Selected::Request,
                 _ => Selected::Folder,
             },
-            Some((RowKey::Node { .. } | RowKey::Problems(_) | RowKey::Problem(..), _)) => {
-                Selected::Collection
-            }
+            Some((RowKey::Node { .. }, _)) => Selected::Collection,
             Some((RowKey::Draft, _)) | None => Selected::Nothing,
         };
         Situation {

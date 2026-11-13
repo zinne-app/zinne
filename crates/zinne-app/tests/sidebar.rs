@@ -317,29 +317,51 @@ fn alt_down_reorders_and_writes_order(cx: &mut TestAppContext) {
     );
 }
 
+/// The visible rows as (label, has_problem).
+fn marks(s: &mut Setup) -> Vec<(String, bool)> {
+    s.vcx.update(|_, cx| {
+        s.sidebar
+            .read(cx)
+            .rows()
+            .iter()
+            .map(|r| (r.label.to_string(), r.has_problem))
+            .collect()
+    })
+}
+
+fn mark(all: &[(String, bool)], label: &str) -> bool {
+    all.iter()
+        .find(|r| r.0 == label)
+        .unwrap_or_else(|| panic!("no row {label} in {all:?}"))
+        .1
+}
+
 #[gpui_kit::test]
-fn problems_node_lists_bad_file(cx: &mut TestAppContext) {
+fn bad_file_marks_its_folders(cx: &mut TestAppContext) {
     let mut s = open(cx);
     let c = s.c;
-    let all = rows(&mut s);
-    let at = all
-        .iter()
-        .position(|r| r.1 == "Problems (1)")
-        .expect("a problems node");
-    assert_eq!(all[at].0, 1);
-    let (depth, label) = &all[at + 1];
-    assert_eq!(*depth, 2);
-    assert!(label.starts_with("broken/bad.toml: "), "{label}");
-
-    // It collapses like a folder.
-    select(&mut s, RowKey::Problems(c));
-    s.vcx.simulate_keystrokes("left");
-    s.vcx.run_until_parked();
+    let all = marks(&mut s);
+    // Load problems are not rows of the tree.
     assert!(
-        !rows(&mut s)
-            .iter()
-            .any(|r| r.1.starts_with("broken/bad.toml"))
+        !all.iter()
+            .any(|r| r.0.starts_with("Problems") || r.0.starts_with("broken/bad.toml")),
+        "{all:?}"
     );
+    assert!(mark(&all, "Sample API"));
+    assert!(mark(&all, "broken"));
+    assert!(!mark(&all, "auth"));
+    assert!(!mark(&all, "users"));
+
+    // A bad file deeper down marks every folder on its way.
+    fs::create_dir_all(s.dir.path().join("users/deep")).unwrap();
+    fs::write(s.dir.path().join("users/deep/bad.toml"), "x = [\n").unwrap();
+    s.model.update(s.vcx, |m, cx| m.reload_all(cx));
+    s.vcx.run_until_parked();
+    select(&mut s, node(c, "users/list.toml"));
+    let all = marks(&mut s);
+    assert!(mark(&all, "users"));
+    assert!(mark(&all, "deep"));
+    assert!(!mark(&all, "auth"));
 }
 
 #[gpui_kit::test]

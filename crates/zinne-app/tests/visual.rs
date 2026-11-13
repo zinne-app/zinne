@@ -404,13 +404,13 @@ mod mac {
         );
     }
 
-    /// On the highlighted menu row the shortcut (⌘N) is drawn in the row's
+    /// On the highlighted New menu row the shortcut (⌘N) is drawn in the row's
     /// text colour, not the muted grey that is too faint on the accent
     /// (the "Zinne patch" in vendor/gpui-component's popup menu).
     fn menu_shortcut_matches_highlighted_row() {
         for (name, choice, appearance) in THEMES {
             let mut s = open((choice, appearance), |_| {});
-            click(&mut s, "sidebar-more");
+            click(&mut s, "sidebar-new-menu");
             keys(&mut s, "down");
             let menu = find(&mut s, "popup-menu").expect("menu open").bounds();
             let img = shot(&mut s, &format!("menu-highlight-{name}"), None);
