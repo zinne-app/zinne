@@ -85,6 +85,7 @@ mod mac {
             ("sidebar_footer", sidebar_footer),
             ("request_header", request_header),
             ("left_view_recent", left_view_recent),
+            ("env_more_menu", env_more_menu),
         ];
         let filter: Vec<String> = std::env::args()
             .skip(1)
@@ -470,6 +471,21 @@ mod mac {
             assert!(find(&mut s, "history-panel").is_some(), "Recent shows");
             assert!(find(&mut s, "sidebar").is_none(), "the tree is replaced");
             shot(&mut s, &format!("left-view-recent-{name}"), None);
+        }
+    }
+
+    /// The environment details menu: values with the secret masked, and the
+    /// ways to edit them.
+    fn env_more_menu() {
+        for (name, choice, appearance) in THEMES {
+            let mut s = open((choice, appearance), |_| {});
+            let before = shot(&mut s, &format!("env-more-closed-{name}"), None);
+            click(&mut s, "env-more");
+            let menu = find(&mut s, "popup-menu").expect("menu open").bounds();
+            // The window is 1200 points wide.
+            assert!(menu.right() <= gpui_kit::px(1200.), "{menu:?}");
+            let after = shot(&mut s, &format!("env-more-{name}"), None);
+            assert!(changed(&before, &after) > 1000, "the menu didn't open");
         }
     }
 

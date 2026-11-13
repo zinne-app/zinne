@@ -2176,3 +2176,63 @@ fn preview_no_env(cx: &mut TestAppContext) {
     assert_eq!(p.title, "No environment");
     assert!(p.vars.is_empty());
 }
+
+/// Every label in the open menu, top to bottom.
+fn all_menu_labels(s: &mut Setup) -> Vec<String> {
+    s.vcx.update(|window, cx| {
+        window.render_frame(cx);
+        (0..32usize)
+            .filter_map(|ix| {
+                window
+                    .within("popup-menu")
+                    .try_find(ix)
+                    .and_then(|e| e.label().map(str::to_string))
+            })
+            .collect()
+    })
+}
+
+#[gpui_kit::test]
+fn env_more_shows_values_and_edit(cx: &mut TestAppContext) {
+    let mut s = open(cx, "", false);
+    click(&mut s, "env-more");
+    let items = all_menu_labels(&mut s);
+    assert!(
+        items.iter().any(|i| i == "baseUrl  http://localhost:8080"),
+        "{items:?}"
+    );
+    assert!(items.iter().any(|i| i == "password  ••••••"), "{items:?}");
+    assert!(items.iter().any(|i| i.starts_with("local · ")), "{items:?}");
+    assert!(items.iter().any(|i| i == "Edit Environments…"), "{items:?}");
+    menu_click(&mut s, "Edit Environments…");
+    let open = s
+        .vcx
+        .update(|_, cx| s.shell.read(cx).env_editor().is_some());
+    assert!(open, "the Environments dialog opened");
+}
+
+#[gpui_kit::test]
+fn env_more_marks_runtime_values(cx: &mut TestAppContext) {
+    let mut s = open(cx, OVERRIDES, false);
+    click(&mut s, "env-more");
+    let items = all_menu_labels(&mut s);
+    assert!(
+        items.iter().any(|i| i == "email  runtime@x  · runtime"),
+        "{items:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn env_more_clears_runtime_values(cx: &mut TestAppContext) {
+    let mut s = open(cx, OVERRIDES, false);
+    assert!(preview(&mut s).has_runtime);
+    click(&mut s, "env-more");
+    menu_click(&mut s, "Clear Runtime Values");
+    s.vcx
+        .executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    s.vcx.run_until_parked();
+    let p = preview(&mut s);
+    assert_eq!(var(&p, "email").shown, "dev@example.com");
+    assert!(!var(&p, "email").runtime);
+}

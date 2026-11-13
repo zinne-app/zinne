@@ -9,9 +9,10 @@ use gpui_kit::component::IconName;
 use std::path::PathBuf;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, h_resizable, resizable_panel, v_flex,
-    v_resizable,
+    ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, h_resizable,
+    resizable_panel, v_flex, v_resizable,
 };
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _,
@@ -43,6 +44,7 @@ use crate::cookies::{CookiesView, clear_cookies};
 use crate::curl::{CurlDialog, copy_as_curl};
 use crate::dialogs::{PendingQuit, SaveAsDialog, finish_quit, open_quit_dialog};
 use crate::env::editor::EnvEditor;
+use crate::env::preview::env_preview;
 use crate::env::switcher::EnvSwitcher;
 use crate::env::{current_collection, env_target};
 use crate::finder::Finder;
@@ -63,6 +65,7 @@ use crate::runner::RunnerView;
 use crate::sidebar::{RowKey, Sidebar};
 use crate::sidebar_footer::SidebarFooter;
 use crate::theme::apply_theme;
+use crate::ui::buttons::icon_button;
 use crate::ui::dialog::{error_note, info_note};
 use crate::ui::empty::{EmptyHint, action_row, empty_state};
 use crate::ui::segmented::{segment, segmented};
@@ -1235,6 +1238,40 @@ impl Shell {
         });
     }
 
+    /// The button beside the environment switcher: the active environment's
+    /// values, and the ways to edit them.
+    fn render_env_more(&self, cx: &App) -> impl IntoElement {
+        let has_collection = !self.model.read(cx).ws.collections().is_empty();
+        let (model, focus) = (self.model.clone(), self.focus.clone());
+        icon_button("env-more", IconName::Ellipsis, "Environment Details")
+            .disabled(!has_collection)
+            .dropdown_menu(move |menu, _, cx| {
+                let ws = &model.read(cx).ws;
+                let Some(preview) = current_collection(ws)
+                    .and_then(|c| ws.collection(c))
+                    .map(env_preview)
+                else {
+                    return menu;
+                };
+                let mut menu = menu.action_context(focus.clone()).label(preview.title);
+                for var in preview.vars {
+                    let runtime = if var.runtime { "  · runtime" } else { "" };
+                    menu = menu.label(format!("{}  {}{runtime}", var.name, var.shown));
+                }
+                if preview.more > 0 {
+                    menu = menu.label(format!("… and {} more", preview.more));
+                }
+                menu.separator()
+                    .menu("Edit Environments…", Box::new(EditEnvironment))
+                    .menu("New Environment…", Box::new(NewEnvironment))
+                    .menu_with_disabled(
+                        "Clear Runtime Values",
+                        Box::new(ClearRuntimeValues),
+                        !preview.has_runtime,
+                    )
+            })
+    }
+
     fn render_top_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         h_flex()
@@ -1258,8 +1295,15 @@ impl Shell {
                     .test_support()
                     .w(px(200.))
                     .flex_none()
-                    .px_2()
+                    .pl_2()
                     .child(self.env_switcher.clone()),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .pl_1()
+                    .pr_2()
+                    .child(self.render_env_more(cx)),
             )
     }
 
