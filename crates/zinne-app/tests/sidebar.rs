@@ -734,3 +734,59 @@ fn more_menu_runs_collection(cx: &mut TestAppContext) {
     assert!(has(&items, "Open Collection…"), "{items:?}");
     assert!(!has(&items, "New Folder"), "{items:?}");
 }
+
+#[gpui_kit::test]
+fn problem_lines_groups_by_collection(cx: &mut TestAppContext) {
+    let s = open(cx);
+    let groups = s.model.read_with(s.vcx, |m, _| {
+        zinne_app::sidebar_footer::problem_lines(&m.ws)
+    });
+    assert_eq!(groups.len(), 1);
+    let (name, lines) = &groups[0];
+    assert_eq!(name, "Sample API");
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].path, "broken/bad.toml");
+    assert_eq!(lines[0].line, Some(2));
+    assert!(!lines[0].message.is_empty());
+    assert!(
+        !lines[0].message.starts_with("line "),
+        "{}",
+        lines[0].message
+    );
+    assert_eq!(lines[0].abs, s.dir.path().join("broken/bad.toml"));
+}
+
+#[gpui_kit::test]
+fn footer_chip_counts_problems(cx: &mut TestAppContext) {
+    let s = open(cx);
+    s.vcx.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("problems-chip").label(), Some("1 problem"));
+    });
+    fs::remove_file(s.dir.path().join("broken/bad.toml")).unwrap();
+    s.model.update(s.vcx, |m, cx| m.reload_all(cx));
+    s.vcx.run_until_parked();
+    s.vcx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("problems-chip").is_none());
+        assert!(window.find("sidebar-footer").visible());
+    });
+}
+
+#[gpui_kit::test]
+fn chip_opens_popover(cx: &mut TestAppContext) {
+    let s = open(cx);
+    s.vcx.update(|window, cx| {
+        window.render_frame(cx);
+        window.click("problems-chip", cx);
+    });
+    s.vcx.run_until_parked();
+    s.vcx.update(|window, cx| {
+        window.render_frame(cx);
+        let row = window.find(("problem", 0usize));
+        assert!(row.visible());
+        let label = row.label().unwrap_or_default().to_string();
+        assert!(label.starts_with("broken/bad.toml:2"), "{label}");
+        assert!(window.find("problems-reload").visible());
+    });
+}

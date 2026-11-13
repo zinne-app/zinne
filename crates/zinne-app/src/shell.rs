@@ -60,6 +60,7 @@ use crate::request::{RequestEditor, TabBar, cycle_tab};
 use crate::response::ResponseDock;
 use crate::runner::RunnerView;
 use crate::sidebar::Sidebar;
+use crate::sidebar_footer::SidebarFooter;
 use crate::theme::apply_theme;
 use crate::ui::dialog::{error_note, info_note};
 use crate::ui::empty::{EmptyHint, action_row, empty_state};
@@ -76,6 +77,7 @@ const EMPTY_ACTIONS_WIDTH: f32 = 320.;
 pub struct Shell {
     model: Entity<WorkspaceModel>,
     sidebar: Entity<Sidebar>,
+    sidebar_footer: Entity<SidebarFooter>,
     tab_bar: Entity<TabBar>,
     url_bar: Entity<UrlBar>,
     request_editor: Entity<RequestEditor>,
@@ -112,6 +114,7 @@ impl Shell {
         focus.focus(window, cx);
         apply_theme(model.read(cx).ws.settings().theme, window, cx);
         let sidebar = cx.new(|cx| Sidebar::new(model.clone(), window, cx));
+        let sidebar_footer = cx.new(|cx| SidebarFooter::new(model.clone(), cx));
         let tab_bar = cx.new(|cx| TabBar::new(model.clone(), focus.clone(), window, cx));
         let url_bar = cx.new(|cx| UrlBar::new(model.clone(), window, cx));
         let request_editor = cx.new(|cx| RequestEditor::new(model.clone(), window, cx));
@@ -175,6 +178,7 @@ impl Shell {
         Shell {
             model,
             sidebar,
+            sidebar_footer,
             tab_bar,
             url_bar,
             request_editor,
@@ -1409,6 +1413,10 @@ impl Render for Shell {
             (false, true) => self.history_panel.clone().into_any_element(),
             _ => self.sidebar.clone().into_any_element(),
         };
+        let left = v_flex()
+            .size_full()
+            .child(div().flex_1().min_h_0().child(left))
+            .child(self.sidebar_footer.clone());
         let theme = cx.theme();
         let (background, foreground) = (theme.background, theme.foreground);
         v_flex()

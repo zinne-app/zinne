@@ -18,6 +18,7 @@ pub mod response;
 pub mod runner;
 pub mod shell;
 pub mod sidebar;
+pub mod sidebar_footer;
 pub mod startup;
 pub mod theme;
 pub mod ui;
