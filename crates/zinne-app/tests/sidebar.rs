@@ -799,7 +799,7 @@ fn settings_menu_lists_app_commands(cx: &mut TestAppContext) {
         "Environments…",
         "Cookies…",
         "Theme",
-        "Toggle History",
+        "Toggle Recent",
         "All Commands…",
     ] {
         assert!(has(&items, label), "{label} missing from {items:?}");

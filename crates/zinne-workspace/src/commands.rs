@@ -318,7 +318,7 @@ pub const COMMANDS: &[CommandInfo] = &[
     plain(CommandId::OpenAsDraft, "Open as Draft"),
     cmd(
         CommandId::ToggleHistory,
-        "Toggle History",
+        "Toggle Recent",
         Some("cmd-shift-h"),
         Some("ctrl-shift-h"),
         None,

@@ -124,7 +124,7 @@ impl SidebarFooter {
                         );
                         item(menu, "Mocha", ThemeChoice::Mocha, Box::new(ThemeMocha))
                     })
-                    .menu("Toggle History", Box::new(ToggleHistory))
+                    .menu("Toggle Recent", Box::new(ToggleHistory))
                     .separator()
                     .menu("All Commands…", Box::new(CommandPalette))
             },

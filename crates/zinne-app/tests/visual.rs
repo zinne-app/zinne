@@ -84,6 +84,7 @@ mod mac {
             ("empty_state_actions", empty_state_actions),
             ("sidebar_footer", sidebar_footer),
             ("request_header", request_header),
+            ("left_view_recent", left_view_recent),
         ];
         let filter: Vec<String> = std::env::args()
             .skip(1)
@@ -447,6 +448,28 @@ mod mac {
             });
             settle(&mut s);
             shot(&mut s, &format!("request-header-edited-{name}"), None);
+        }
+    }
+
+    /// The left column on Recent, beside a request tab whose sub-tab row
+    /// (ending in "Asserts") fits at the default window.
+    fn left_view_recent() {
+        for (name, choice, appearance) in THEMES {
+            let mut s = open((choice, appearance), |_| {});
+            let (c, model) = (s.c, s.model.clone());
+            s.cx.update(|cx| {
+                model.update(cx, |m, cx| {
+                    m.ws.open_request(c, &RelPath::from("auth/login.toml"))
+                        .unwrap();
+                    cx.notify();
+                })
+            });
+            settle(&mut s);
+            click(&mut s, "left-view-recent");
+            settle(&mut s);
+            assert!(find(&mut s, "history-panel").is_some(), "Recent shows");
+            assert!(find(&mut s, "sidebar").is_none(), "the tree is replaced");
+            shot(&mut s, &format!("left-view-recent-{name}"), None);
         }
     }
 

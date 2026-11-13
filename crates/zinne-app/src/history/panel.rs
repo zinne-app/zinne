@@ -440,7 +440,7 @@ impl Render for HistoryPanel {
             .border_r_1()
             .border_t_1()
             .border_color(border)
-            .child(panel_header("history-panel-header", "History", cx).when(
+            .child(panel_header("history-panel-header", "Recent", cx).when(
                 self.error.is_none() && !self.rows.is_empty(),
                 |el| {
                     el.child(

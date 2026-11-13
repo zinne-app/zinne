@@ -1,4 +1,4 @@
-//! The Asserts & Captures sub-tab: an asserts table (enabled, expression,
+//! The Asserts sub-tab: an asserts table (enabled, expression,
 //! operator, value) and a captures table (enabled, variable, source).
 
 use crate::ui::header::section_header;

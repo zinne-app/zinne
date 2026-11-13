@@ -484,7 +484,7 @@ fn panel_lists_across_requests_newest_first(cx: &mut TestAppContext) {
     // The panel header, with Clear All History… as an icon button.
     assert_eq!(
         label(&mut s, "history-panel-header").as_deref(),
-        Some("History")
+        Some("Recent")
     );
     assert_eq!(
         label(&mut s, "history-panel-clear").as_deref(),
@@ -772,7 +772,7 @@ fn history_commands_always_apply() {
 #[gpui_kit::test]
 fn palette_dispatches_history_commands(cx: &mut TestAppContext) {
     let mut s = open(cx, Data::Fresh, false);
-    run_from_palette(&mut s, "Toggle History", CommandId::ToggleHistory);
+    run_from_palette(&mut s, "Toggle Recent", CommandId::ToggleHistory);
     assert!(
         s.model
             .read_with(s.vcx, |m, _| m.ws.settings().history_visible)
@@ -781,7 +781,7 @@ fn palette_dispatches_history_commands(cx: &mut TestAppContext) {
     assert!(label(&mut s, "clear-all-message").is_some());
     s.vcx.simulate_keystrokes("escape");
     s.vcx.run_until_parked();
-    run_from_palette(&mut s, "Toggle History", CommandId::ToggleHistory);
+    run_from_palette(&mut s, "Toggle Recent", CommandId::ToggleHistory);
     assert!(
         !s.model
             .read_with(s.vcx, |m, _| m.ws.settings().history_visible)

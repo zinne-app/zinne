@@ -70,7 +70,7 @@ On Linux, Ctrl replaces ⌘. Every command, including those without a key, is in
 | Command Palette | `cmd-shift-p` | `ctrl-shift-p` |
 | Toggle Sidebar | `cmd-b` | `ctrl-b` |
 | Toggle Response Dock Side | `cmd-shift-d` | `ctrl-shift-d` |
-| Toggle History (sidebar panel) | `cmd-shift-h` | `ctrl-shift-h` |
+| Toggle Recent (sidebar) | `cmd-shift-h` | `ctrl-shift-h` |
 | Switch Environment | `cmd-e` | `ctrl-e` |
 | Edit Environments… | `cmd-shift-e` | `ctrl-shift-e` |
 | Focus URL | `cmd-l` | `ctrl-l` |
@@ -162,7 +162,7 @@ Under the fields, a status line shows the state for the active environment: "No 
 
 **`pm.setNextRequest(name)`.** In a pre or post script, the last call in a step wins. A name jumps to the first request in run order with exactly that name, `null` stops the run, and an unknown name stops it with `setNextRequest: no request named "X" in this run`. With more than one iteration, both end only the current iteration (see below). There is no loop guard: Cancel ends an endless loop. A normal Send ignores the call. Matching by Postman request ID isn't supported.
 
-**History and memory.** Every step that reached the network is recorded in the global History panel, with the same masking as a Send, but not in the per-request session History tabs, so a long run can't push your own sends out of their budget. A runner tab keeps every row, and the response bodies of the newest 200 MB of steps; an older step shows `Body not kept` in place of its body.
+**History and memory.** Every step that reached the network is recorded in the sidebar's Recent list, with the same masking as a Send, but not in the per-request session History tabs, so a long run can't push your own sends out of their budget. A runner tab keeps every row, and the response bodies of the newest 200 MB of steps; an older step shows `Body not kept` in place of its body.
 
 **Not supported yet:** exporting results from the app. To run headless with reports, see [Headless CLI](#headless-cli).
 
@@ -299,7 +299,7 @@ QuickJS cannot interrupt a single long native call (a huge `'x'.repeat(n)`, for 
 
 **Per-request History tab.** The **History** tab of the response dock lists the sends of the current request in this session, newest first. It is kept in memory and gone when the app quits. Closing and reopening the request, renaming it or moving it keeps its list. *Clear* (or the palette command *Clear Request History*) wipes the request's sends, in the tab and in the saved history.
 
-**Global History panel.** The **History** panel in the sidebar, under the collection tree, lists every send of every collection, newest first, saved across restarts. Toggle it with `cmd-shift-h` (`ctrl-shift-h` on Linux) or *Toggle History*; whether it is open is remembered. Opening a row shows the request as sent and the response in read-only tabs. *Open as Draft* turns the request as you wrote it into an unsaved draft in that collection, which can be sent or saved like any other. *Clear Request History* on a focused row wipes that request's sends. *Clear All History…* (palette, or the panel's error state) asks first, then wipes the saved history and every History tab. Deleting a request in the app keeps its rows, shown as "deleted request". The newest 1,000 sends are kept.
+**Recent.** The sidebar's **Recent** view (the *Recent* segment at the top of the sidebar) lists every send of every collection, newest first, saved across restarts. Switch to it and back with `cmd-shift-h` (`ctrl-shift-h` on Linux) or *Toggle Recent*; which view is showing is remembered. Opening a row shows the request as sent and the response in read-only tabs. *Open as Draft* turns the request as you wrote it into an unsaved draft in that collection, which can be sent or saved like any other. *Clear Request History* on a focused row wipes that request's sends. *Clear All History…* (palette, or the panel's error state) asks first, then wipes the saved history and every History tab. Deleting a request in the app keeps its rows, shown as "deleted request". The newest 1,000 sends are kept.
 
 **Where it is stored.** One SQLite file, `~/.local/share/zinne/history.sqlite` on every platform, or under `$XDG_DATA_HOME/zinne/` when that is an absolute path. It is never inside a collection, so it is never committed. The file is created on the first send or the first time the panel lists it, not at startup, and recording never delays a send. A failed write is reported once per session and the History tab keeps working. A corrupt file is never deleted silently: the panel shows the error and *Clear All History…*.
 
@@ -319,4 +319,4 @@ The large-spec check (`cargo test --release -p zinne-openapi --test perf_import 
 
 The script checks (`cargo test --release -p zinne-script --test perf_context -- --ignored --nocapture` and `cargo test --release -p zinne-runner --test run -- --ignored --nocapture`) print `phase_us=<n>`, the median cost of one script phase (bound: 10 ms), and `script_overhead_us=<n>`, the extra time of a request with a pre and a post script over the same request without (bound: 25 ms). `overhead_under_5ms` still measures a request with no scripts.
 
-The history checks: `cargo test --release -p zinne-history --test handle -- --ignored --nocapture` prints `insert_ms=<n>`, the median time to write a send with 1 MiB request and response bodies (bound: 50 ms). The startup checks also run with the History panel remembered open: the history worker must not have started at the measured frame (`history_opened=false`) and no history file may exist after the run (`cold_start_creates_no_history_file`) and must appear shortly after (`history_file_appears_after_the_first_frame`).
+The history checks: `cargo test --release -p zinne-history --test handle -- --ignored --nocapture` prints `insert_ms=<n>`, the median time to write a send with 1 MiB request and response bodies (bound: 50 ms). The startup checks also run with the Recent view remembered open: the history worker must not have started at the measured frame (`history_opened=false`) and no history file may exist after the run (`cold_start_creates_no_history_file`) and must appear shortly after (`history_file_appears_after_the_first_frame`).

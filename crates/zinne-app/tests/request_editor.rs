@@ -365,7 +365,7 @@ fn assert_value_json_or_string(cx: &mut TestAppContext) {
         ]
     );
     assert_eq!(asserts.read_with(s.vcx, |a, _| a.row_count()), 3);
-    assert_eq!(subtabs(&mut s)[5], "Asserts & Captures, 2");
+    assert_eq!(subtabs(&mut s)[5], "Asserts, 2");
 
     // `exists` takes no value, and hides the field.
     assert!(label(&mut s, ("assert-value", 1usize)).is_some());

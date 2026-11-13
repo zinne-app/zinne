@@ -447,7 +447,7 @@ impl SubTab {
             SubTab::Auth => ("Auth", 0),
             SubTab::Script => ("Scripts", 0),
             SubTab::Asserts => (
-                "Asserts & Captures",
+                "Asserts",
                 request.asserts.iter().filter(|a| a.enabled).count()
                     + request.captures.iter().filter(|c| c.enabled).count(),
             ),
@@ -503,7 +503,7 @@ struct TokenError {
 }
 
 /// The active tab's request below the URL bar: Params, Headers, Body, Auth,
-/// Script, and Asserts & Captures. Each sub-tab's editor keeps its own
+/// Script, and Asserts. Each sub-tab's editor keeps its own
 /// inputs; they are refilled from the draft only when the tab changes or the
 /// draft changes elsewhere (a reload, "Take disk"), so typing never rebuilds
 /// them.
