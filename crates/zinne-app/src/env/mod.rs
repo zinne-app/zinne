@@ -3,6 +3,7 @@
 
 pub mod editor;
 pub mod list;
+pub mod preview;
 pub mod switcher;
 
 use zinne_workspace::workspace::{CollectionId, Workspace};

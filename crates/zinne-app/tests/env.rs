@@ -2101,3 +2101,78 @@ fn palette_delete_environment_asks_first(cx: &mut TestAppContext) {
         VarScope::Environment("staging".into())
     );
 }
+
+fn preview(s: &mut Setup) -> zinne_app::env::preview::EnvPreview {
+    let c = s.c;
+    s.model.read_with(s.vcx, |m, _| {
+        zinne_app::env::preview::env_preview(m.ws.collection(c).unwrap())
+    })
+}
+
+fn var<'p>(
+    p: &'p zinne_app::env::preview::EnvPreview,
+    name: &str,
+) -> &'p zinne_app::env::preview::PreviewVar {
+    p.vars
+        .iter()
+        .find(|v| v.name == name)
+        .unwrap_or_else(|| panic!("no {name} in {:?}", p.vars))
+}
+
+#[gpui_kit::test]
+fn preview_lists_env_vars(cx: &mut TestAppContext) {
+    let mut s = open(cx, "", false);
+    let p = preview(&mut s);
+    assert!(p.title.starts_with("local · "), "{}", p.title);
+    assert_eq!(var(&p, "baseUrl").shown, "http://localhost:8080");
+    assert!(!var(&p, "baseUrl").runtime);
+    assert!(!p.has_runtime);
+}
+
+#[gpui_kit::test]
+fn preview_masks_secrets(cx: &mut TestAppContext) {
+    let mut s = open(cx, "", false);
+    let p = preview(&mut s);
+    assert_eq!(var(&p, "password").shown, "••••••");
+    assert!(p.vars.iter().all(|v| !v.shown.contains("hunter2")));
+}
+
+#[gpui_kit::test]
+fn preview_marks_runtime(cx: &mut TestAppContext) {
+    let mut s = open(cx, OVERRIDES, false);
+    let p = preview(&mut s);
+    assert!(p.has_runtime);
+    assert_eq!(var(&p, "email").shown, "runtime@x");
+    assert!(var(&p, "email").runtime);
+    // A runtime value of a secret is still a secret.
+    assert_eq!(var(&p, "password").shown, "••••••");
+    assert!(p.vars.iter().all(|v| !v.shown.contains("rt-secret")));
+}
+
+#[gpui_kit::test]
+fn preview_caps_rows_and_values(cx: &mut TestAppContext) {
+    let mut s = open(cx, "", false);
+    let mut text = String::from("[vars]\n");
+    for i in 0..15 {
+        text.push_str(&format!("v{i:02} = \"{}\"\n", "x".repeat(60)));
+    }
+    fs::write(s.dir.path().join("environments/local.toml"), text).unwrap();
+    s.model.update(s.vcx, |m, cx| m.reload_all(cx));
+    s.vcx.run_until_parked();
+    let p = preview(&mut s);
+    assert_eq!(p.vars.len(), 12);
+    assert_eq!(p.more, 3);
+    let shown = &var(&p, "v00").shown;
+    assert_eq!(shown.chars().count(), 40);
+    assert!(shown.ends_with('…'), "{shown}");
+}
+
+#[gpui_kit::test]
+fn preview_no_env(cx: &mut TestAppContext) {
+    let mut s = open(cx, "", false);
+    let c = s.c;
+    s.model.update(s.vcx, |m, _| m.ws.set_active_env(c, None));
+    let p = preview(&mut s);
+    assert_eq!(p.title, "No environment");
+    assert!(p.vars.is_empty());
+}
