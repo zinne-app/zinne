@@ -23,10 +23,10 @@ use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, FocusHandle, Focusable,
     HighlightStyle, Hsla, Image, ImageFormat, InteractiveElement as _, IntoElement, KeyBinding,
-    ObjectFit, ParentElement as _, Render, ScrollStrategy, SharedString,
+    ObjectFit, ParentElement as _, Pixels, Render, ScrollStrategy, SharedString,
     StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Task,
     TestSupportExt as _, UniformListScrollHandle, Window, WindowId, actions, div, img,
-    prelude::FluentBuilder as _, uniform_list,
+    font, prelude::FluentBuilder as _, rems, uniform_list,
 };
 use serde_json::Value;
 use zinne_workspace::body::{BodyDoc, BodyKind, Tok, format_size};
@@ -40,6 +40,20 @@ use crate::actions::FindInBody;
 pub const MAX_LINE_BYTES: usize = 2000;
 
 const CONTEXT: &str = "ResponseBody";
+
+/// Width of the widest line number of a `count`-line doc in the list's mono
+/// font at `text_sm`, so every row's text starts at the same x.
+fn gutter_width(count: usize, mono: &SharedString, window: &Window) -> Pixels {
+    let digits = count.max(1).to_string().len();
+    let size = rems(0.875).to_pixels(window.rem_size());
+    let text = window.text_system();
+    let id = text.resolve_font(&font(mono.clone()));
+    let digit = text
+        .advance(id, size, '0')
+        .map(|a| a.width)
+        .unwrap_or(size * 0.6);
+    digit * digits as f32
+}
 
 actions!(rc, [SelectAllBody, CopySelection]);
 
@@ -610,7 +624,12 @@ impl BodyView {
         .detach();
     }
 
-    fn render_rows(&mut self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn render_rows(
+        &mut self,
+        range: Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
         let Some(doc) = self.lines().cloned() else {
             self.rows_built = 0;
             return Vec::new();
@@ -623,6 +642,8 @@ impl BodyView {
         let (match_bg, current_bg) = (theme.selection, theme.warning.opacity(0.5));
         let select_bg = theme.selection;
         let selected = self.selected_range(cx);
+        let muted = theme.muted_foreground;
+        let gutter_width = gutter_width(count, &theme.mono_font_family, window);
         range
             .map(|ix| {
                 let line = doc.line_prefix(ix, MAX_LINE_BYTES);
@@ -660,10 +681,22 @@ impl BodyView {
                     .id(("body-row", ix))
                     .aria_label(text.clone())
                     .test_support()
+                    .pl_2()
                     .pr_2()
                     .whitespace_nowrap()
-                    // Room for a line-number gutter; it takes no part in selection.
-                    .child(div().id(("body-gutter", ix)).px_1())
+                    // Line number; it takes no part in selection or copy.
+                    .child(
+                        div()
+                            .id(("body-gutter", ix))
+                            .aria_label(SharedString::from((ix + 1).to_string()))
+                            .test_support()
+                            .flex_none()
+                            .w(gutter_width)
+                            .mr_3()
+                            .text_right()
+                            .text_color(muted)
+                            .child((ix + 1).to_string()),
+                    )
                     .child(
                         div()
                             .id(("body-text", ix))
@@ -945,7 +978,9 @@ impl Render for BodyView {
             let list = uniform_list(
                 "body-rows",
                 doc.line_count(),
-                cx.processor(|this, range: Range<usize>, _, cx| this.render_rows(range, cx)),
+                cx.processor(|this, range: Range<usize>, window, cx| {
+                    this.render_rows(range, window, cx)
+                }),
             )
             .track_scroll(&self.scroll)
             .size_full()

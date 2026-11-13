@@ -1694,3 +1694,65 @@ fn selection_offsets_snap_to_whole_characters() {
     assert_eq!(snap_to_chars("aéz", 0..2), 0..3);
     assert_eq!(snap_to_chars("aéz", 0..99), 0..4);
 }
+
+fn gutter_bounds(vcx: &mut VisualTestContext, ix: usize) -> gpui_kit::Bounds<gpui_kit::Pixels> {
+    vcx.update(|window, cx| {
+        window.render_frame(cx);
+        window.find(("body-gutter", ix)).bounds()
+    })
+}
+
+#[gpui_kit::test]
+fn rows_show_line_numbers(cx: &mut TestAppContext) {
+    let (view, vcx) = body_window(cx);
+    show_body(&view, vcx, "alpha\nbravo\ncharlie\n", "text/plain");
+    assert_eq!(labels(vcx, "body-gutter"), ["1", "2", "3"]);
+}
+
+#[gpui_kit::test]
+fn line_numbers_keep_text_aligned_across_digit_counts(cx: &mut TestAppContext) {
+    let (view, vcx) = body_window(cx);
+    let text: String = (0..12).map(|i| format!("l{i}\n")).collect();
+    show_body(&view, vcx, &text, "text/plain");
+    assert_eq!(label(vcx, ("body-gutter", 8usize)).as_deref(), Some("9"));
+    assert_eq!(label(vcx, ("body-gutter", 9usize)).as_deref(), Some("10"));
+    let (g8, g9) = (gutter_bounds(vcx, 8), gutter_bounds(vcx, 9));
+    assert_eq!(g8.size.width, g9.size.width);
+    assert_eq!(text_bounds(vcx, 8).origin.x, text_bounds(vcx, 9).origin.x);
+    // Two digits fit: the gutter is wider than in a one-digit body.
+    let two = g9.size.width;
+    show_body(&view, vcx, "a\nb\n", "text/plain");
+    assert!(gutter_bounds(vcx, 0).size.width < two);
+}
+
+#[gpui_kit::test]
+fn filtered_view_numbers_its_own_lines(cx: &mut TestAppContext) {
+    let (view, vcx) = body_window(cx);
+    let body = json!({"items": [{"id": 7, "name": "a"}, {"id": 8, "name": "b"}], "total": 2});
+    show_body(
+        &view,
+        vcx,
+        &serde_json::to_string(&body).unwrap(),
+        "application/json",
+    );
+    let whole = view.read_with(vcx, |v, _| v.line_count()).unwrap();
+    type_filter(vcx, "items[*].id");
+    assert_eq!(labels(vcx, "body-gutter"), ["1", "2", "3", "4"]);
+    type_filter(vcx, "");
+    let shown = labels(vcx, "body-gutter");
+    assert_eq!(shown.first().map(String::as_str), Some("1"));
+    assert_eq!(shown.len(), whole);
+}
+
+#[gpui_kit::test]
+fn drag_from_the_gutter_selects_whole_lines_without_numbers(cx: &mut TestAppContext) {
+    let (view, vcx) = body_window(cx);
+    show_body(&view, vcx, "alpha\nbravo\n", "text/plain");
+    let from = gutter_bounds(vcx, 0).center();
+    let to = at(vcx, 1, 2.9, 5.);
+    drag(vcx, from, to);
+    assert_eq!(selected(vcx), "alpha\nbra");
+    vcx.simulate_keystrokes("cmd-c");
+    let copied = vcx.read_from_clipboard().and_then(|c| c.text());
+    assert_eq!(copied.as_deref(), Some("alpha\nbra"));
+}
