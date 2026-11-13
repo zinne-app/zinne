@@ -8,9 +8,9 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, h_flex, v_flex,
 };
 use gpui_kit::{
-    AnyElement, App, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div,
-    prelude::FluentBuilder as _, px,
+    AnyElement, ClickEvent, Context, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    TestSupportExt as _, div, prelude::FluentBuilder as _, px, relative,
 };
 use zinne_core::collection::{LoadProblem, RelPath};
 use zinne_core::run_plan::plan;
@@ -21,6 +21,7 @@ use zinne_workspace::workspace::{TabId, Workspace};
 
 use super::data::DataShown;
 use super::{RunnerView, run_iterations, steps_of};
+use crate::ui::segmented::{segment, segmented};
 
 /// The width of the Iterations and Delay (ms) fields.
 const NUMBER_FIELD_WIDTH: f32 = 72.;
@@ -166,6 +167,9 @@ fn summary_lines(state: &RunnerState) -> Vec<String> {
     }
 }
 
+/// The pass/fail bar's height.
+const BAR_HEIGHT: f32 = 6.;
+
 /// What the left part shows of the active runner tab, read once per frame.
 pub(super) struct Shown {
     pub(super) tab: TabId,
@@ -177,6 +181,11 @@ pub(super) struct Shown {
     pub(super) has_steps: bool,
     skipped: Vec<LoadProblem>,
     summary: Vec<String>,
+    /// Steps so far that failed, and that passed.
+    failed: usize,
+    passed: usize,
+    /// The run has ended.
+    done: bool,
     /// The chosen data file, if any.
     data: Option<DataShown>,
 }
@@ -239,6 +248,9 @@ impl Shown {
             has_steps: steps_of(&runner.state).is_some_and(|s| !s.steps().is_empty()),
             skipped,
             summary: summary_lines(&runner.state),
+            failed: steps_of(&runner.state).map_or(0, RunSteps::failed),
+            passed: steps_of(&runner.state).map_or(0, RunSteps::passed),
+            done: matches!(runner.state, RunnerState::Done { .. }),
             data: runner
                 .data
                 .as_ref()
@@ -473,28 +485,98 @@ impl RunnerView {
         )
     }
 
-    pub(super) fn render_summary(&self, shown: &Shown, cx: &App) -> Option<AnyElement> {
+    /// The summary lines, the first one coloured by how the run went; then,
+    /// once there are results, a passed/failed bar and the All/Failed filter.
+    pub(super) fn render_summary(
+        &self,
+        shown: &Shown,
+        failed_only: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         if shown.summary.is_empty() {
             return None;
         }
+        let tab = shown.tab;
+        let pick = |failed_only: bool| {
+            cx.listener(move |this: &mut Self, _: &ClickEvent, _, cx| {
+                this.views.entry(tab).or_default().failed_only = failed_only;
+                cx.notify();
+            })
+        };
+        let (pick_all, pick_failed) = (pick(false), pick(true));
         let theme = cx.theme();
+        let (first_color, first_weight) = if shown.failed > 0 {
+            (theme.danger, FontWeight::SEMIBOLD)
+        } else if shown.done {
+            (theme.success, FontWeight::NORMAL)
+        } else {
+            (theme.foreground, FontWeight::NORMAL)
+        };
+        let (failed, passed) = (shown.failed, shown.passed);
+        let total = failed + passed;
+        let bar = (total > 0).then(|| {
+            let share = |n: usize| relative(n as f32 / total as f32);
+            h_flex()
+                .id("runner-bar")
+                .aria_label(SharedString::from(format!(
+                    "{failed} failed, {passed} passed"
+                )))
+                .test_support()
+                .h(px(BAR_HEIGHT))
+                .w_full()
+                .rounded(px(BAR_HEIGHT / 2.))
+                .overflow_hidden()
+                .bg(theme.secondary)
+                .child(div().h_full().w(share(passed)).bg(theme.success))
+                .child(div().h_full().w(share(failed)).bg(theme.danger))
+        });
+        let filter = (total > 0).then(|| {
+            segmented("runner-filter", cx)
+                .child(
+                    segment(
+                        "runner-filter-all",
+                        format!("All {total}"),
+                        !failed_only,
+                        cx,
+                    )
+                    .on_click(pick_all),
+                )
+                .child(
+                    segment(
+                        "runner-filter-failed",
+                        format!("Failed {failed}"),
+                        failed_only,
+                        cx,
+                    )
+                    .on_click(pick_failed),
+                )
+        });
+        let mut lines = shown.summary.iter();
+        let first = lines.next().cloned().unwrap_or_default();
         Some(
             v_flex()
-                .id("runner-summary")
-                .aria_label(SharedString::from(shown.summary.join("\n")))
-                .test_support()
                 .flex_none()
+                .gap_1p5()
                 .px_3()
                 .py_1p5()
                 .border_t_1()
                 .border_color(theme.border)
                 .text_sm()
-                .children(
-                    shown
-                        .summary
-                        .iter()
-                        .map(|line| div().child(SharedString::from(line.clone()))),
+                .child(
+                    v_flex()
+                        .id("runner-summary")
+                        .aria_label(SharedString::from(shown.summary.join("\n")))
+                        .test_support()
+                        .child(
+                            div()
+                                .text_color(first_color)
+                                .font_weight(first_weight)
+                                .child(SharedString::from(first)),
+                        )
+                        .children(lines.map(|line| div().child(SharedString::from(line.clone())))),
                 )
+                .children(bar)
+                .children(filter.map(|f| h_flex().child(f)))
                 .into_any_element(),
         )
     }
@@ -717,5 +799,29 @@ mod tests {
             done_with(RunEndReason::Finished, 2, None, 1),
             ["2 failed · 0 passed · 0 tests · 42 ms"]
         );
+    }
+
+    #[test]
+    fn items_failed_only() {
+        use crate::runner::{Item, items_for};
+        let mut pass0 = step_in(0, 0, None);
+        pass0.passed = true;
+        let fail1 = step_in(1, 0, None);
+        let mut pass2 = step_in(2, 1, None);
+        pass2.passed = true;
+        let steps = vec![pass0, fail1, pass2];
+        let details = super::super::rows::failure_count(&steps[1]);
+        let mut want = vec![
+            Item::Iteration {
+                iteration: 0,
+                first: 0,
+            },
+            Item::Step(1),
+        ];
+        want.extend((0..details).map(|line| Item::Detail(1, line)));
+        assert_eq!(items_for(&steps, true, None, true), want);
+        // All steps without the filter.
+        let all = items_for(&steps, true, None, false);
+        assert_eq!(all.iter().filter(|i| matches!(i, Item::Step(_))).count(), 3);
     }
 }

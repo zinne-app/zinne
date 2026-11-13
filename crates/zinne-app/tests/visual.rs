@@ -86,6 +86,7 @@ mod mac {
             ("request_header", request_header),
             ("left_view_recent", left_view_recent),
             ("env_more_menu", env_more_menu),
+            ("runner_failed", runner_failed),
         ];
         let filter: Vec<String> = std::env::args()
             .skip(1)
@@ -564,6 +565,48 @@ mod mac {
                 img.dimensions(),
                 ((WIDTH * SCALE) as u32, (HEIGHT * SCALE) as u32)
             );
+        }
+    }
+
+    /// A run with a failure: the summary's first line is drawn in a
+    /// different colour from the header above it; then the Failed filter.
+    fn runner_failed() {
+        for (name, choice, appearance) in THEMES {
+            let mut s = open((choice, appearance), |root| {
+                fs::create_dir_all(root.join("checks")).unwrap();
+                // The mock API answers 200, so this assert fails.
+                fs::write(
+                    root.join("checks/fail.toml"),
+                    "name = \"Fail\"\nurl = \"{{baseUrl}}/x\"\n\n\
+                     [[assert]]\nexpr = \"res.status\"\nop = \"eq\"\nvalue = 404\n",
+                )
+                .unwrap();
+                fs::copy(root.join("users/list.toml"), root.join("checks/list.toml")).unwrap();
+            });
+            let t = open_runner(&mut s, "checks");
+            click(&mut s, "runner-run");
+            wait_run_done(&mut s, t);
+            let summary = find(&mut s, "runner-summary").expect("summary").bounds();
+            let header = find(&mut s, "runner-header").expect("header").bounds();
+            let img = shot(&mut s, &format!("runner-failed-{name}"), None);
+            let (x0, y0, x1, _) = px_box(summary);
+            let background = *img.get_pixel(x0.saturating_sub(4), y0 + 2);
+            // The first line only: about one line of text high.
+            let failed_ink = ink(&img, (x0, y0, x1, y0 + 36), background);
+            let header_ink = ink(&img, px_box(header), background);
+            println!(
+                "  {name}: summary {} header {}",
+                hex(failed_ink),
+                hex(header_ink)
+            );
+            assert!(
+                distance(failed_ink, header_ink) > 60,
+                "{name}: the failed summary isn't marked: {} vs {}",
+                hex(failed_ink),
+                hex(header_ink)
+            );
+            click(&mut s, "runner-filter-failed");
+            shot(&mut s, &format!("runner-failed-only-{name}"), None);
         }
     }
 

@@ -19,13 +19,15 @@ use gpui_kit::{
     Styled as _, Subscription, TestSupportExt as _, UniformListScrollHandle, Window, div, px,
     uniform_list,
 };
+use zinne_core::vars::VarContext;
 use zinne_workspace::commands::CommandId;
-use zinne_workspace::runner::{RunOptions, RunSteps, RunnerState, RunnerTab};
+use zinne_workspace::runner::{RunOptions, RunStep, RunSteps, RunnerState, RunnerTab};
 use zinne_workspace::workspace::{TabId, Workspace};
 
 use crate::model::WorkspaceModel;
 use crate::response::ResponseDock;
 use crate::ui::empty::{EmptyHint, empty_state};
+use data::DataShown;
 use header::{Shown, parse_delay, parse_iterations};
 use rows::{detail_row, failure_count, failure_lines, iteration_row, step_row};
 
@@ -44,6 +46,58 @@ enum Item {
     Detail(usize, usize),
 }
 
+/// The data row iteration `iteration` ran with, as `id = 2, name = Bob`;
+/// `None` without a usable data file.
+fn iteration_hint(ws: &Workspace, runner: &RunnerTab, iteration: usize) -> Option<String> {
+    let choice = runner.data.as_ref()?;
+    let open = ws
+        .active_tab()
+        .and_then(|t| ws.tab(t))
+        .and_then(|t| ws.collection(t.collection));
+    let vars = open.map(|o| VarContext::new(&o.collection, o.active_env.as_deref(), &o.runtime));
+    DataShown::of(choice, vars.as_ref()).hint(iteration)
+}
+
+/// The list's lines for `steps`: each step, and under a failed one that isn't
+/// `folded`, its failure lines; with `grouped`, a header before each
+/// iteration. With `failed_only`, only failed steps, and only the headers of
+/// iterations that have one. A header's `first` is always the iteration's
+/// first step in `steps`, kept or not.
+fn items_for(
+    steps: &[RunStep],
+    grouped: bool,
+    folded: Option<&HashSet<usize>>,
+    failed_only: bool,
+) -> Vec<Item> {
+    let mut items = Vec::with_capacity(steps.len());
+    // The current iteration, its first step, and whether its header is out.
+    let mut iteration: Option<(usize, usize, bool)> = None;
+    for (ix, step) in steps.iter().enumerate() {
+        if iteration.is_none_or(|(n, _, _)| n != step.iteration) {
+            iteration = Some((step.iteration, ix, false));
+        }
+        if failed_only && step.passed {
+            continue;
+        }
+        if let Some((n, first, shown)) = iteration.as_mut()
+            && grouped
+            && !*shown
+        {
+            *shown = true;
+            items.push(Item::Iteration {
+                iteration: *n,
+                first: *first,
+            });
+        }
+        items.push(Item::Step(ix));
+        if folded.is_some_and(|f| f.contains(&ix)) {
+            continue;
+        }
+        items.extend((0..failure_count(step)).map(|line| Item::Detail(ix, line)));
+    }
+    items
+}
+
 /// What the view remembers of one runner tab while it is open.
 #[derive(Default)]
 struct TabView {
@@ -54,6 +108,8 @@ struct TabView {
     /// The run these belong to: a new run clears them.
     run: Option<u64>,
     problems_open: bool,
+    /// The list shows failed steps only.
+    failed_only: bool,
     /// The setup form is unfolded (`Some(true)`) or folded by hand; `None`
     /// unfolds it until the tab has results, then folds it.
     setup_open: Option<bool>,
@@ -315,25 +371,14 @@ impl RunnerView {
         let Some(steps) = steps_of(&runner.state) else {
             return Vec::new();
         };
-        let folded = self.views.get(&tab).map(|v| &v.folded);
+        let view = self.views.get(&tab);
         let grouped = run_iterations(&runner.state).is_some_and(|n| n > 1);
-        let mut items = Vec::with_capacity(steps.steps().len());
-        let mut iteration = None;
-        for (ix, step) in steps.steps().iter().enumerate() {
-            if grouped && iteration != Some(step.iteration) {
-                iteration = Some(step.iteration);
-                items.push(Item::Iteration {
-                    iteration: step.iteration,
-                    first: ix,
-                });
-            }
-            items.push(Item::Step(ix));
-            if folded.is_some_and(|f| f.contains(&ix)) {
-                continue;
-            }
-            items.extend((0..failure_count(step)).map(|line| Item::Detail(ix, line)));
-        }
-        items
+        items_for(
+            steps.steps(),
+            grouped,
+            view.map(|v| &v.folded),
+            view.is_some_and(|v| v.failed_only),
+        )
     }
 
     fn render_item(&self, item: Item, cx: &mut Context<Self>) -> AnyElement {
@@ -354,7 +399,8 @@ impl RunnerView {
                     .iter()
                     .take_while(|s| s.iteration == iteration)
                     .find_map(|s| s.ended_iteration.clone());
-                iteration_row(iteration, stop.as_ref(), cx)
+                let hint = iteration_hint(ws, runner, iteration);
+                iteration_row(iteration, stop.as_ref(), hint.as_deref(), cx)
             }
             Item::Step(ix) => {
                 let Some(step) = steps.get(ix).cloned() else {
@@ -376,6 +422,16 @@ impl RunnerView {
     }
 
     fn render_list(&self, shown: &Shown, cx: &mut Context<Self>) -> AnyElement {
+        if shown.has_steps && self.items.is_empty() {
+            // The Failed filter, with nothing failed.
+            return empty_state(
+                "runner-no-failures",
+                IconName::CircleCheck,
+                "No failed requests",
+                None,
+                cx,
+            );
+        }
         if !shown.has_steps {
             if shown.running {
                 return div().into_any_element();
@@ -445,6 +501,7 @@ impl Render for RunnerView {
             view.scroll.scroll_to_item(len - 1, ScrollStrategy::Nearest);
         }
         view.followed = len;
+        let failed_only = view.failed_only;
         let setup_open = view.setup_open.unwrap_or(!shown.has_steps);
         let theme = cx.theme();
         let border = theme.border;
@@ -454,7 +511,7 @@ impl Render for RunnerView {
             .border_color(border)
             .child(self.render_controls(&shown, setup_open, cx))
             .children(self.render_problems(&shown, cx))
-            .children(self.render_summary(&shown, cx))
+            .children(self.render_summary(&shown, failed_only, cx))
             .child(
                 div()
                     .flex_1()

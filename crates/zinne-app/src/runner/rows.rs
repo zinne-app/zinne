@@ -268,10 +268,16 @@ pub(super) fn iteration_label(iteration: usize, stop: Option<&IterationStop>) ->
 pub(super) fn iteration_row(
     iteration: usize,
     stop: Option<&IterationStop>,
+    data: Option<&str>,
     cx: &App,
 ) -> AnyElement {
     let muted = cx.theme().muted_foreground;
-    let text = SharedString::from(iteration_label(iteration, stop));
+    let mut text = iteration_label(iteration, stop);
+    if let Some(data) = data {
+        text.push_str(" · ");
+        text.push_str(data);
+    }
+    let text = SharedString::from(text);
     h_flex()
         .id(("runner-iteration", iteration))
         .aria_label(text.clone())

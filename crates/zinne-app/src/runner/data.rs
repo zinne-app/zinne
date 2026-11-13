@@ -41,7 +41,47 @@ pub(super) struct DataShown {
     secret_columns: Vec<String>,
 }
 
+/// The data row iteration `iteration` uses (the last row once the file runs
+/// out), as its first two columns: `id = 2, name = Bob`. Secret columns show
+/// as the mask; each value is cut to [`HINT_VALUE`] characters.
+pub(super) fn data_hint(file: &DataFile, iteration: usize, secret: &[String]) -> Option<String> {
+    let texts = file.row_for(iteration)?.texts();
+    let parts: Vec<String> = file
+        .columns
+        .iter()
+        .take(HINT_COLUMNS)
+        .map(|column| {
+            let value = if secret.contains(column) {
+                MASK.to_string()
+            } else {
+                cut_hint(texts.get(column).map_or("", String::as_str))
+            };
+            format!("{column} = {value}")
+        })
+        .collect();
+    (!parts.is_empty()).then(|| parts.join(", "))
+}
+
+/// How many columns an iteration's label shows.
+const HINT_COLUMNS: usize = 2;
+/// The longest value in an iteration's label, ellipsis included.
+const HINT_VALUE: usize = 24;
+
+fn cut_hint(value: &str) -> String {
+    if value.chars().count() <= HINT_VALUE {
+        return value.to_string();
+    }
+    let mut out: String = value.chars().take(HINT_VALUE - 1).collect();
+    out.push('…');
+    out
+}
+
 impl DataShown {
+    /// The data row iteration `iteration` ran with (see [`data_hint`]).
+    pub(super) fn hint(&self, iteration: usize) -> Option<String> {
+        data_hint(self.file.as_deref()?, iteration, &self.secret_columns)
+    }
+
     /// The file's name, e.g. `users.csv`.
     pub(super) fn name(&self) -> &str {
         &self.name
@@ -295,4 +335,48 @@ fn render_preview(file: &DataFile, secret: &[String], cx: &App) -> AnyElement {
                 .children(rows),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::Value;
+    use zinne_core::data_file::{DataFile, DataFormat, DataRow};
+
+    use super::data_hint;
+
+    fn row(pairs: &[(&str, &str)]) -> DataRow {
+        DataRow(
+            pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), Value::String(v.to_string())))
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn data_hint_masks_secret() {
+        let file = DataFile {
+            format: DataFormat::Csv,
+            columns: vec!["user".into(), "password".into(), "note".into()],
+            rows: vec![
+                row(&[("user", "ada"), ("password", "pw1"), ("note", "x")]),
+                row(&[
+                    ("user", "a-very-long-user-name-that-goes-on"),
+                    ("password", "pw2"),
+                    ("note", "y"),
+                ]),
+            ],
+        };
+        let secret = vec!["password".to_string()];
+        assert_eq!(
+            data_hint(&file, 0, &secret).as_deref(),
+            Some("user = ada, password = ••••••")
+        );
+        let long = data_hint(&file, 1, &secret).unwrap();
+        assert!(
+            long.starts_with("user = a-very-long-user-name-t…,"),
+            "{long}"
+        );
+        assert!(!long.contains("pw2"));
+    }
 }

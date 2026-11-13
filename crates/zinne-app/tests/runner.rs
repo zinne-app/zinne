@@ -1224,7 +1224,8 @@ fn detail_follows_newest_across_iterations(cx: &mut TestAppContext) {
     assert!(status.starts_with("203"), "follows the newest: {status}");
     assert_eq!(
         label(&mut s, ("runner-iteration", 1usize)).as_deref(),
-        Some("Iteration 2")
+        // With the data row it ran with.
+        Some("Iteration 2 · code = 203")
     );
     click(&mut s, ("runner-row", 0usize));
     let status = label(&mut s, "response-status").unwrap();
@@ -1273,4 +1274,72 @@ fn edit_run_unfolds(cx: &mut TestAppContext) {
     assert!(find(&mut s, "runner-iterations").is_some());
     click(&mut s, "runner-edit");
     assert!(find(&mut s, "runner-iterations").is_none());
+}
+
+fn failing_checks(root: &Path) {
+    fs::create_dir_all(root.join("checks")).unwrap();
+    fs::write(
+        root.join("checks/fail.toml"),
+        "name = \"Fail\"\nurl = \"{{baseUrl}}/status/500\"\n\n\
+         [[assert]]\nexpr = \"res.status\"\nop = \"eq\"\nvalue = 200\n",
+    )
+    .unwrap();
+    fs::copy(root.join("users/list.toml"), root.join("checks/list.toml")).unwrap();
+}
+
+#[gpui_kit::test]
+fn failed_filter_hides_passing(cx: &mut TestAppContext) {
+    let mut s = open_with(cx, failing_checks);
+    let t = open_runner(&mut s, "checks");
+    click(&mut s, "runner-run");
+    wait_done(&mut s, t);
+    assert_eq!(row_labels(&mut s).len(), 2);
+    assert_eq!(
+        label(&mut s, "runner-filter-failed").as_deref(),
+        Some("Failed 1")
+    );
+    click(&mut s, "runner-filter-failed");
+    let rows = row_labels(&mut s);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(rows[0].starts_with("Failed"), "{rows:?}");
+    click(&mut s, "runner-filter-all");
+    assert_eq!(row_labels(&mut s).len(), 2);
+}
+
+#[gpui_kit::test]
+fn filter_with_no_failures_shows_note(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    let t = open_runner(&mut s, "users");
+    click(&mut s, "runner-run");
+    wait_done(&mut s, t);
+    click(&mut s, "runner-filter-failed");
+    assert!(row_labels(&mut s).is_empty());
+    assert_eq!(
+        label(&mut s, "runner-no-failures").as_deref(),
+        Some("No failed requests")
+    );
+}
+
+#[gpui_kit::test]
+fn iteration_label_shows_data_row(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    let t = open_runner(&mut s, "users");
+    let path = data_file(&s, "users.csv", "id,name\n1,Ann\n2,Bob\n3,Cy\n");
+    set_data(&mut s, t, Some(path));
+    click(&mut s, "runner-run");
+    wait_done(&mut s, t);
+    let second = label(&mut s, ("runner-iteration", 1usize)).unwrap();
+    assert_eq!(second, "Iteration 2 · id = 2, name = Bob");
+}
+
+#[gpui_kit::test]
+fn summary_marks_failures(cx: &mut TestAppContext) {
+    let mut s = open_with(cx, failing_checks);
+    let t = open_runner(&mut s, "checks");
+    click(&mut s, "runner-run");
+    wait_done(&mut s, t);
+    assert_eq!(
+        label(&mut s, "runner-bar").as_deref(),
+        Some("1 failed, 1 passed")
+    );
 }
