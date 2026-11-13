@@ -51,6 +51,7 @@ mod mac {
     use zinne_app::theme::{apply_theme_for, load_themes};
     use zinne_core::collection::RelPath;
     use zinne_core::model::{Auth, KeyValue};
+    use zinne_history::HistoryHandle;
     use zinne_testserver::TestServer;
     use zinne_workspace::runner::RunnerState;
     use zinne_workspace::runs::Runner;
@@ -87,6 +88,15 @@ mod mac {
             ("left_view_recent", left_view_recent),
             ("env_more_menu", env_more_menu),
             ("runner_failed", runner_failed),
+            ("docs_no_request", docs_no_request),
+            ("docs_request_empty_response", docs_request_empty_response),
+            ("docs_console_empty", docs_console_empty),
+            ("docs_response_401", docs_response_401),
+            ("docs_main_history", docs_main_history),
+            ("docs_history_empty", docs_history_empty),
+            ("docs_dock_history", docs_dock_history),
+            ("docs_close_tab_dialog", docs_close_tab_dialog),
+            ("docs_quit_dialog", docs_quit_dialog),
         ];
         let filter: Vec<String> = std::env::args()
             .skip(1)
@@ -120,11 +130,27 @@ mod mac {
         c: CollectionId,
         /// Keeps the test server, and the HTTP runtime it runs on, alive.
         _server: (TestServer, Arc<Runner>),
+        /// Holds the history file of a setup that records sends.
+        _history: Option<TempDir>,
+    }
+
+    /// As [`open`], with sends recorded in a throwaway history file, so the
+    /// Recent list and the dock's History tab have rows.
+    fn open_with_history(theme: (ThemeChoice, WindowAppearance)) -> Setup {
+        open_opts(theme, |_| {}, true)
+    }
+
+    fn open(theme: (ThemeChoice, WindowAppearance), prepare: impl FnOnce(&Path)) -> Setup {
+        open_opts(theme, prepare, false)
     }
 
     /// The shell over a fresh copy of the `sample-api` fixture, with `local`
     /// active and its URLs pointing at a local test server, in `theme`.
-    fn open(theme: (ThemeChoice, WindowAppearance), prepare: impl FnOnce(&Path)) -> Setup {
+    fn open_opts(
+        theme: (ThemeChoice, WindowAppearance),
+        prepare: impl FnOnce(&Path),
+        history: bool,
+    ) -> Setup {
         let mut cx = VisualTestAppContext::with_asset_source(
             gpui_kit::platform::current_platform(false),
             Arc::new(gpui_kit::assets::Assets),
@@ -163,6 +189,10 @@ mod mac {
         // The shell applies the settings' theme when it opens.
         settings.theme = theme.0;
         let mut ws = Workspace::new(settings);
+        let history_dir = history.then(|| TempDir::new().unwrap());
+        if let Some(h) = &history_dir {
+            ws.set_history(HistoryHandle::new(h.path().join("history.sqlite")));
+        }
         let c = ws.open_collection(dir.path()).unwrap();
         ws.set_active_env(c, Some("local".to_string()));
         let model = cx.update(|cx| cx.new(|_| WorkspaceModel::new(ws, None)));
@@ -194,24 +224,105 @@ mod mac {
             model,
             c,
             _server: (server, runner),
+            _history: history_dir,
         };
         settle(&mut s);
         s
+    }
+
+    /// The shell in the window.
+    fn shell(s: &mut Setup) -> Entity<Shell> {
+        s.cx.update_window(s.window, |root, _, cx| {
+            root.downcast::<Root>()
+                .unwrap()
+                .read(cx)
+                .view()
+                .clone()
+                .downcast::<Shell>()
+                .unwrap()
+        })
+        .unwrap()
+    }
+
+    /// Open the request at `path` in a tab.
+    fn open_request(s: &mut Setup, path: &str) -> TabId {
+        let (c, model) = (s.c, s.model.clone());
+        let t = s.cx.update(|cx| {
+            model.update(cx, |m, cx| {
+                let t = m.ws.open_request(c, &RelPath::from(path)).unwrap();
+                cx.notify();
+                t
+            })
+        });
+        settle(s);
+        t
+    }
+
+    /// Send tab `t` and wait for its response.
+    fn send_and_wait(s: &mut Setup, t: TabId) {
+        let model = s.model.clone();
+        s.cx.update(|cx| model.update(cx, |m, cx| m.send(t, cx)));
+        wait_until(s, "response", |s| {
+            s.cx.update(|cx| matches!(model.read(cx).ws.tab(t).unwrap().run, RunState::Done(_)))
+        });
+        settle(s);
+    }
+
+    /// Let springs, fades and dialog animations come to rest.
+    fn rest(s: &mut Setup) {
+        for _ in 0..3 {
+            s.cx.advance_clock(Duration::from_secs(1));
+            settle(s);
+        }
+    }
+
+    /// Give tab `t` an unsaved edit and the URL field the focus, so the
+    /// shell's keys reach it.
+    fn edit_and_focus(s: &mut Setup, t: TabId) {
+        let model = s.model.clone();
+        s.cx.update(|cx| {
+            model.update(cx, |m, cx| {
+                m.ws.update_draft(t, |r| r.url.push_str("?page=2"));
+                cx.notify();
+            })
+        });
+        let shell = shell(s);
+        s.cx.update_window(s.window, |_, window, cx| {
+            let bar = shell.read(cx).url_bar().clone();
+            bar.update(cx, |bar, cx| bar.focus_url(window, cx));
+        })
+        .unwrap();
+        settle(s);
+        let dirty =
+            s.cx.update(|cx| model.read(cx).ws.tab(t).unwrap().is_dirty());
+        assert!(dirty, "the tab must have unsaved edits");
     }
 
     /// Answers every request with 200 and a small JSON body, so the
     /// fixture's requests (`/auth/login`, `/users/{{id}}`, …) all pass.
     /// A path ending in `.png` gets a 160 × 100 red PNG instead.
     fn mock_api() -> axum::Router {
+        use axum::response::IntoResponse as _;
         axum::Router::new().fallback(|uri: axum::http::Uri| async move {
             let path = uri.path_and_query().map_or("/", |p| p.as_str()).to_string();
+            let json = (axum::http::header::CONTENT_TYPE, "application/json");
             if path.ends_with(".png") {
-                return ([(axum::http::header::CONTENT_TYPE, "image/png")], red_png());
+                return ([(axum::http::header::CONTENT_TYPE, "image/png")], red_png())
+                    .into_response();
+            }
+            if path.starts_with("/status/401") {
+                return (
+                    axum::http::StatusCode::UNAUTHORIZED,
+                    [json],
+                    br#"{"error":"unauthorized"}"#.to_vec(),
+                )
+                    .into_response();
             }
             (
-                [(axum::http::header::CONTENT_TYPE, "application/json")],
+                [json],
                 format!(r#"{{"path":"{path}","access_token":"t0k3n"}}"#).into_bytes(),
             )
+                .into_response()
         })
     }
 
@@ -487,6 +598,178 @@ mod mac {
             assert!(menu.right() <= gpui_kit::px(1200.), "{menu:?}");
             let after = shot(&mut s, &format!("env-more-{name}"), None);
             assert!(changed(&before, &after) > 1000, "the menu didn't open");
+        }
+    }
+
+    // ---- Docs screenshots (docs/mockups/screenshots/) ----
+    // Each writes its image only with ZINNE_DOCS_SHOTS=1.
+
+    /// No tab open: the empty state with its ways to start.
+    fn docs_no_request() {
+        for (name, choice, appearance) in THEMES {
+            let mut s = open((choice, appearance), |_| {});
+            assert!(find(&mut s, "empty-request").is_some());
+            shot(
+                &mut s,
+                &format!("docs-no-request-{name}"),
+                Some(&format!("{name}/no-request")),
+            );
+        }
+    }
+
+    /// A request open, nothing sent yet.
+    fn docs_request_empty_response() {
+        for (name, choice, appearance) in THEMES {
+            let mut s = open((choice, appearance), |_| {});
+            open_request(&mut s, "users/list.toml");
+            assert!(find(&mut s, "response-empty").is_some());
+            shot(
+                &mut s,
+                &format!("docs-request-empty-response-{name}"),
+                Some(&format!("{name}/request-empty-response")),
+            );
+        }
+    }
+
+    /// The Console tab before anything has logged.
+    fn docs_console_empty() {
+        for (name, choice, appearance) in THEMES {
+            let mut s = open((choice, appearance), |_| {});
+            open_request(&mut s, "users/list.toml");
+            let dock = shell(&mut s).update(&mut s.cx, |sh, _| sh.response_dock().clone());
+            dock.update(&mut s.cx, |d, cx| d.select(DockTab::Console, cx));
+            rest(&mut s);
+            shot(
+                &mut s,
+                &format!("docs-console-empty-{name}"),
+                Some(&format!("{name}/console-empty")),
+            );
+        }
+    }
+
+    /// A 401 response.
+    fn docs_response_401() {
+        for (name, choice, appearance) in THEMES {
+            let mut s = open((choice, appearance), |_| {});
+            let t = open_request(&mut s, "auth/me.toml");
+            let model = s.model.clone();
+            s.cx.update(|cx| {
+                model.update(cx, |m, cx| {
+                    m.ws.update_draft(t, |r| r.url = "{{baseUrl}}/status/401".into());
+                    cx.notify();
+                })
+            });
+            send_and_wait(&mut s, t);
+            let status = find(&mut s, "response-status")
+                .expect("status")
+                .label()
+                .unwrap_or_default()
+                .to_string();
+            assert!(status.starts_with("401"), "{status}");
+            rest(&mut s);
+            shot(
+                &mut s,
+                &format!("docs-response-401-{name}"),
+                Some(&format!("{name}/response-401")),
+            );
+        }
+    }
+
+    /// The main window after a few sends, with the sidebar on Recent.
+    fn docs_main_history() {
+        for (name, choice, appearance) in THEMES {
+            let mut s = open_with_history((choice, appearance));
+            for path in ["auth/login.toml", "users/list.toml", "users/get-by-id.toml"] {
+                let t = open_request(&mut s, path);
+                send_and_wait(&mut s, t);
+            }
+            click(&mut s, "left-view-recent");
+            wait_until(&mut s, "Recent rows", |s| {
+                find(s, ("global-history-row", 2usize)).is_some()
+            });
+            rest(&mut s);
+            shot(
+                &mut s,
+                &format!("docs-main-history-{name}"),
+                Some(&format!("{name}/main-history")),
+            );
+        }
+    }
+
+    /// Recent with nothing sent yet.
+    fn docs_history_empty() {
+        for (name, choice, appearance) in THEMES {
+            let mut s = open_with_history((choice, appearance));
+            click(&mut s, "left-view-recent");
+            assert!(find(&mut s, "history-panel").is_some());
+            rest(&mut s);
+            shot(
+                &mut s,
+                &format!("docs-history-empty-{name}"),
+                Some(&format!("{name}/history-empty")),
+            );
+        }
+    }
+
+    /// The dock's History tab after two sends, the older one selected.
+    fn docs_dock_history() {
+        for (name, choice, appearance) in THEMES {
+            let mut s = open_with_history((choice, appearance));
+            let t = open_request(&mut s, "users/list.toml");
+            send_and_wait(&mut s, t);
+            send_and_wait(&mut s, t);
+            let dock = shell(&mut s).update(&mut s.cx, |sh, _| sh.response_dock().clone());
+            dock.update(&mut s.cx, |d, cx| d.select(DockTab::History, cx));
+            wait_until(&mut s, "History rows", |s| {
+                find(s, ("history-row", 1usize)).is_some()
+            });
+            click(&mut s, ("history-row", 1usize));
+            rest(&mut s);
+            shot(
+                &mut s,
+                &format!("docs-dock-history-{name}"),
+                Some(&format!("{name}/dock-history")),
+            );
+        }
+    }
+
+    /// Closing a tab with unsaved edits asks first.
+    fn docs_close_tab_dialog() {
+        for (name, choice, appearance) in THEMES {
+            let mut s = open((choice, appearance), |_| {});
+            let t = open_request(&mut s, "users/list.toml");
+            edit_and_focus(&mut s, t);
+            let before = shot(&mut s, &format!("docs-close-tab-before-{name}"), None);
+            keys(&mut s, "cmd-w");
+            rest(&mut s);
+            let after = shot(
+                &mut s,
+                &format!("docs-close-tab-dialog-{name}"),
+                Some(&format!("{name}/close-tab-dialog")),
+            );
+            assert!(changed(&before, &after) > 1000, "no dialog opened");
+            let open = s.cx.update(|cx| s.model.read(cx).ws.tab(t).is_some());
+            assert!(open, "the tab stays open until the dialog is answered");
+        }
+    }
+
+    /// Quitting with unsaved edits asks first.
+    fn docs_quit_dialog() {
+        for (name, choice, appearance) in THEMES {
+            let mut s = open((choice, appearance), |_| {});
+            let t = open_request(&mut s, "users/list.toml");
+            edit_and_focus(&mut s, t);
+            keys(&mut s, "cmd-q");
+            rest(&mut s);
+            assert!(
+                find(&mut s, "quit-discard").is_some(),
+                "the quit dialog shows"
+            );
+            shot(
+                &mut s,
+                &format!("docs-quit-dialog-{name}"),
+                Some(&format!("{name}/quit-dialog")),
+            );
         }
     }
 
