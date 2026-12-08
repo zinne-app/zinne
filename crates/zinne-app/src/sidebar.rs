@@ -29,9 +29,10 @@ use zinne_workspace::workspace::{CloseOutcome, CollectionId, FileOp, Workspace};
 
 use crate::actions::{
     CloseCollection, DeleteItem, DuplicateItem, ImportOpenApi, ImportPostmanCollection,
-    ImportPostmanEnvironment, MoveItemDown, MoveItemUp, NewFolder, NewRequest, NewRequestFromCurl,
-    OpenCollection, ReloadFromDisk, RenameItem, RunCollection, RunFolder,
+    ImportPostmanEnvironment, MoveItemDown, MoveItemUp, NewCollection, NewFolder, NewRequest,
+    NewRequestFromCurl, OpenCollection, ReloadFromDisk, RenameItem, RunCollection, RunFolder,
 };
+use crate::env::current_collection;
 use crate::model::{ModelEvent, WorkspaceModel, order_key, parent_of, sibling_keys};
 use crate::ui::empty::{EmptyHint, empty_state};
 
@@ -545,7 +546,13 @@ impl Sidebar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(c) = self.selected.as_ref().and_then(RowKey::collection) else {
+        // The selected row's collection, else the current one: nothing is
+        // selected until a row is clicked.
+        let Some(c) = self
+            .selected_row()
+            .and_then(|row| row.key.collection())
+            .or_else(|| current_collection(&self.model.read(cx).ws))
+        else {
             return;
         };
         let outcome = self.model.update(cx, |m, cx| {
@@ -1006,6 +1013,7 @@ impl Render for Sidebar {
                         menu.action_context(focus.clone())
                             .menu("Run Collection…", Box::new(RunCollection))
                             .separator()
+                            .menu("New Collection…", Box::new(NewCollection))
                             .menu("Open Collection…", Box::new(OpenCollection))
                             .menu("Reload From Disk", Box::new(ReloadFromDisk))
                             .menu("Close Collection", Box::new(CloseCollection))

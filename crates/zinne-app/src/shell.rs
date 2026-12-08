@@ -34,11 +34,11 @@ use crate::actions::{
     BackToLatest, Cancel, ClearAllHistory, ClearCookies, ClearRequestHistory, ClearRuntimeValues,
     CloseTab, CommandPalette, CopyAsCurl, DeleteEnvironment, DuplicateEnvironment, EditEnvironment,
     FindRequest, FocusUrl, ImportOpenApi, ImportPostmanCollection, ImportPostmanEnvironment,
-    NewEnvironment, NewRequest, NewRequestFromCurl, NextTab, OpenAsDraft, OpenCollection, PrevTab,
-    Quit, ReloadFromDisk, RenameEnvironment, RevealInSidebar, RunCollection, RunFolder, Save,
-    SaveAs, Send, ShowConsole, ShowCookies, ShowRequestHistory, SwitchEnvironment, ThemeFrappe,
-    ThemeLatte, ThemeMacchiato, ThemeMocha, ThemeSystem, ToggleDockSide, ToggleHistory,
-    ToggleSidebar, UpdateFromOpenApi,
+    NewCollection, NewEnvironment, NewRequest, NewRequestFromCurl, NextTab, OpenAsDraft,
+    OpenCollection, PrevTab, Quit, ReloadFromDisk, RenameEnvironment, RevealInSidebar,
+    RunCollection, RunFolder, Save, SaveAs, Send, ShowConsole, ShowCookies, ShowRequestHistory,
+    SwitchEnvironment, ThemeFrappe, ThemeLatte, ThemeMacchiato, ThemeMocha, ThemeSystem,
+    ToggleDockSide, ToggleHistory, ToggleSidebar, UpdateFromOpenApi,
 };
 use crate::cookies::{CookiesView, clear_cookies};
 use crate::curl::{CurlDialog, copy_as_curl};
@@ -51,6 +51,7 @@ use crate::finder::Finder;
 use crate::history::entry::HistoryEntryView;
 use crate::history::panel::{HistoryPanel, confirm_clear_all};
 use crate::model::{ModelEvent, WorkspaceModel, parent_of};
+use crate::new_collection::NewCollectionDialog;
 use crate::openapi::{ImportDialog, ReadingSpec, SyncView, prepare, updated_message};
 use crate::palette::{Palette, PaletteSources};
 use crate::postman::{
@@ -98,6 +99,7 @@ pub struct Shell {
     save_as: Option<WeakEntity<SaveAsDialog>>,
     curl_dialog: Option<WeakEntity<CurlDialog>>,
     import_dialog: Option<WeakEntity<ImportDialog>>,
+    new_collection_dialog: Option<WeakEntity<NewCollectionDialog>>,
     postman_dialog: Option<WeakEntity<PostmanImportDialog>>,
     env_import_dialog: Option<WeakEntity<EnvImportDialog>>,
     report_view: Option<WeakEntity<ReportView>>,
@@ -199,6 +201,7 @@ impl Shell {
             save_as: None,
             curl_dialog: None,
             import_dialog: None,
+            new_collection_dialog: None,
             postman_dialog: None,
             env_import_dialog: None,
             report_view: None,
@@ -265,6 +268,11 @@ impl Shell {
     /// The open "Import OpenAPI…" dialog, if any.
     pub fn import_dialog(&self) -> Option<Entity<ImportDialog>> {
         self.import_dialog.as_ref()?.upgrade()
+    }
+
+    /// The open "New Collection…" dialog, if any.
+    pub fn new_collection_dialog(&self) -> Option<Entity<NewCollectionDialog>> {
+        self.new_collection_dialog.as_ref()?.upgrade()
     }
 
     /// The open "Import Postman Collection…" dialog, if any.
@@ -647,6 +655,12 @@ impl Shell {
             }
         })
         .detach();
+    }
+
+    /// Ask for a name and a folder, then create an empty collection there.
+    fn new_collection(&mut self, _: &NewCollection, window: &mut Window, cx: &mut Context<Self>) {
+        let dialog = NewCollectionDialog::open(self.model.clone(), window, cx);
+        self.new_collection_dialog = Some(dialog.downgrade());
     }
 
     /// Ask for a directory, then open it as a collection.
@@ -1389,7 +1403,10 @@ impl Shell {
                 ("Run Collection…", CommandId::RunCollection),
             ]
         } else {
-            &[("Open Collection…", CommandId::OpenCollection)]
+            &[
+                ("Open Collection…", CommandId::OpenCollection),
+                ("New Collection…", CommandId::NewCollection),
+            ]
         };
         let actions = v_flex()
             .id("empty-actions")
@@ -1592,6 +1609,7 @@ impl Render for Shell {
             .on_action(cx.listener(Self::reveal_in_sidebar))
             .on_action(cx.listener(Self::save))
             .on_action(cx.listener(Self::save_as))
+            .on_action(cx.listener(Self::new_collection))
             .on_action(cx.listener(Self::open_collection))
             .on_action(cx.listener(Self::import_openapi))
             .on_action(cx.listener(Self::import_postman_collection))

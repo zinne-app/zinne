@@ -991,6 +991,28 @@ pub fn ensure_local_ignored(root: &Path) -> io::Result<()> {
     fs::write(path, text)
 }
 
+/// Create an empty collection named `name` in the new folder `dest` (must not
+/// exist): a `collection.toml` and a `.gitignore` for `.local/`. Returns the
+/// absolute root. Off the UI thread.
+pub fn create_collection(dest: &Path, name: &str) -> io::Result<PathBuf> {
+    let dest = std::path::absolute(dest)?;
+    let meta = CollectionMeta {
+        version: 1,
+        name: name.to_string(),
+        environments: Vec::new(),
+        vars: IndexMap::new(),
+        headers: Vec::new(),
+        auth: crate::model::Auth::None,
+        scripts: Default::default(),
+        openapi: Vec::new(),
+    };
+    write_new_collection(&dest, |dir| {
+        write_atomic(&dir.join(COLLECTION_FILE), &write_collection(&meta, None))?;
+        ensure_local_ignored(dir)
+    })?;
+    Ok(dest)
+}
+
 /// Create the collection folder `dest` (must not exist, as a file or dir): run `fill` on a fresh hidden
 /// sibling `.<name>.importing-<pid>`, then rename it to `dest`. On any error the sibling is removed.
 pub fn write_new_collection<T>(

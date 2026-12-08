@@ -144,7 +144,9 @@ pub fn applies(id: CommandId, s: &Situation) -> bool {
         // Outside the sidebar, an unsaved draft in the current collection.
         NewRequest => s.has_collection,
         // The sidebar acts on its selection; see `routes_to_sidebar`.
-        NewFolder | CloseCollection => s.selected != Selected::Nothing,
+        NewFolder => s.selected != Selected::Nothing,
+        // The selected row's collection, else the current one.
+        CloseCollection => s.selected != Selected::Nothing || s.has_collection,
         RenameItem | DeleteItem | MoveItemUp | MoveItemDown => {
             matches!(s.selected, Selected::Folder | Selected::Request)
         }
@@ -161,6 +163,7 @@ pub fn applies(id: CommandId, s: &Situation) -> bool {
         | ToggleHistory
         | ClearAllHistory
         | ToggleDockSide
+        | NewCollection
         | OpenCollection
         | ThemeSystem
         | ThemeLatte

@@ -24,6 +24,7 @@ pub enum CommandId {
     ClearRuntimeValues,
     ShowCookies,
     ClearCookies,
+    NewCollection,
     OpenCollection,
     CloseCollection,
     FocusUrl,
@@ -62,7 +63,7 @@ pub enum CommandId {
 }
 
 impl CommandId {
-    pub const ALL: [CommandId; 54] = [
+    pub const ALL: [CommandId; 55] = [
         CommandId::Send,
         CommandId::Cancel,
         CommandId::Save,
@@ -82,6 +83,7 @@ impl CommandId {
         CommandId::ClearRuntimeValues,
         CommandId::ShowCookies,
         CommandId::ClearCookies,
+        CommandId::NewCollection,
         CommandId::OpenCollection,
         CommandId::CloseCollection,
         CommandId::FocusUrl,
@@ -248,6 +250,7 @@ pub const COMMANDS: &[CommandInfo] = &[
     plain(CommandId::ClearRuntimeValues, "Clear Runtime Values"),
     plain(CommandId::ShowCookies, "Cookies…"),
     plain(CommandId::ClearCookies, "Clear Cookies"),
+    plain(CommandId::NewCollection, "New Collection…"),
     cmd(
         CommandId::OpenCollection,
         "Open Collection…",

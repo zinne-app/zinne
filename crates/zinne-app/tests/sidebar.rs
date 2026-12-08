@@ -402,6 +402,44 @@ fn close_collection_with_dirty_tab_confirms(cx: &mut TestAppContext) {
     assert!(rows(&mut s).is_empty());
 }
 
+#[gpui_kit::test]
+fn close_collection_without_selection_closes_the_current_one(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    assert!(
+        s.vcx
+            .update(|_, cx| s.sidebar.read(cx).selected().is_none())
+    );
+    s.vcx.dispatch_action(actions::CloseCollection);
+    s.vcx.run_until_parked();
+    assert!(
+        s.model
+            .read_with(s.vcx, |m, _| m.ws.collections().is_empty())
+    );
+    assert!(rows(&mut s).is_empty());
+}
+
+#[gpui_kit::test]
+fn close_collection_without_selection_closes_the_active_tabs(cx: &mut TestAppContext) {
+    let s = open(cx);
+    let other = TempDir::new().unwrap();
+    let fixture =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../zinne-core/tests/fixtures/sample-api");
+    copy_dir(&fixture, other.path());
+    let c2 = s.model.update(s.vcx, |m, cx| {
+        let c2 = m.ws.open_collection(other.path()).unwrap();
+        m.ws.open_request(c2, &p("auth/me.toml")).unwrap();
+        cx.notify();
+        c2
+    });
+    s.vcx.run_until_parked();
+    s.vcx.dispatch_action(actions::CloseCollection);
+    s.vcx.run_until_parked();
+    let open: Vec<_> = s.model.read_with(s.vcx, |m, _| {
+        m.ws.collections().iter().map(|c| c.id).collect()
+    });
+    assert_eq!(open, vec![s.c], "closed {c2:?}, kept the first");
+}
+
 fn copy_dir(from: &Path, to: &Path) {
     fs::create_dir_all(to).unwrap();
     for entry in fs::read_dir(from).unwrap() {

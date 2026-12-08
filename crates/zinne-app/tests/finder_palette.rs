@@ -193,8 +193,10 @@ fn palette_lists_all_commands(cx: &mut TestAppContext) {
     assert!(!enabled(CommandId::CloseTab));
     assert!(enabled(CommandId::ToggleSidebar));
     assert!(enabled(CommandId::ReloadFromDisk));
-    // Nothing is selected in the sidebar.
-    assert!(!enabled(CommandId::CloseCollection));
+    // Nothing is selected in the sidebar: Close Collection falls back to
+    // the current collection, Duplicate has nothing to act on.
+    assert!(enabled(CommandId::CloseCollection));
+    assert!(enabled(CommandId::NewCollection));
     assert!(!enabled(CommandId::DuplicateItem));
 
     // The first rows are rendered with their title, and Kbd hints painted.
@@ -304,13 +306,18 @@ fn applicability_rule() {
     assert!(applies(CommandId::NewRequest, &collection));
 
     // Sidebar commands act on its selection.
-    for id in [CommandId::NewFolder, CommandId::CloseCollection] {
-        assert!(routes_to_sidebar(id), "{id:?}");
-        assert!(!applies(id, &collection), "{id:?}");
-        for selected in [Selected::Collection, Selected::Folder, Selected::Request] {
-            assert!(applies(id, &at(selected)), "{id:?} {selected:?}");
-        }
+    assert!(routes_to_sidebar(CommandId::NewFolder));
+    assert!(!applies(CommandId::NewFolder, &collection));
+    for selected in [Selected::Collection, Selected::Folder, Selected::Request] {
+        assert!(applies(CommandId::NewFolder, &at(selected)), "{selected:?}");
     }
+    // Close Collection: the selected row's collection, else the current one.
+    assert!(routes_to_sidebar(CommandId::CloseCollection));
+    assert!(!applies(CommandId::CloseCollection, &none));
+    assert!(applies(CommandId::CloseCollection, &collection));
+    // New Collection needs nothing open.
+    assert!(!routes_to_sidebar(CommandId::NewCollection));
+    assert!(applies(CommandId::NewCollection, &none));
     for id in [
         CommandId::RenameItem,
         CommandId::DeleteItem,

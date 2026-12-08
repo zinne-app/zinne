@@ -278,6 +278,11 @@ fn empty_states_render(cx: &mut TestAppContext) {
             window.find(("empty-action", 0usize)).label(),
             Some(format!("Open Collection… {open}").as_str())
         );
+        // Then starting an empty one.
+        assert_eq!(
+            window.find(("empty-action", 1usize)).label(),
+            Some("New Collection…")
+        );
         // Layout C: the top bar holds the tab strip and the environment slot.
         assert!(window.find("tab-bar").visible());
         assert!(window.find("env-switcher").visible());

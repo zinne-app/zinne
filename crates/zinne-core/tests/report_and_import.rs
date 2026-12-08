@@ -4,7 +4,7 @@ use std::io;
 use std::path::PathBuf;
 
 use indexmap::IndexMap;
-use zinne_core::collection::{Collection, Folder, Node, write_new_collection};
+use zinne_core::collection::{Collection, Folder, Node, create_collection, write_new_collection};
 use zinne_core::format::meta::{CollectionMeta, FolderMeta};
 use zinne_core::inherit::{InheritLevel, InheritedScripts, inherited_scripts};
 use zinne_core::model::Scripts;
@@ -131,4 +131,30 @@ fn inherited_scripts_outermost_first() {
             },
         ]
     );
+}
+
+#[test]
+fn create_collection_writes_an_empty_loadable_collection() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("my-api");
+    let root = create_collection(&dest, "My API").unwrap();
+    assert_eq!(root, dest);
+    let c = Collection::load(&root).unwrap();
+    assert_eq!(c.meta.name, "My API");
+    assert_eq!(c.meta.version, 1);
+    assert_eq!(c.meta.auth, zinne_core::model::Auth::None);
+    assert!(c.tree.children.is_empty());
+    assert!(c.problems.is_empty());
+    let ignore = fs::read_to_string(root.join(".gitignore")).unwrap();
+    assert!(ignore.lines().any(|l| l == ".local/"));
+}
+
+#[test]
+fn create_collection_refuses_an_existing_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("taken");
+    fs::create_dir(&dest).unwrap();
+    let err = create_collection(&dest, "Taken").unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+    assert!(fs::read_dir(&dest).unwrap().next().is_none());
 }
