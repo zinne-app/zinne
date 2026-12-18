@@ -82,6 +82,7 @@ mod mac {
             ("response_body_preview", response_body_preview),
             ("headers_sent_automatically", headers_sent_automatically),
             ("response_body_selection", response_body_selection),
+            ("response_body_wrap", response_body_wrap),
             ("empty_state_actions", empty_state_actions),
             ("sidebar_footer", sidebar_footer),
             ("request_header", request_header),
@@ -1024,6 +1025,69 @@ mod mac {
             assert!(copied.starts_with("  \"path\""), "{copied:?}");
             keys(&mut s, "secondary-a");
             shot(&mut s, &format!("body-select-all-{name}"), None);
+        }
+    }
+
+    /// A long response line runs past the panel; it scrolls sideways, then
+    /// Wrap breaks it into rows that fit.
+    fn response_body_wrap() {
+        for (name, choice, appearance) in THEMES {
+            let mut s = open((choice, appearance), |root| {
+                let login = root.join("auth/login.toml");
+                let text = std::fs::read_to_string(&login).unwrap();
+                let long = "account-expiry-reminder-".repeat(12);
+                let text = text.replace("/auth/login\"", &format!("/auth/login?note={long}end\""));
+                std::fs::write(&login, text).unwrap();
+            });
+            let (c, model) = (s.c, s.model.clone());
+            let t = s.cx.update(|cx| {
+                model.update(cx, |m, cx| {
+                    let t =
+                        m.ws.open_request(c, &RelPath::from("auth/login.toml"))
+                            .unwrap();
+                    cx.notify();
+                    t
+                })
+            });
+            settle(&mut s);
+            s.cx.update(|cx| model.update(cx, |m, cx| m.send(t, cx)));
+            wait_until(&mut s, "response", |s| {
+                s.cx.update(|cx| matches!(model.read(cx).ws.tab(t).unwrap().run, RunState::Done(_)))
+            });
+            settle(&mut s);
+            let line = find(&mut s, ("body-text", 1usize)).expect("row 1").bounds();
+            let rows = find(&mut s, ("body-row", 0usize)).expect("row 0").bounds();
+            println!("  unwrapped row 1: {line:?}");
+            shot(&mut s, &format!("body-wrap-off-{name}"), None);
+            s.cx.simulate_event(
+                s.window,
+                gpui_kit::ScrollWheelEvent {
+                    position: rows.center(),
+                    delta: gpui_kit::ScrollDelta::Pixels(point(px(-400.), px(0.))),
+                    modifiers: Modifiers::none(),
+                    touch_phase: gpui_kit::TouchPhase::Moved,
+                },
+            );
+            settle(&mut s);
+            let scrolled = find(&mut s, ("body-text", 1usize)).expect("row 1").bounds();
+            assert!(
+                scrolled.left() < line.left(),
+                "scrolled sideways: {scrolled:?}"
+            );
+            shot(&mut s, &format!("body-wrap-scrolled-{name}"), None);
+            click(&mut s, "body-wrap-button");
+            settle(&mut s);
+            settle(&mut s);
+            let wrap = find(&mut s, "body-save").expect("save").bounds();
+            let mut ix = 0usize;
+            while let Some(row) = find(&mut s, ("body-text", ix)) {
+                let b = row.bounds();
+                assert!(b.right() <= wrap.right() + px(12.), "row {ix} fits: {b:?}");
+                ix += 1;
+            }
+            println!("  wrapped into {ix} rows");
+            assert!(ix > 5, "{ix} rows");
+            shot(&mut s, &format!("body-wrap-on-{name}"), None);
         }
     }
 

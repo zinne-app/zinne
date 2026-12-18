@@ -1780,3 +1780,77 @@ fn dock_side_button_toggles(cx: &mut TestAppContext) {
         Some("Move Response Right")
     );
 }
+
+#[gpui_kit::test]
+fn long_lines_scroll_sideways(cx: &mut TestAppContext) {
+    let (view, vcx) = body_window(cx);
+    let long = format!("short\n{}\n", "x".repeat(1500));
+    show_body(&view, vcx, &long, "text/plain");
+    let list = vcx.update(|window, cx| {
+        window.render_frame(cx);
+        gpui_kit::Bounds::new(gpui_kit::Point::default(), window.viewport_size())
+    });
+    // The long line is laid out whole, wider than the list.
+    let wide = text_bounds(vcx, 1);
+    assert!(wide.size.width > list.size.width, "{wide:?} in {list:?}");
+    let before = text_bounds(vcx, 1).left();
+    vcx.simulate_event(gpui_kit::ScrollWheelEvent {
+        position: list.center(),
+        delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(-300.), px(0.))),
+        modifiers: gpui_kit::Modifiers::none(),
+        touch_phase: gpui_kit::TouchPhase::Moved,
+    });
+    vcx.run_until_parked();
+    let after = text_bounds(vcx, 1).left();
+    assert!(after < before, "scrolled from {before:?} to {after:?}");
+}
+
+#[gpui_kit::test]
+fn wrap_splits_long_lines_into_rows(cx: &mut TestAppContext) {
+    let (view, vcx) = body_window(cx);
+    let long = "abcdefghij".repeat(150);
+    show_body(&view, vcx, &format!("short\n{long}\nend\n"), "text/plain");
+    assert!(exists(vcx, "body-wrap"));
+    assert!(!view.read_with(vcx, |v, _| v.wraps()));
+
+    vcx.update(|window, cx| {
+        use gpui_kit::Focusable as _;
+        view.read(cx).focus_handle(cx).focus(window, cx)
+    });
+    vcx.simulate_keystrokes("alt-z");
+    vcx.run_until_parked();
+    assert!(view.read_with(vcx, |v, _| v.wraps()));
+    // Width settles over a frame; then the long line spans several rows.
+    let rows = labels(vcx, "body-row");
+    assert!(rows.len() > 4, "{rows:?}");
+    assert_eq!(rows[0], "short");
+    assert_eq!(rows.last().map(String::as_str), Some("end"));
+    let middle = &rows[1..rows.len() - 1];
+    assert_eq!(middle.concat(), long, "the rows join into the line");
+    let list = vcx.update(|window, cx| {
+        window.render_frame(cx);
+        gpui_kit::Bounds::new(gpui_kit::Point::default(), window.viewport_size())
+    });
+    for ix in 1..rows.len() - 1 {
+        let b = text_bounds(vcx, ix);
+        assert!(b.right() <= list.right(), "row {ix} {b:?} past {list:?}");
+    }
+    // Only a line's first row is numbered.
+    assert_eq!(label(vcx, ("body-gutter", 1usize)).as_deref(), Some("2"));
+    assert_eq!(label(vcx, ("body-gutter", 2usize)), None);
+    assert_eq!(
+        label(vcx, ("body-gutter", rows.len() - 1)).as_deref(),
+        Some("3")
+    );
+
+    // A drag across a wrapped line's rows selects its text in order.
+    let n = middle[0].len() as f32;
+    let (from, to) = (at(vcx, 1, 0.1, n), at(vcx, 2, 2.1, n));
+    drag(vcx, from, to);
+    let expected = format!("{}{}", middle[0], &middle[1][..2]);
+    assert_eq!(selected(vcx), expected);
+
+    vcx.simulate_keystrokes("alt-z");
+    vcx.run_until_parked();
+    assert_eq!(labels(vcx, "body-row"), vec!["short", long.as_str(), "end"]);
+}

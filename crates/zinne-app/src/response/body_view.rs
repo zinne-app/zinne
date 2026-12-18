@@ -19,13 +19,15 @@ use gpui_kit::component::button::Button;
 use gpui_kit::component::highlighter::HighlightTheme;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
+};
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, FocusHandle, Focusable,
     HighlightStyle, Hsla, Image, ImageFormat, InteractiveElement as _, IntoElement, KeyBinding,
-    ObjectFit, ParentElement as _, Pixels, Render, ScrollStrategy, SharedString,
-    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Task,
-    TestSupportExt as _, UniformListScrollHandle, Window, WindowId, actions, div, font, img,
+    ListHorizontalSizingBehavior, ObjectFit, ParentElement as _, Pixels, Render, ScrollStrategy,
+    SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription,
+    Task, TestSupportExt as _, UniformListScrollHandle, Window, WindowId, actions, div, font, img,
     prelude::FluentBuilder as _, rems, uniform_list,
 };
 use serde_json::Value;
@@ -41,21 +43,89 @@ pub const MAX_LINE_BYTES: usize = 2000;
 
 const CONTEXT: &str = "ResponseBody";
 
+/// The advance of one character of the list's mono font at `text_sm`.
+fn char_width(mono: &SharedString, window: &Window) -> Pixels {
+    let size = rems(0.875).to_pixels(window.rem_size());
+    let text = window.text_system();
+    let id = text.resolve_font(&font(mono.clone()));
+    text.advance(id, size, '0')
+        .map(|a| a.width)
+        .unwrap_or(size * 0.6)
+}
+
 /// Width of the widest line number of a `count`-line doc in the list's mono
 /// font at `text_sm`, so every row's text starts at the same x.
 fn gutter_width(count: usize, mono: &SharedString, window: &Window) -> Pixels {
     let digits = count.max(1).to_string().len();
-    let size = rems(0.875).to_pixels(window.rem_size());
-    let text = window.text_system();
-    let id = text.resolve_font(&font(mono.clone()));
-    let digit = text
-        .advance(id, size, '0')
-        .map(|a| a.width)
-        .unwrap_or(size * 0.6);
-    digit * digits as f32
+    char_width(mono, window) * digits as f32
 }
 
-actions!(rc, [SelectAllBody, CopySelection]);
+/// Characters that fit on a wrapped row of a list `width` wide: the row's
+/// padding (`pl_2`, `pr_2`), the gutter and its `mr_3` come off first, and
+/// one character is kept spare for a clipped line's `…`.
+fn wrap_columns(width: Pixels, count: usize, mono: &SharedString, window: &Window) -> usize {
+    let chrome = rems(0.5 + 0.5 + 0.75).to_pixels(window.rem_size());
+    let room = width - chrome - gutter_width(count, mono, window);
+    let cols: f32 = (room / char_width(mono, window)).floor();
+    (cols as usize).saturating_sub(1).max(8)
+}
+
+/// The visual rows of a doc wrapped at `cols` characters: each is a line and
+/// the byte offset its segment starts at, in the line's drawn prefix.
+struct WrapRows {
+    doc: Arc<BodyDoc>,
+    cols: usize,
+    rows: Vec<(usize, usize)>,
+}
+
+impl WrapRows {
+    fn build(doc: Arc<BodyDoc>, cols: usize) -> Self {
+        let mut rows = Vec::with_capacity(doc.line_count());
+        for ix in 0..doc.line_count() {
+            rows.push((ix, 0));
+            let line = doc.line_prefix(ix, MAX_LINE_BYTES);
+            for (n, (offset, _)) in line.char_indices().enumerate() {
+                if n > 0 && n % cols == 0 {
+                    rows.push((ix, offset));
+                }
+            }
+        }
+        WrapRows { doc, cols, rows }
+    }
+
+    /// The segment of row `r`: its line and byte range in the drawn prefix.
+    fn segment(&self, r: usize) -> (usize, Range<usize>) {
+        let (line, start) = self.rows[r];
+        let end = match self.rows.get(r + 1) {
+            Some((next, offset)) if *next == line => *offset,
+            _ => self.doc.line_prefix(line, MAX_LINE_BYTES).len(),
+        };
+        (line, start..end)
+    }
+
+    /// The row showing byte `offset` of `line`.
+    fn row_of(&self, line: usize, offset: usize) -> usize {
+        self.rows
+            .partition_point(|&(l, o)| l < line || (l == line && o <= offset))
+            .saturating_sub(1)
+    }
+}
+
+/// `highlights` of a whole row cut down to `segment`, shifted to start at 0.
+fn slice_highlights(
+    highlights: Vec<(Range<usize>, HighlightStyle)>,
+    segment: &Range<usize>,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    highlights
+        .into_iter()
+        .filter_map(|(r, style)| {
+            let (a, b) = (r.start.max(segment.start), r.end.min(segment.end));
+            (a < b).then(|| (a - segment.start..b - segment.start, style))
+        })
+        .collect()
+}
+
+actions!(rc, [SelectAllBody, CopySelection, ToggleWrap]);
 
 /// The body's own keys, for its key context `ResponseBody`. A field inside
 /// it (search, filter) keeps its own ⌘A.
@@ -67,6 +137,7 @@ pub fn key_bindings() -> Vec<KeyBinding> {
     };
     vec![
         KeyBinding::new(all, SelectAllBody, Some(CONTEXT)),
+        KeyBinding::new("alt-z", ToggleWrap, Some(CONTEXT)),
         // The window's own copy trims the text, which would cut the
         // indentation off a block of JSON.
         KeyBinding::new(copy, CopySelection, Some(CONTEXT)),
@@ -119,6 +190,15 @@ pub struct BodyView {
     search_generation: u64,
     search_task: Option<Task<()>>,
     scroll: UniformListScrollHandle,
+    /// Long lines wrap at the list's width instead of scrolling sideways.
+    wrap: bool,
+    /// A line and byte offset in it to bring into view at the next render,
+    /// once its row is known (wrapping moves rows).
+    reveal: Option<(usize, usize, ScrollStrategy)>,
+    /// The visual rows while wrapping, for the shown doc and width.
+    wrap_rows: Option<Arc<WrapRows>>,
+    /// The longest drawn line of a doc, which sets the list's scroll width.
+    longest: Option<(Arc<BodyDoc>, usize)>,
     /// How many rows the list built in its last frame.
     rows_built: usize,
     /// The body's part in the window text selection; its keys are byte
@@ -218,6 +298,10 @@ impl BodyView {
             search_generation: 0,
             search_task: None,
             scroll: UniformListScrollHandle::new(),
+            wrap: false,
+            reveal: None,
+            wrap_rows: None,
+            longest: None,
             rows_built: 0,
             selection,
             geometry,
@@ -250,7 +334,7 @@ impl BodyView {
                     return;
                 }
                 this.state = BodyState::Ready(Arc::new(doc));
-                this.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                this.reveal = Some((0, 0, ScrollStrategy::Top));
                 this.run_search(cx);
                 this.run_filter(cx);
                 cx.notify();
@@ -281,7 +365,96 @@ impl BodyView {
         self.search_task = None;
         self.matches.clear();
         self.current = None;
+        self.reveal = None;
+        self.wrap_rows = None;
+        self.longest = None;
         cx.notify();
+    }
+
+    /// Whether long lines wrap instead of scrolling sideways.
+    pub fn wraps(&self) -> bool {
+        self.wrap
+    }
+
+    /// Wrap long lines, or lay them out on one row each, keeping the top
+    /// line in view.
+    pub fn set_wrap(&mut self, wrap: bool, cx: &mut Context<Self>) {
+        if self.wrap == wrap {
+            return;
+        }
+        let line = match self.reveal {
+            Some((line, ..)) => line,
+            None => self.geometry.borrow().top().map_or(0, |(line, _)| line),
+        };
+        self.wrap = wrap;
+        self.wrap_rows = None;
+        {
+            let state = self.scroll.0.borrow();
+            let offset = state.base_handle.offset();
+            state
+                .base_handle
+                .set_offset(gpui_kit::point(gpui_kit::px(0.), offset.y));
+        }
+        self.reveal = Some((line, 0, ScrollStrategy::Top));
+        cx.notify();
+    }
+
+    fn toggle_wrap(&mut self, _: &ToggleWrap, _: &mut Window, cx: &mut Context<Self>) {
+        self.set_wrap(!self.wrap, cx);
+    }
+
+    /// The wrapped rows, while wrapping, if they are for the shown doc.
+    fn current_wrap_rows(&self) -> Option<&Arc<WrapRows>> {
+        let doc = self.lines()?;
+        self.wrap_rows
+            .as_ref()
+            .filter(|w| self.wrap && Arc::ptr_eq(&w.doc, doc))
+    }
+
+    /// Characters per wrapped row at the list's last painted width; unbounded
+    /// before it has been painted.
+    fn wrap_columns(&self, count: usize, window: &Window, cx: &App) -> usize {
+        let width = self.geometry.borrow().width();
+        if width <= Pixels::ZERO {
+            return usize::MAX;
+        }
+        wrap_columns(width, count, &cx.theme().mono_font_family, window)
+    }
+
+    /// The rows to list for `doc` while wrapping, rebuilt when the doc or the
+    /// width changed. A rebuild for a new width keeps the top line in view.
+    fn wrap_rows_for(&mut self, doc: &Arc<BodyDoc>, window: &Window, cx: &App) -> Arc<WrapRows> {
+        let cols = self.wrap_columns(doc.line_count(), window, cx);
+        if let Some(rows) = &self.wrap_rows
+            && Arc::ptr_eq(&rows.doc, doc)
+        {
+            if rows.cols == cols {
+                return rows.clone();
+            }
+            if self.reveal.is_none()
+                && let Some((line, offset)) = self.geometry.borrow().top()
+            {
+                self.reveal = Some((line, offset, ScrollStrategy::Top));
+            }
+        }
+        let rows = Arc::new(WrapRows::build(doc.clone(), cols));
+        self.wrap_rows = Some(rows.clone());
+        rows
+    }
+
+    /// The index of `doc`'s longest drawn line, which sets how far the list
+    /// scrolls sideways.
+    fn longest_line(&mut self, doc: &Arc<BodyDoc>) -> usize {
+        if let Some((d, ix)) = &self.longest
+            && Arc::ptr_eq(d, doc)
+        {
+            return *ix;
+        }
+        let ix = (0..doc.line_count())
+            .max_by_key(|&ix| doc.line_prefix(ix, MAX_LINE_BYTES).chars().count())
+            .unwrap_or(0);
+        self.longest = Some((doc.clone(), ix));
+        ix
     }
 
     fn doc(&self) -> Option<&Arc<BodyDoc>> {
@@ -481,9 +654,9 @@ impl BodyView {
         cx.notify();
     }
 
-    fn scroll_to_current(&self) {
-        if let Some((line, _)) = self.current.and_then(|ix| self.matches.get(ix)) {
-            self.scroll.scroll_to_item(*line, ScrollStrategy::Center);
+    fn scroll_to_current(&mut self) {
+        if let Some((line, range)) = self.current.and_then(|ix| self.matches.get(ix)) {
+            self.reveal = Some((*line, range.start, ScrollStrategy::Center));
         }
     }
 
@@ -550,7 +723,7 @@ impl BodyView {
         self.filter_status = status;
         if changed {
             self.clear_selection(cx);
-            self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+            self.reveal = Some((0, 0, ScrollStrategy::Top));
             self.run_search(cx);
         }
         cx.notify();
@@ -634,7 +807,15 @@ impl BodyView {
             self.rows_built = 0;
             return Vec::new();
         };
-        let count = doc.line_count();
+        let wrapped = self.current_wrap_rows().cloned();
+        // The list was built for the last frame's width; lay it out again
+        // when this one wraps at a different column.
+        if let Some(rows) = &wrapped
+            && rows.cols != self.wrap_columns(doc.line_count(), window, cx)
+        {
+            cx.notify();
+        }
+        let count = wrapped.as_ref().map_or(doc.line_count(), |w| w.rows.len());
         let range = range.start.min(count)..range.end.min(count);
         self.rows_built = range.len();
         let theme = cx.theme();
@@ -645,9 +826,14 @@ impl BodyView {
         let muted = theme.muted_foreground;
         let gutter_width = gutter_width(count, &theme.mono_font_family, window);
         range
-            .map(|ix| {
+            .map(|row| {
+                let (ix, segment) = match &wrapped {
+                    Some(w) => w.segment(row),
+                    None => (row, 0..doc.line_prefix(row, MAX_LINE_BYTES).len()),
+                };
                 let line = doc.line_prefix(ix, MAX_LINE_BYTES);
-                let clipped = line.len() < doc.line(ix).len();
+                let last = segment.end == line.len();
+                let clipped = last && line.len() < doc.line(ix).len();
                 let lo = self.matches.partition_point(|(l, _)| *l < ix);
                 let hi = self.matches.partition_point(|(l, _)| *l <= ix);
                 let marks: Vec<_> = (lo..hi)
@@ -671,40 +857,45 @@ impl BodyView {
                     let (a, b) = (s.start.max(start), s.end.min(start + line.len()));
                     (a < b).then(|| a - start..b - start)
                 });
-                let highlights = with_selection(highlights, in_row, select_bg);
-                let mut text = line.to_string();
+                let highlights =
+                    slice_highlights(with_selection(highlights, in_row, select_bg), &segment);
+                let drawn_len = segment.len();
+                let mut text = line[segment.clone()].to_string();
                 if clipped {
                     text.push('…');
                 }
                 let text = SharedString::from(text);
+                let number = (segment.start == 0).then(|| (ix + 1).to_string());
                 h_flex()
-                    .id(("body-row", ix))
+                    .id(("body-row", row))
                     .aria_label(text.clone())
                     .test_support()
                     .pl_2()
                     .pr_2()
                     .whitespace_nowrap()
                     // Line number; it takes no part in selection or copy.
+                    // A wrapped line's later rows leave it blank.
                     .child(
                         div()
-                            .id(("body-gutter", ix))
-                            .aria_label(SharedString::from((ix + 1).to_string()))
+                            .id(("body-gutter", row))
+                            .when_some(number.clone(), |el, n| el.aria_label(n))
                             .test_support()
                             .flex_none()
                             .w(gutter_width)
                             .mr_3()
                             .text_right()
                             .text_color(muted)
-                            .child((ix + 1).to_string()),
+                            .children(number),
                     )
                     .child(
                         div()
-                            .id(("body-text", ix))
+                            .id(("body-text", row))
                             .test_support()
                             .child(BodyText::new(
                                 ix,
+                                segment.start,
                                 text,
-                                line.len(),
+                                drawn_len,
                                 highlights,
                                 self.geometry.clone(),
                             )),
@@ -806,6 +997,17 @@ impl BodyView {
             .child(div().flex_1())
             .when(lines, |el| {
                 el.child(
+                    div().id("body-wrap").test_support().child(
+                        Button::new("body-wrap-button")
+                            .label("Wrap")
+                            .small()
+                            .selected(self.wrap)
+                            .toggled(self.wrap)
+                            .tooltip("Wrap long lines (⌥Z)")
+                            .on_click(cx.listener(|this, _, _, cx| this.set_wrap(!this.wrap, cx))),
+                    ),
+                )
+                .child(
                     div().id("body-copy").test_support().child(
                         Button::new("body-copy-button")
                             .label("Copy")
@@ -928,7 +1130,7 @@ impl Focusable for BodyView {
 }
 
 impl Render for BodyView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let toolbar = self.doc().is_some_and(|d| d.kind() != BodyKind::Empty);
         let theme = cx.theme();
         let (muted, mono) = (theme.muted_foreground, theme.mono_font_family.clone());
@@ -975,9 +1177,15 @@ impl Render for BodyView {
                 )
                 .into_any_element()
         } else if let Some(doc) = self.lines().cloned() {
+            let wrapped = self.wrap.then(|| self.wrap_rows_for(&doc, window, cx));
+            if let Some((line, offset, strategy)) = self.reveal.take() {
+                let row = wrapped.as_ref().map_or(line, |w| w.row_of(line, offset));
+                self.scroll.scroll_to_item(row, strategy);
+            }
+            let count = wrapped.as_ref().map_or(doc.line_count(), |w| w.rows.len());
             let list = uniform_list(
                 "body-rows",
-                doc.line_count(),
+                count,
                 cx.processor(|this, range: Range<usize>, window, cx| {
                     this.render_rows(range, window, cx)
                 }),
@@ -985,7 +1193,15 @@ impl Render for BodyView {
             .track_scroll(&self.scroll)
             .size_full()
             .font_family(mono)
-            .text_sm()
+            .text_sm();
+            // Unwrapped, the list is as wide as its longest line and scrolls
+            // sideways.
+            let list = if wrapped.is_some() {
+                list
+            } else {
+                list.with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
+                    .with_width_from_item(Some(self.longest_line(&doc)))
+            }
             .into_any_element();
             BodySelectionLayer::new(
                 list,
@@ -1006,6 +1222,7 @@ impl Render for BodyView {
             .on_action(cx.listener(Self::find))
             .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(Self::copy_selection))
+            .on_action(cx.listener(Self::toggle_wrap))
             .when(toolbar, |el| el.child(self.render_toolbar(cx)))
             .child(div().flex_1().min_h_0().child(content))
     }

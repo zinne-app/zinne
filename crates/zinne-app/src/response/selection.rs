@@ -22,6 +22,9 @@ use zinne_workspace::body::BodyDoc;
 /// One painted row's text, recorded each frame for hit testing.
 struct BodyRun {
     line: usize,
+    /// Byte offset of the row's text in its line: past 0 on a wrapped
+    /// line's later rows.
+    offset: usize,
     /// The row's text as drawn, `…` included when clipped.
     text: SharedString,
     /// Bytes of `text` that are the line's own (before any `…`).
@@ -58,6 +61,21 @@ pub struct BodyGeometry {
 }
 
 impl BodyGeometry {
+    /// The list's width in the last frame; zero before it was painted.
+    pub fn width(&self) -> Pixels {
+        self.bounds.size.width
+    }
+
+    /// The line and byte offset that the topmost row in view, painted in
+    /// the last frame, starts at.
+    pub fn top(&self) -> Option<(usize, usize)> {
+        self.runs
+            .iter()
+            .filter(|r| r.bounds.bottom() > self.bounds.top())
+            .min_by(|a, b| f32::from(a.bounds.top()).total_cmp(&f32::from(b.bounds.top())))
+            .map(|r| (r.line, r.offset))
+    }
+
     /// The content key under `point` (in the list's content coordinates, as
     /// the window selection reports it): the nearest painted row, clamped to
     /// its drawn text. Above a row is its start, below it its end.
@@ -80,7 +98,7 @@ impl BodyGeometry {
             self.multi_click
                 .set((!cursor).then_some((count, position, true)));
             let ix = if cursor { range.end } else { range.start };
-            return Some((doc.line_start(run.line) + ix) as u64);
+            return Some((doc.line_start(run.line) + run.offset + ix) as u64);
         }
         let point = point + self.bounds.origin + self.scroll_offset;
         let run = self.run_at(point)?;
@@ -94,7 +112,7 @@ impl BodyGeometry {
         } else {
             run.nearest_index(point.x)
         };
-        Some((doc.line_start(run.line) + ix) as u64)
+        Some((doc.line_start(run.line) + run.offset + ix) as u64)
     }
 
     /// The painted row nearest a window point.
@@ -220,6 +238,7 @@ pub fn with_selection(
 /// A row's text, recording where it was laid out for the selection.
 pub struct BodyText {
     line: usize,
+    offset: usize,
     text: SharedString,
     drawn_len: usize,
     highlights: Vec<(Range<usize>, HighlightStyle)>,
@@ -229,8 +248,10 @@ pub struct BodyText {
 
 impl BodyText {
     /// `highlights` already carry the selection (see [`with_selection`]).
+    /// `text` starts `offset` bytes into `line`.
     pub fn new(
         line: usize,
+        offset: usize,
         text: SharedString,
         drawn_len: usize,
         highlights: Vec<(Range<usize>, HighlightStyle)>,
@@ -238,6 +259,7 @@ impl BodyText {
     ) -> Self {
         BodyText {
             line,
+            offset,
             text,
             drawn_len,
             highlights,
@@ -293,6 +315,7 @@ impl Element for BodyText {
         styled.prepaint(id, inspector, bounds, &mut (), window, cx);
         self.geometry.borrow_mut().runs.push(BodyRun {
             line: self.line,
+            offset: self.offset,
             text: self.text.clone(),
             drawn_len: self.drawn_len,
             layout: styled.layout().clone(),
@@ -429,7 +452,7 @@ impl Element for BodySelectionLayer {
             .filter(|r| r.line < self.doc.line_count())
             .map(|r| {
                 TextSelectionRun::new(r.text.clone(), r.layout.clone(), r.bounds)
-                    .with_document_order(self.doc.line_start(r.line) as u64)
+                    .with_document_order((self.doc.line_start(r.line) + r.offset) as u64)
             })
             .collect();
         self.selection.update_runs(&runs, cx);
