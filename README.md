@@ -14,6 +14,16 @@ The patched copies of gpui-kit crates under `vendor/` stay under their own Apach
 
 Contributions are welcome; commits must be signed off under the Developer Certificate of Origin. See [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
+## Downloads
+
+Each [release](https://github.com/zinne-app/zinne/releases) has the app and the headless CLI for macOS (Apple Silicon, `.dmg`), Windows (x64, `.zip`) and Linux (x64, `.tar.gz`). The builds aren't signed, so the first launch needs one extra step:
+
+- **macOS:** open the `.dmg` and drag Zinne to Applications. If macOS says it can't verify the developer, open System Settings → Privacy & Security and click **Open Anyway**.
+- **Windows:** unzip and run `zinne.exe`. If SmartScreen says "Windows protected your PC", click **More info → Run anyway**.
+- **Linux:** unpack and run `./zinne`. It needs the X11/Wayland and font libraries most desktops already have (`libxkbcommon`, `libxcb`, `fontconfig`, `freetype`).
+
+To build it yourself instead, see below.
+
 ## Running
 
 ```sh
@@ -32,7 +42,7 @@ sudo apt-get install -y pkg-config libxkbcommon-dev libxkbcommon-x11-dev libxcb1
 
 ## Installing on macOS
 
-There are no prebuilt downloads yet: you build the app on your own Mac and install it through a Homebrew tap that lives only on that Mac. The build is for Apple Silicon only and isn't signed with a Developer ID (it's ad-hoc signed). The cask installs the app into `~/Applications`, so no `sudo` is needed, and removes the quarantine flag Homebrew sets, so Gatekeeper doesn't block it.
+To install with Homebrew instead of the `.dmg`, you build the app on your own Mac and install it through a Homebrew tap that lives only on that Mac. The build is for Apple Silicon only and isn't signed with a Developer ID (it's ad-hoc signed). The cask installs the app into `~/Applications`, so no `sudo` is needed, and removes the quarantine flag Homebrew sets, so Gatekeeper doesn't block it.
 
 One-time setup, from a clone of this repository:
 

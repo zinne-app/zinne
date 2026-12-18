@@ -1,0 +1,170 @@
+name: Release
+
+# Push a tag like v0.9.0 to build the app for macOS, Windows and Linux and
+# publish a GitHub Release with the downloads. Run it by hand (Actions → Release
+# → Run workflow) to build the same files as workflow artifacts without
+# publishing anything.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      # actions/checkout can't fetch from a SHA-256 repository yet, so check
+      # out the pushed commit by hand.
+      - name: Check out
+        shell: bash
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          git fetch -q --depth 1 --no-tags origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+      - name: Read the version, and check the tag matches it
+        id: version
+        shell: bash
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          [ -n "$version" ] || { echo "::error::no version in Cargo.toml"; exit 1; }
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::tag $GITHUB_REF_NAME doesn't match the version in Cargo.toml (v$version)"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  macos:
+    needs: version
+    runs-on: macos-latest
+    steps:
+      # actions/checkout can't fetch from a SHA-256 repository yet, so check
+      # out the pushed commit by hand.
+      - name: Check out
+        shell: bash
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          git fetch -q --depth 1 --no-tags origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release
+      - name: Build Zinne.app and the .dmg
+        run: scripts/bundle-macos.sh dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: dist/Zinne-${{ needs.version.outputs.version }}-arm64.dmg
+          if-no-files-found: error
+
+  windows:
+    needs: version
+    runs-on: windows-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      # actions/checkout can't fetch from a SHA-256 repository yet, so check
+      # out the pushed commit by hand.
+      - name: Check out
+        shell: bash
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          git fetch -q --depth 1 --no-tags origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release
+      # As scripts/bundle-windows.sh: crt-static, so no VCRUNTIME140.dll is
+      # needed, and gpui-pre-windows with debug assertions, so its shaders are
+      # compiled at startup by d3dcompiler_47.dll instead of fxc.exe at build.
+      - name: Build zinne.exe and zinne-cli.exe
+        shell: bash
+        run: >
+          cargo build --release -p zinne-app -p zinne-cli
+          --config "target.x86_64-pc-windows-msvc.rustflags=['-C', 'target-feature=+crt-static']"
+          --config 'profile.release.package.gpui-pre-windows.debug-assertions=true'
+      - name: Zip them with the licenses
+        shell: bash
+        run: |
+          dir="Zinne-$VERSION"
+          mkdir -p "stage/$dir" dist
+          cp target/release/zinne.exe target/release/zinne-cli.exe LICENSE-GPL LICENSE-MIT LICENSE-APACHE "stage/$dir/"
+          (cd stage && 7z a -tzip -bso0 "../dist/Zinne-$VERSION-x64-windows.zip" "$dir")
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/Zinne-${{ needs.version.outputs.version }}-x64-windows.zip
+          if-no-files-found: error
+
+  linux:
+    needs: version
+    # Not ubuntu-latest: building on an older Ubuntu lets the binaries run on
+    # distributions with an older glibc.
+    runs-on: ubuntu-24.04
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      # actions/checkout can't fetch from a SHA-256 repository yet, so check
+      # out the pushed commit by hand.
+      - name: Check out
+        shell: bash
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          git fetch -q --depth 1 --no-tags origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release
+      - name: Install Linux packages
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libfontconfig-dev libfreetype-dev
+      - name: Build zinne and zinne-cli
+        run: cargo build --release -p zinne-app -p zinne-cli
+      - name: Pack them with the licenses
+        run: |
+          dir="Zinne-$VERSION"
+          mkdir -p "stage/$dir" dist
+          cp target/release/zinne target/release/zinne-cli LICENSE-GPL LICENSE-MIT LICENSE-APACHE "stage/$dir/"
+          tar -C stage -czf "dist/Zinne-$VERSION-x64-linux.tar.gz" "$dir"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: dist/Zinne-${{ needs.version.outputs.version }}-x64-linux.tar.gz
+          if-no-files-found: error
+
+  release:
+    # Only a pushed tag publishes; a manual run stops at the artifacts.
+    if: github.ref_type == 'tag'
+    needs: [version, macos, windows, linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          ls -l dist
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --verify-tag \
+            --title "Zinne $VERSION" \
+            --generate-notes
