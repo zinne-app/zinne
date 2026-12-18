@@ -1,3 +1,6 @@
+// Modified for Zinne: a menu row's shortcut takes the row's text colour while
+// the row is highlighted. The change is marked "Zinne patch"; see vendor/README.md.
+
 use crate::ThemeStyled as _;
 use crate::actions::{Cancel, Confirm, SelectDown, SelectUp};
 use crate::actions::{SelectLeft, SelectRight};

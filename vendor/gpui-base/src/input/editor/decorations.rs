@@ -1,3 +1,6 @@
+// Modified for Zinne: adds `InputState::set_text_decorations` for single-line
+// inputs. The change is marked "Zinne patch"; see vendor/README.md.
+
 use crate::input::{EditorMode, InputMode};
 use std::{collections::BTreeMap, ops::Range};
 

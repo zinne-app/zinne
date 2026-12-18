@@ -1,3 +1,6 @@
+// Modified for Zinne: adds `InputModeExtras`, so a single-line input can hold
+// text decorations. The changes are marked "Zinne patch"; see vendor/README.md.
+
 //! Compile-time input modes.
 //!
 //! The three input states are one engine seen through a mode marker, one per
