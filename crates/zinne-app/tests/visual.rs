@@ -444,6 +444,7 @@ mod mac {
             && std::env::var_os("ZINNE_DOCS_SHOTS").is_some()
         {
             let path = root.join(format!("docs/mockups/screenshots/{docs}.png"));
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
             img.save(&path).unwrap();
             println!("  {}", path.canonicalize().unwrap().display());
         }
