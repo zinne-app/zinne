@@ -526,3 +526,36 @@ fn palette_routes_sidebar_commands(cx: &mut TestAppContext) {
         .read_with(s.vcx, |m, _| find_requests(&m.ws, "", 100).len());
     assert_eq!(after, before + 1);
 }
+
+#[gpui_kit::test]
+fn palette_toggles_word_wrap(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    let shell = s.shell.clone();
+    let body = s
+        .vcx
+        .update(|_, cx| shell.read(cx).response_dock().read(cx).body_view().clone());
+    let wraps = |s: &mut Setup| body.read_with(s.vcx, |b, _| b.wraps());
+    let saved = |s: &mut Setup| {
+        s.model
+            .read_with(s.vcx, |m, _| m.ws.settings().wrap_response)
+    };
+    assert!(!wraps(&mut s) && !saved(&mut s));
+
+    press(&mut s, CommandId::CommandPalette);
+    s.vcx.simulate_input("Toggle Word Wrap");
+    s.vcx.run_until_parked();
+    let top = rows(&mut s)[0].clone();
+    assert_eq!(top.id, CommandId::ToggleWordWrap);
+    assert!(top.enabled, "available with no response shown");
+    s.vcx.simulate_keystrokes("enter");
+    s.vcx.run_until_parked();
+    assert!(saved(&mut s), "the setting is on");
+    assert!(wraps(&mut s), "the body follows the setting");
+
+    press(&mut s, CommandId::CommandPalette);
+    s.vcx.simulate_input("Toggle Word Wrap");
+    s.vcx.run_until_parked();
+    s.vcx.simulate_keystrokes("enter");
+    s.vcx.run_until_parked();
+    assert!(!saved(&mut s) && !wraps(&mut s));
+}

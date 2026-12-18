@@ -257,9 +257,16 @@ impl ResponseDock {
         let focus = cx.focus_handle();
         let leave_to = focus.clone();
         let console = cx.new(|cx| ConsoleView::new(leave_to, window, cx));
+        // The body wraps as the settings say, in either mode.
+        let wrap = model.read(cx).ws.settings().wrap_response;
+        body.update(cx, |b, cx| b.set_wrap(wrap, cx));
+        let follow_wrap = cx.observe(&model, |this: &mut Self, model, cx| {
+            let wrap = model.read(cx).ws.settings().wrap_response;
+            this.body.update(cx, |b, cx| b.set_wrap(wrap, cx));
+        });
         let subscriptions = match mode {
-            DockMode::Docked => vec![cx.observe(&model, |this, _, cx| this.sync(cx))],
-            DockMode::Detached => Vec::new(),
+            DockMode::Docked => vec![follow_wrap, cx.observe(&model, |this, _, cx| this.sync(cx))],
+            DockMode::Detached => vec![follow_wrap],
         };
         let mut dock = ResponseDock {
             model,

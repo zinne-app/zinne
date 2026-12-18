@@ -80,6 +80,7 @@ On Linux, Ctrl replaces ⌘. Every command, including those without a key, is in
 | Next / Previous Tab | `ctrl-tab` / `ctrl-shift-tab` | `ctrl-tab` / `ctrl-shift-tab` |
 | Open Collection… | `cmd-o` | `ctrl-o` |
 | Find in Response Body (response body focused) | `cmd-f` | `ctrl-f` |
+| Toggle Word Wrap (response body focused; any time from the palette) | `alt-z` | `alt-z` |
 | Find Request | `cmd-p` | `ctrl-p` |
 | Command Palette | `cmd-shift-p` | `ctrl-shift-p` |
 | Toggle Sidebar | `cmd-b` | `ctrl-b` |

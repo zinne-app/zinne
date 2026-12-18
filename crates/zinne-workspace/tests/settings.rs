@@ -258,6 +258,24 @@ fn history_path_rules() {
 }
 
 #[test]
+fn wrap_response_round_trips() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("settings.toml");
+    let mut s = Settings::default();
+    assert!(!s.wrap_response);
+    s.save(&path).unwrap();
+    assert!(!Settings::load(&path).unwrap().wrap_response);
+    s.wrap_response = true;
+    s.save(&path).unwrap();
+    assert!(
+        fs::read_to_string(&path)
+            .unwrap()
+            .contains("wrap_response = true")
+    );
+    assert!(Settings::load(&path).unwrap().wrap_response);
+}
+
+#[test]
 fn history_visible_round_trips() {
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("settings.toml");

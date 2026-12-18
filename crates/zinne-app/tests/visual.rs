@@ -1075,7 +1075,10 @@ mod mac {
                 "scrolled sideways: {scrolled:?}"
             );
             shot(&mut s, &format!("body-wrap-scrolled-{name}"), None);
-            click(&mut s, "body-wrap-button");
+            // ⌥Z with the body focused runs Toggle Word Wrap, which is saved.
+            s.cx.simulate_click(s.window, rows.center(), Modifiers::none());
+            keys(&mut s, "alt-z");
+            assert!(s.cx.update(|cx| model.read(cx).ws.settings().wrap_response));
             settle(&mut s);
             settle(&mut s);
             let wrap = find(&mut s, "body-save").expect("save").bounds();

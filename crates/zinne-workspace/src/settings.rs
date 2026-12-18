@@ -96,6 +96,8 @@ pub struct Settings {
     pub sidebar_visible: bool,
     /// The left column shows Recent rather than the collection tree.
     pub history_visible: bool,
+    /// The response body wraps long lines instead of scrolling sideways.
+    pub wrap_response: bool,
     /// Most recent first. Stored as strings, so a non-UTF-8 path is saved
     /// lossily (invalid bytes become U+FFFD).
     pub recent_collections: Vec<PathBuf>,
@@ -110,6 +112,7 @@ impl Default for Settings {
             dock: DockSide::Right,
             sidebar_visible: true,
             history_visible: false,
+            wrap_response: false,
             recent_collections: Vec::new(),
             http: HttpPrefs::default(),
             scripts: ScriptPrefs::default(),
@@ -125,6 +128,7 @@ struct FileSettings {
     dock: DockSide,
     sidebar_visible: bool,
     history_visible: bool,
+    wrap_response: bool,
     recent_collections: Vec<String>,
     http: FileHttp,
     /// Only values that differ from the defaults are written (R10).
@@ -193,6 +197,7 @@ impl From<&Settings> for FileSettings {
             dock: s.dock,
             sidebar_visible: s.sidebar_visible,
             history_visible: s.history_visible,
+            wrap_response: s.wrap_response,
             recent_collections: s.recent_collections.iter().map(|p| lossy(p)).collect(),
             http: FileHttp::from(&s.http),
             scripts: FileScripts::from(&s.scripts),
@@ -223,6 +228,7 @@ impl From<FileSettings> for Settings {
             dock: f.dock,
             sidebar_visible: f.sidebar_visible,
             history_visible: f.history_visible,
+            wrap_response: f.wrap_response,
             recent_collections: f
                 .recent_collections
                 .into_iter()
@@ -382,6 +388,7 @@ impl Schema for SettingsSchema {
                     | "dock"
                     | "sidebar_visible"
                     | "history_visible"
+                    | "wrap_response"
                     | "recent_collections"
                     | "http"
                     | "scripts"
@@ -405,6 +412,7 @@ impl Schema for SettingsSchema {
             ([], "dock") => item.as_str() == Some("right"),
             ([], "sidebar_visible") => item.as_bool() == Some(true),
             ([], "history_visible") => item.as_bool() == Some(false),
+            ([], "wrap_response") => item.as_bool() == Some(false),
             ([], "recent_collections") => item.as_array().is_some_and(|a| a.is_empty()),
             (["http"], "timeout_ms") => item.as_integer() == Some(DEFAULT_TIMEOUT_MS as i64),
             (["http"], "proxy") => item.as_str() == Some("system"),

@@ -19,9 +19,7 @@ use gpui_kit::component::button::Button;
 use gpui_kit::component::highlighter::HighlightTheme;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{
-    ActiveTheme as _, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
-};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, FocusHandle, Focusable,
     HighlightStyle, Hsla, Image, ImageFormat, InteractiveElement as _, IntoElement, KeyBinding,
@@ -125,7 +123,7 @@ fn slice_highlights(
         .collect()
 }
 
-actions!(rc, [SelectAllBody, CopySelection, ToggleWrap]);
+actions!(rc, [SelectAllBody, CopySelection]);
 
 /// The body's own keys, for its key context `ResponseBody`. A field inside
 /// it (search, filter) keeps its own ⌘A.
@@ -137,7 +135,6 @@ pub fn key_bindings() -> Vec<KeyBinding> {
     };
     vec![
         KeyBinding::new(all, SelectAllBody, Some(CONTEXT)),
-        KeyBinding::new("alt-z", ToggleWrap, Some(CONTEXT)),
         // The window's own copy trims the text, which would cut the
         // indentation off a block of JSON.
         KeyBinding::new(copy, CopySelection, Some(CONTEXT)),
@@ -377,7 +374,7 @@ impl BodyView {
     }
 
     /// Wrap long lines, or lay them out on one row each, keeping the top
-    /// line in view.
+    /// line in view. The app sets it from the `wrap_response` setting.
     pub fn set_wrap(&mut self, wrap: bool, cx: &mut Context<Self>) {
         if self.wrap == wrap {
             return;
@@ -397,10 +394,6 @@ impl BodyView {
         }
         self.reveal = Some((line, 0, ScrollStrategy::Top));
         cx.notify();
-    }
-
-    fn toggle_wrap(&mut self, _: &ToggleWrap, _: &mut Window, cx: &mut Context<Self>) {
-        self.set_wrap(!self.wrap, cx);
     }
 
     /// The wrapped rows, while wrapping, if they are for the shown doc.
@@ -997,17 +990,6 @@ impl BodyView {
             .child(div().flex_1())
             .when(lines, |el| {
                 el.child(
-                    div().id("body-wrap").test_support().child(
-                        Button::new("body-wrap-button")
-                            .label("Wrap")
-                            .small()
-                            .selected(self.wrap)
-                            .toggled(self.wrap)
-                            .tooltip("Wrap long lines (⌥Z)")
-                            .on_click(cx.listener(|this, _, _, cx| this.set_wrap(!this.wrap, cx))),
-                    ),
-                )
-                .child(
                     div().id("body-copy").test_support().child(
                         Button::new("body-copy-button")
                             .label("Copy")
@@ -1222,7 +1204,6 @@ impl Render for BodyView {
             .on_action(cx.listener(Self::find))
             .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(Self::copy_selection))
-            .on_action(cx.listener(Self::toggle_wrap))
             .when(toolbar, |el| el.child(self.render_toolbar(cx)))
             .child(div().flex_1().min_h_0().child(content))
     }

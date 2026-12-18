@@ -59,11 +59,12 @@ pub enum CommandId {
     ClearAllHistory,
     RunCollection,
     RunFolder,
+    ToggleWordWrap,
     Quit,
 }
 
 impl CommandId {
-    pub const ALL: [CommandId; 55] = [
+    pub const ALL: [CommandId; 56] = [
         CommandId::Send,
         CommandId::Cancel,
         CommandId::Save,
@@ -118,6 +119,7 @@ impl CommandId {
         CommandId::ClearAllHistory,
         CommandId::RunCollection,
         CommandId::RunFolder,
+        CommandId::ToggleWordWrap,
         CommandId::Quit,
     ];
 }
@@ -285,6 +287,13 @@ pub const COMMANDS: &[CommandInfo] = &[
         "Find in Response Body",
         Some("cmd-f"),
         Some("ctrl-f"),
+        Some("ResponseBody"),
+    ),
+    cmd(
+        CommandId::ToggleWordWrap,
+        "Toggle Word Wrap",
+        Some("alt-z"),
+        Some("alt-z"),
         Some("ResponseBody"),
     ),
     cmd(

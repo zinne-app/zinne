@@ -1810,14 +1810,11 @@ fn wrap_splits_long_lines_into_rows(cx: &mut TestAppContext) {
     let (view, vcx) = body_window(cx);
     let long = "abcdefghij".repeat(150);
     show_body(&view, vcx, &format!("short\n{long}\nend\n"), "text/plain");
-    assert!(exists(vcx, "body-wrap"));
+    // Wrap is a command and a setting, not a toolbar button.
+    assert!(!exists(vcx, "body-wrap"));
     assert!(!view.read_with(vcx, |v, _| v.wraps()));
 
-    vcx.update(|window, cx| {
-        use gpui_kit::Focusable as _;
-        view.read(cx).focus_handle(cx).focus(window, cx)
-    });
-    vcx.simulate_keystrokes("alt-z");
+    view.update(vcx, |v, cx| v.set_wrap(true, cx));
     vcx.run_until_parked();
     assert!(view.read_with(vcx, |v, _| v.wraps()));
     // Width settles over a frame; then the long line spans several rows.
@@ -1850,7 +1847,7 @@ fn wrap_splits_long_lines_into_rows(cx: &mut TestAppContext) {
     let expected = format!("{}{}", middle[0], &middle[1][..2]);
     assert_eq!(selected(vcx), expected);
 
-    vcx.simulate_keystrokes("alt-z");
+    view.update(vcx, |v, cx| v.set_wrap(false, cx));
     vcx.run_until_parked();
     assert_eq!(labels(vcx, "body-row"), vec!["short", long.as_str(), "end"]);
 }

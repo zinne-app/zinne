@@ -38,7 +38,7 @@ use crate::actions::{
     OpenCollection, PrevTab, Quit, ReloadFromDisk, RenameEnvironment, RevealInSidebar,
     RunCollection, RunFolder, Save, SaveAs, Send, ShowConsole, ShowCookies, ShowRequestHistory,
     SwitchEnvironment, ThemeFrappe, ThemeLatte, ThemeMacchiato, ThemeMocha, ThemeSystem,
-    ToggleDockSide, ToggleHistory, ToggleSidebar, UpdateFromOpenApi,
+    ToggleDockSide, ToggleHistory, ToggleSidebar, ToggleWordWrap, UpdateFromOpenApi,
 };
 use crate::cookies::{CookiesView, clear_cookies};
 use crate::curl::{CurlDialog, copy_as_curl};
@@ -1196,6 +1196,18 @@ impl Shell {
         self.update_settings(window, cx, |s| s.sidebar_visible = show);
     }
 
+    /// Wrap long lines in every response body, or scroll them sideways; the
+    /// choice is saved.
+    fn toggle_word_wrap(
+        &mut self,
+        _: &ToggleWordWrap,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let wrap = !self.model.read(cx).ws.settings().wrap_response;
+        self.update_settings(window, cx, |s| s.wrap_response = wrap);
+    }
+
     /// Switch the left column between the collection tree and Recent. With
     /// the column hidden, show it on Recent.
     fn toggle_history(&mut self, _: &ToggleHistory, window: &mut Window, cx: &mut Context<Self>) {
@@ -1571,6 +1583,7 @@ impl Render for Shell {
             .text_color(foreground)
             .on_action(cx.listener(Self::toggle_sidebar))
             .on_action(cx.listener(Self::toggle_history))
+            .on_action(cx.listener(Self::toggle_word_wrap))
             .on_action(cx.listener(Self::clear_all_history))
             .on_action(cx.listener(Self::toggle_dock_side))
             .on_action(cx.listener(Self::send))

@@ -161,6 +161,7 @@ pub fn applies(id: CommandId, s: &Situation) -> bool {
         | CommandPalette
         | ToggleSidebar
         | ToggleHistory
+        | ToggleWordWrap
         | ClearAllHistory
         | ToggleDockSide
         | NewCollection
