@@ -414,7 +414,7 @@ fn save_draft_as(cx: &mut TestAppContext) {
         })
     });
     s.vcx.update(|window, cx| window.render_frame(cx));
-    s.vcx.simulate_keystrokes("cmd-a");
+    s.vcx.simulate_keystrokes("secondary-a");
     s.vcx.simulate_input("Create user!");
     s.vcx.simulate_keystrokes("enter");
     s.vcx.run_until_parked();
@@ -440,7 +440,7 @@ fn save_draft_as(cx: &mut TestAppContext) {
         })
     });
     s.vcx.update(|window, cx| window.render_frame(cx));
-    s.vcx.simulate_keystrokes("cmd-a");
+    s.vcx.simulate_keystrokes("secondary-a");
     s.vcx.simulate_input("List");
     s.vcx.simulate_keystrokes("enter");
     s.vcx.run_until_parked();

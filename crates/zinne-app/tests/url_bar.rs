@@ -125,7 +125,7 @@ fn open_tab(s: &mut Setup, path: &str) -> TabId {
 
 /// Focus the URL field (⌘L), select everything and type `text`.
 fn type_url(s: &mut Setup, text: &str) {
-    s.vcx.simulate_keystrokes("cmd-l cmd-a");
+    s.vcx.simulate_keystrokes("secondary-l secondary-a");
     s.vcx.simulate_input(text);
     s.vcx.run_until_parked();
 }
@@ -287,7 +287,7 @@ fn cmd_enter_sends_and_result_arrives(cx: &mut TestAppContext) {
     let t = open_tab(&mut s, "users/list.toml");
     assert!(exists(&mut s, "send"));
     type_url(&mut s, "{{baseUrl}}/slow/200");
-    s.vcx.simulate_keystrokes("cmd-enter");
+    s.vcx.simulate_keystrokes("secondary-enter");
     assert!(matches!(run_state(&mut s, t), RunState::Running { .. }));
     // Send turns into Cancel while the request runs.
     assert!(exists(&mut s, "cancel"));
@@ -306,7 +306,7 @@ fn escape_cancels_running_request(cx: &mut TestAppContext) {
     let mut s = open(cx, true);
     let t = open_tab(&mut s, "users/list.toml");
     type_url(&mut s, "{{baseUrl}}/slow/5000");
-    s.vcx.simulate_keystrokes("cmd-enter");
+    s.vcx.simulate_keystrokes("secondary-enter");
     assert!(matches!(run_state(&mut s, t), RunState::Running { .. }));
 
     let sent = Instant::now();
@@ -324,7 +324,7 @@ fn captures_saved_off_thread_and_failures_reported(cx: &mut TestAppContext) {
     let (events, _sub) = record_events(&mut s);
     let state = s.dir.path().join(".local/state.toml");
     let t = open_tab(&mut s, "auth/login.toml");
-    s.vcx.simulate_keystrokes("cmd-enter");
+    s.vcx.simulate_keystrokes("secondary-enter");
     wait_done(&mut s, t, Duration::from_secs(10));
     // The capture lands in memory at once and on disk off the UI thread.
     let start = Instant::now();
@@ -340,7 +340,7 @@ fn captures_saved_off_thread_and_failures_reported(cx: &mut TestAppContext) {
 
     // A state file that can't be written over is reported.
     fs::write(&state, "not = [valid").unwrap();
-    s.vcx.simulate_keystrokes("cmd-enter");
+    s.vcx.simulate_keystrokes("secondary-enter");
     wait_done(&mut s, t, Duration::from_secs(10));
     let start = Instant::now();
     while events.borrow().is_empty() {
@@ -362,7 +362,7 @@ fn close_dirty_tab_prompts(cx: &mut TestAppContext) {
     let mut s = open(cx, false);
     let t = open_tab(&mut s, "users/list.toml");
     type_url(&mut s, "{{baseUrl}}/people");
-    s.vcx.simulate_keystrokes("cmd-w");
+    s.vcx.simulate_keystrokes("secondary-w");
     s.vcx.run_until_parked();
     assert_eq!(
         label(&mut s, "close-tab-title").as_deref(),
@@ -388,7 +388,7 @@ fn close_dirty_tab_prompts(cx: &mut TestAppContext) {
     );
 
     // Don't Save closes it and leaves the file alone.
-    s.vcx.simulate_keystrokes("cmd-w");
+    s.vcx.simulate_keystrokes("secondary-w");
     s.vcx.run_until_parked();
     wait_still(&mut s, "close-discard");
     s.vcx.update(|window, cx| window.click("close-discard", cx));
@@ -400,7 +400,7 @@ fn close_dirty_tab_prompts(cx: &mut TestAppContext) {
 
     // A clean tab closes without asking.
     let me = open_tab(&mut s, "auth/me.toml");
-    s.vcx.simulate_keystrokes("cmd-w");
+    s.vcx.simulate_keystrokes("secondary-w");
     s.vcx.run_until_parked();
     assert!(label(&mut s, "close-tab-message").is_none());
     assert!(s.model.read_with(s.vcx, |m, _| m.ws.tab(me).is_none()));
@@ -412,7 +412,7 @@ fn close_with_save_writes_off_thread_then_closes(cx: &mut TestAppContext) {
     let (events, _sub) = record_events(&mut s);
     let t = open_tab(&mut s, "users/list.toml");
     type_url(&mut s, "{{baseUrl}}/people");
-    s.vcx.simulate_keystrokes("cmd-w");
+    s.vcx.simulate_keystrokes("secondary-w");
     s.vcx.run_until_parked();
     // Enter picks Save.
     s.vcx.simulate_keystrokes("enter");
@@ -435,7 +435,7 @@ fn close_unsaved_draft_with_save_keeps_it_open(cx: &mut TestAppContext) {
     });
     s.vcx.run_until_parked();
     type_url(&mut s, "https://example.com");
-    s.vcx.simulate_keystrokes("cmd-w");
+    s.vcx.simulate_keystrokes("secondary-w");
     s.vcx.run_until_parked();
     wait_still(&mut s, "close-save");
     s.vcx.update(|window, cx| window.click("close-save", cx));
@@ -526,7 +526,7 @@ fn captured_value_of_a_secret_name_shows_masked(cx: &mut TestAppContext) {
     s.model
         .update(s.vcx, |m, _| m.ws.reload_collection(c).unwrap());
     let t = open_tab(&mut s, "auth/login.toml");
-    s.vcx.simulate_keystrokes("cmd-enter");
+    s.vcx.simulate_keystrokes("secondary-enter");
     wait_done(&mut s, t, Duration::from_secs(10));
     open_tab(&mut s, "users/list.toml");
     type_url(&mut s, "{{baseUrl}}/t/{{token}}");
@@ -696,7 +696,7 @@ fn send_without_a_runtime_is_reported(cx: &mut TestAppContext) {
     let mut s = open(cx, false);
     let (events, _sub) = record_events(&mut s);
     let t = open_tab(&mut s, "users/list.toml");
-    s.vcx.simulate_keystrokes("cmd-enter");
+    s.vcx.simulate_keystrokes("secondary-enter");
     s.vcx.run_until_parked();
     assert_eq!(
         *events.borrow(),

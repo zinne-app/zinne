@@ -750,7 +750,7 @@ fn options(s: &mut Setup, t: TabId) -> zinne_workspace::runner::RunOptions {
 /// Click into the field `id`, select all and type `text` (empty: delete).
 fn type_into(s: &mut Setup, id: &'static str, text: &str) {
     click(s, id);
-    s.vcx.simulate_keystrokes("cmd-a");
+    s.vcx.simulate_keystrokes("secondary-a");
     if text.is_empty() {
         s.vcx.simulate_keystrokes("backspace");
     } else {

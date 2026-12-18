@@ -1439,7 +1439,7 @@ fn drag_selects_across_rows(cx: &mut TestAppContext) {
     let (from, to) = (at(vcx, 0, 0.1, 5.), at(vcx, 1, 3.1, 5.));
     drag(vcx, from, to);
     assert_eq!(selected(vcx), "alpha\nbra");
-    vcx.simulate_keystrokes("cmd-c");
+    vcx.simulate_keystrokes("secondary-c");
     let copied = vcx.read_from_clipboard().and_then(|c| c.text());
     assert_eq!(copied.as_deref(), Some("alpha\nbra"));
 }
@@ -1607,7 +1607,7 @@ fn select_all_copies_whole_body(cx: &mut TestAppContext) {
     let text: String = (0..10_000).map(|i| format!("line {i}\n")).collect();
     show_body(&view, vcx, &text, "text/plain");
     focus_body(&view, vcx);
-    vcx.simulate_keystrokes("cmd-a cmd-c");
+    vcx.simulate_keystrokes("secondary-a secondary-c");
     let copied = vcx
         .read_from_clipboard()
         .and_then(|c| c.text())
@@ -1626,7 +1626,7 @@ fn drag_after_select_all_replaces_it(cx: &mut TestAppContext) {
     let (view, vcx) = body_window(cx);
     show_body(&view, vcx, "alpha\nbravo\n", "text/plain");
     focus_body(&view, vcx);
-    vcx.simulate_keystrokes("cmd-a");
+    vcx.simulate_keystrokes("secondary-a");
     let (from, to) = (at(vcx, 0, 0.1, 5.), at(vcx, 0, 2.9, 5.));
     drag(vcx, from, to);
     assert_eq!(selected(vcx), "alp");
@@ -1643,9 +1643,9 @@ fn select_all_in_search_field_stays_in_the_field(cx: &mut TestAppContext) {
     let (from, to) = (at(vcx, 0, 0.1, 5.), at(vcx, 0, 2.9, 5.));
     drag(vcx, from, to);
     focus_body(&view, vcx);
-    vcx.simulate_keystrokes("cmd-f");
+    vcx.simulate_keystrokes("secondary-f");
     vcx.simulate_input("abc");
-    vcx.simulate_keystrokes("cmd-a");
+    vcx.simulate_keystrokes("secondary-a");
     vcx.simulate_input("x");
     vcx.run_until_parked();
     assert_ne!(
@@ -1667,7 +1667,7 @@ fn copy_keeps_leading_indentation(cx: &mut TestAppContext) {
     // Rows 1 and 2 are `  "a": 1,` and `  "b": 2`.
     let (from, to) = (at(vcx, 1, 0.01, 9.), at(vcx, 2, 7.99, 8.));
     drag(vcx, from, to);
-    vcx.simulate_keystrokes("cmd-c");
+    vcx.simulate_keystrokes("secondary-c");
     let copied = vcx.read_from_clipboard().and_then(|c| c.text());
     assert_eq!(copied.as_deref(), Some("  \"a\": 1,\n  \"b\": 2"));
 }
@@ -1752,7 +1752,7 @@ fn drag_from_the_gutter_selects_whole_lines_without_numbers(cx: &mut TestAppCont
     let to = at(vcx, 1, 2.9, 5.);
     drag(vcx, from, to);
     assert_eq!(selected(vcx), "alpha\nbra");
-    vcx.simulate_keystrokes("cmd-c");
+    vcx.simulate_keystrokes("secondary-c");
     let copied = vcx.read_from_clipboard().and_then(|c| c.text());
     assert_eq!(copied.as_deref(), Some("alpha\nbra"));
 }

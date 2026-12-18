@@ -233,7 +233,7 @@ fn type_value(s: &mut Setup, ix: usize, text: &str) {
     // Focus changes (and so blurs) are noticed when the window draws.
     s.vcx.update(|window, cx| window.render_frame(cx));
     s.vcx.run_until_parked();
-    s.vcx.simulate_keystrokes("cmd-a");
+    s.vcx.simulate_keystrokes("secondary-a");
     s.vcx.simulate_input(text);
     s.vcx.run_until_parked();
 }
@@ -1117,7 +1117,7 @@ fn add_taken_shows_note_and_keeps_field(cx: &mut TestAppContext) {
     let envs = fs::read_dir(s.dir.path().join("environments")).unwrap();
     assert_eq!(envs.count(), 2);
     // Typing clears nothing until the next try, which shows its own error.
-    s.vcx.simulate_keystrokes("cmd-a");
+    s.vcx.simulate_keystrokes("secondary-a");
     s.vcx.simulate_input("  ");
     enter(&mut s);
     assert_eq!(name_error(&mut s).as_deref(), Some("Enter a name."));
@@ -1167,7 +1167,7 @@ fn done_commits_valid_name_and_keeps_invalid(cx: &mut TestAppContext) {
     );
     assert_eq!(label(&mut s, "notification-message"), None);
     // Fixed, Done commits it and closes.
-    s.vcx.simulate_keystrokes("cmd-a");
+    s.vcx.simulate_keystrokes("secondary-a");
     s.vcx.simulate_input("prod");
     s.vcx.run_until_parked();
     click(&mut s, "dialog-done");

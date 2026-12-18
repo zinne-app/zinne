@@ -6,7 +6,6 @@ members = ["crates/zinne-core", "crates/zinne-http", "crates/zinne-runner", "cra
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/zinne-app/zinne"
-homepage = "https://github.com/zinne-app/zinne"
 version = "0.8.0"
 
 [workspace.dependencies]

@@ -403,7 +403,7 @@ fn palette_selects_top_row_or_nothing(cx: &mut TestAppContext) {
     // gpui-kit alone would keep a row picked from the previous list.
     let mut disabled_tops = 0;
     for letter in 'a'..='z' {
-        s.vcx.simulate_keystrokes("cmd-a backspace");
+        s.vcx.simulate_keystrokes("secondary-a backspace");
         typed(&mut s, &letter.to_string());
         let rows = rows(&mut s);
         let Some(top) = rows.first() else { continue };
@@ -419,7 +419,7 @@ fn palette_selects_top_row_or_nothing(cx: &mut TestAppContext) {
     );
 
     // A disabled top match: Enter does nothing.
-    s.vcx.simulate_keystrokes("cmd-a backspace");
+    s.vcx.simulate_keystrokes("secondary-a backspace");
     typed(&mut s, "Send Request");
     let top = rows(&mut s)[0].clone();
     assert_eq!((top.id, top.enabled), (CommandId::Send, false));

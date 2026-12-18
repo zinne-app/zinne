@@ -741,7 +741,7 @@ mod mac {
             let t = open_request(&mut s, "users/list.toml");
             edit_and_focus(&mut s, t);
             let before = shot(&mut s, &format!("docs-close-tab-before-{name}"), None);
-            keys(&mut s, "cmd-w");
+            keys(&mut s, "secondary-w");
             rest(&mut s);
             let after = shot(
                 &mut s,
@@ -760,7 +760,7 @@ mod mac {
             let mut s = open((choice, appearance), |_| {});
             let t = open_request(&mut s, "users/list.toml");
             edit_and_focus(&mut s, t);
-            keys(&mut s, "cmd-q");
+            keys(&mut s, "secondary-q");
             rest(&mut s);
             assert!(
                 find(&mut s, "quit-discard").is_some(),
@@ -982,7 +982,7 @@ mod mac {
             // Focus the body, then search, so a match sits under the selection.
             let r3 = row(&mut s, 3);
             s.cx.simulate_click(s.window, r3.center(), Modifiers::none());
-            keys(&mut s, "cmd-f");
+            keys(&mut s, "secondary-f");
             s.cx.simulate_input(s.window, "path");
             settle(&mut s);
             let (r1, r2) = (row(&mut s, 1), row(&mut s, 2));
@@ -1015,14 +1015,14 @@ mod mac {
                 differ > 100,
                 "row 1 shows the selection ({differ} px changed)"
             );
-            keys(&mut s, "cmd-c");
+            keys(&mut s, "secondary-c");
             let copied =
                 s.cx.read_from_clipboard()
                     .and_then(|c| c.text())
                     .unwrap_or_default();
             println!("  copied: {copied:?}");
             assert!(copied.starts_with("  \"path\""), "{copied:?}");
-            keys(&mut s, "cmd-a");
+            keys(&mut s, "secondary-a");
             shot(&mut s, &format!("body-select-all-{name}"), None);
         }
     }
