@@ -33,14 +33,13 @@ There are no prebuilt downloads yet: you build the app on your own Mac and insta
 One-time setup, from a clone of this repository:
 
 ```sh
-export ZINNE_TAP_DIR=~/homebrew-zinne     # where the tap's git repo goes (any empty or missing folder)
 scripts/release-local.sh                  # builds dist/Zinne-<version>-arm64.dmg, creates the tap
-brew tap zinne-app/zinne "$ZINNE_TAP_DIR"
-brew trust --cask zinne-app/zinne/zinne      # Homebrew 7 refuses casks from untrusted taps
+brew tap zinne-app/zinne ~/homebrew-zinne
+brew trust --cask zinne-app/zinne/zinne   # Homebrew 7 refuses casks from untrusted taps
 brew install --cask zinne
 ```
 
-`release-local.sh` ends by printing the next command to run, so you can follow it instead of the last three lines.
+The tap is a git repository in `~/homebrew-zinne`; set `ZINNE_TAP_DIR` to keep it somewhere else, and use that folder in `brew tap`. `release-local.sh` ends by printing the next command to run, so you can follow it instead of the last three lines.
 
 The cask also links the `zinne` command and the headless [`zinne-cli`](#headless-cli) into Homebrew's `bin`; both live inside `Zinne.app`. `brew uninstall --cask zinne` removes the app and both commands. An existing cask gets the `zinne-cli` line added on the next release. `brew uninstall --zap --cask zinne` also deletes `~/.config/zinne` (settings) and `~/.local/share/zinne` (history).
 
@@ -49,7 +48,7 @@ An app opened from Finder, the Dock or Spotlight doesn't get your shell's enviro
 ### Releasing
 
 1. Bump `version` in the root `Cargo.toml`. Homebrew won't upgrade to a version it already has.
-2. Run `scripts/release-local.sh`. It refuses a version already in the cask, or a tap with uncommitted changes, before it builds anything. `--force` overwrites the cask's current version. `ZINNE_TAP_DIR` says where the tap is; set it to the same folder each time (when unset, the scripts use the maintainer's own location). It commits the cask in the tap and never pushes.
+2. Run `scripts/release-local.sh`. It refuses a version already in the cask, or a tap with uncommitted changes, before it builds anything. `--force` overwrites the cask's current version. `ZINNE_TAP_DIR` points it at another tap (default `~/homebrew-zinne`). It commits the cask in the tap and never pushes.
 3. Run `brew upgrade --cask zinne`. Homebrew warns that "zinne's signer changed so macOS may prompt at next launch". Every ad-hoc build has a new signature, and the app still opens.
 
 Keep the `.dmg` the cask points to in `dist/` until you've installed or upgraded. Older ones can be deleted.
