@@ -3,6 +3,8 @@ name = "zinne-cli"
 version.workspace = true
 edition.workspace = true
 license = "GPL-3.0-or-later"
+repository.workspace = true
+homepage.workspace = true
 description = "Run Zinne collections headless, for CI"
 
 [[bin]]
