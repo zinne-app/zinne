@@ -10,6 +10,8 @@ The library crates (every other crate under `crates/`) are licensed under either
 
 The patched copies of gpui-kit crates under `vendor/` stay under their own Apache-2.0 license; see [`vendor/README.md`](vendor/README.md).
 
+Contributions are welcome; commits must be signed off under the Developer Certificate of Origin. See [`CONTRIBUTING.md`](CONTRIBUTING.md).
+
 ## Running
 
 ```sh
