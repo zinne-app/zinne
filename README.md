@@ -42,32 +42,28 @@ sudo apt-get install -y pkg-config libxkbcommon-dev libxkbcommon-x11-dev libxcb1
 
 ## Installing on macOS
 
-To install with Homebrew instead of the `.dmg`, you build the app on your own Mac and install it through a Homebrew tap that lives only on that Mac. The build is for Apple Silicon only and isn't signed with a Developer ID (it's ad-hoc signed). The cask installs the app into `~/Applications`, so no `sudo` is needed, and removes the quarantine flag Homebrew sets, so Gatekeeper doesn't block it.
-
-One-time setup, from a clone of this repository:
+With Homebrew, on an Apple Silicon Mac:
 
 ```sh
-scripts/release-local.sh                  # builds dist/Zinne-<version>-arm64.dmg, creates the tap
-brew tap zinne-app/zinne ~/homebrew-zinne
+brew tap zinne-app/zinne
 brew trust --cask zinne-app/zinne/zinne   # Homebrew 7 refuses casks from untrusted taps
 brew install --cask zinne
 ```
 
-The tap is a git repository in `~/homebrew-zinne`; set `ZINNE_TAP_DIR` to keep it somewhere else, and use that folder in `brew tap`. `release-local.sh` ends by printing the next command to run, so you can follow it instead of the last three lines.
+The cask downloads the `.dmg` from the latest [release](https://github.com/zinne-app/zinne/releases). The app isn't signed with a Developer ID (it's ad-hoc signed), so the cask removes the quarantine flag Homebrew sets, and Gatekeeper doesn't block it. It installs the app into `~/Applications`, so no `sudo` is needed. `brew upgrade --cask zinne` updates it once a new release is in the tap.
 
-The cask also links the `zinne` command and the headless [`zinne-cli`](#headless-cli) into Homebrew's `bin`; both live inside `Zinne.app`. `brew uninstall --cask zinne` removes the app and both commands. An existing cask gets the `zinne-cli` line added on the next release. `brew uninstall --zap --cask zinne` also deletes `~/.config/zinne` (settings) and `~/.local/share/zinne` (history).
+The cask also links the `zinne` command and the headless [`zinne-cli`](#headless-cli) into Homebrew's `bin`; both live inside `Zinne.app`. `brew uninstall --cask zinne` removes the app and both commands. `brew uninstall --zap --cask zinne` also deletes `~/.config/zinne` (settings) and `~/.local/share/zinne` (history).
 
 An app opened from Finder, the Dock or Spotlight doesn't get your shell's environment variables. `ZINNE_OPEN`, `XDG_CONFIG_HOME`/`XDG_DATA_HOME` and `HTTP(S)_PROXY`/`NO_PROXY` only take effect when you start it with the `zinne` command. The "System" proxy setting reads only those variables, not the macOS proxy settings or PAC files, so an app opened from the Dock connects directly.
 
 ### Releasing
 
-1. Bump `version` in the root `Cargo.toml`. Homebrew won't upgrade to a version it already has.
-2. Run `scripts/release-local.sh`. It refuses a version already in the cask, or a tap with uncommitted changes, before it builds anything. `--force` overwrites the cask's current version. `ZINNE_TAP_DIR` points it at another tap (default `~/homebrew-zinne`). It commits the cask in the tap and never pushes.
-3. Run `brew upgrade --cask zinne`. Homebrew warns that "zinne's signer changed so macOS may prompt at next launch". Every ad-hoc build has a new signature, and the app still opens.
+1. Bump `version` in the root `Cargo.toml` and commit. Homebrew won't upgrade to a version it already has.
+2. Tag and push: `git tag -a v<version> -m "Zinne <version>" && git push origin v<version>`. The Release workflow builds the macOS `.dmg`, the Windows `.zip` and the Linux `.tar.gz`, and publishes them as a GitHub Release. It stops without publishing if the tag doesn't match `Cargo.toml`.
+3. Once the release is published, run `scripts/update-cask.sh`. It downloads the release's `.dmg`, points the cask in the tap at it with its sha256, and commits there; it never pushes. It refuses a tap with uncommitted changes, and a cask that already has this version with another `.dmg` unless you pass `--force`. The tap is the clone of [`zinne-app/homebrew-zinne`](https://github.com/zinne-app/homebrew-zinne) in `~/homebrew-zinne`; set `ZINNE_TAP_DIR` to use another one.
+4. Push the tap (`git -C ~/homebrew-zinne push`), then `brew update && brew upgrade --cask zinne`. Homebrew warns that "zinne's signer changed so macOS may prompt at next launch". Every ad-hoc build has a new signature, and the app still opens.
 
-Keep the `.dmg` the cask points to in `dist/` until you've installed or upgraded. Older ones can be deleted.
-
-`scripts/check-bundle.sh` builds the bundle into a temporary directory, so `dist/` is never touched, and checks the app inside the mounted `.dmg`: layout, `Info.plist`, arm64, the signatures, `zinne-cli --version`, and a startup run under a throwaway home folder. It needs an unlocked screen. `scripts/test-update-cask.sh` tests the cask updates against throwaway taps.
+`scripts/check-bundle.sh` builds the bundle into a temporary directory and checks the app inside the mounted `.dmg`: layout, `Info.plist`, arm64, the signatures, `zinne-cli --version`, and a startup run under a throwaway home folder. It needs an unlocked screen. `scripts/test-update-cask.sh` tests the cask updates against throwaway taps.
 
 ## Default keys
 
