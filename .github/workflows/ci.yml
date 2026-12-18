@@ -14,7 +14,15 @@ jobs:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      # actions/checkout can't fetch from a SHA-256 repository yet, so check
+      # out the pushed commit by hand.
+      - name: Check out
+        shell: bash
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          git fetch -q --depth 1 --no-tags origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -34,7 +42,15 @@ jobs:
       # A startup check that cannot open a window fails instead of skipping.
       ZINNE_REQUIRE_DISPLAY: "1"
     steps:
-      - uses: actions/checkout@v4
+      # actions/checkout can't fetch from a SHA-256 repository yet, so check
+      # out the pushed commit by hand.
+      - name: Check out
+        shell: bash
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          git fetch -q --depth 1 --no-tags origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace --release -- --ignored --nocapture
