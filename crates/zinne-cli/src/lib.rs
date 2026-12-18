@@ -2,8 +2,7 @@
 //!
 //! `zinne-cli run <collection> --env dev` runs the collection (or a folder of
 //! it) the way the app's runner does, prints a line per step, writes JUnit or
-//! JSON reports and exits non-zero when anything failed (see
-//! `docs/superpowers/specs/2026-11-07-cli-design.md`).
+//! JSON reports and exits non-zero when anything failed.
 
 mod args;
 mod record;
