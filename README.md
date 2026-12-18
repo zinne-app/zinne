@@ -1,5 +1,7 @@
 # Zinne
 
+[![Donate with PayPal](https://img.shields.io/badge/Donate-PayPal-00457C?logo=paypal&logoColor=white)](https://paypal.me/hieunt308)
+
 A fast, native desktop REST client, in the same space as Postman and Bruno, built for developers who test their own backend APIs and share collections with their team through git. It opens instantly and stays responsive even with large responses, never touches the OS keychain, has no accounts and no cloud, and never phones home. Everything is stored as plain files that work naturally with git.
 
 ## License
@@ -326,3 +328,11 @@ The large-spec check (`cargo test --release -p zinne-openapi --test perf_import 
 The script checks (`cargo test --release -p zinne-script --test perf_context -- --ignored --nocapture` and `cargo test --release -p zinne-runner --test run -- --ignored --nocapture`) print `phase_us=<n>`, the median cost of one script phase (bound: 10 ms), and `script_overhead_us=<n>`, the extra time of a request with a pre and a post script over the same request without (bound: 25 ms). `overhead_under_5ms` still measures a request with no scripts.
 
 The history checks: `cargo test --release -p zinne-history --test handle -- --ignored --nocapture` prints `insert_ms=<n>`, the median time to write a send with 1 MiB request and response bodies (bound: 50 ms). The startup checks also run with the Recent view remembered open: the history worker must not have started at the measured frame (`history_opened=false`) and no history file may exist after the run (`cold_start_creates_no_history_file`) and must appear shortly after (`history_file_appears_after_the_first_frame`).
+
+## Support
+
+Zinne is free and open source. If it saves you time, you can support its development:
+
+- [Donate with PayPal](https://paypal.me/hieunt308)
+
+Bug reports, fixes and ideas help just as much; see [`CONTRIBUTING.md`](CONTRIBUTING.md).
