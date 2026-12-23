@@ -414,3 +414,71 @@ async fn repeated_request_header_sends_all_values() {
     let v: Value = serde_json::from_slice(&resp.body).unwrap();
     assert_eq!(v["headers"]["accept"].as_str().unwrap(), "a, b");
 }
+
+#[tokio::test]
+async fn digest_auth_is_answered_and_shown_as_sent() {
+    let s = zinne_testserver::spawn().await;
+    let (_d, c) = make_collection(
+        &s.base_url,
+        &[(
+            "d.toml",
+            "name = \"D\"\nurl = \"{{baseUrl}}/digest\"\n\n[auth]\ntype = \"digest\"\n\
+             username = \"u\"\npassword = \"p\"\n",
+        )],
+    );
+    let r = run_req(&c, "d.toml", Some("local"), &RuntimeVars::default()).await;
+    assert_eq!(r.response.unwrap().status, 200);
+    let sent = r.sent.unwrap();
+    let auth: Vec<_> = sent
+        .headers
+        .iter()
+        .filter(|(n, _)| n == "Authorization")
+        .collect();
+    assert_eq!(auth.len(), 1);
+    assert!(auth[0].1.starts_with("Digest username=\"u\""), "{auth:?}");
+}
+
+#[tokio::test]
+async fn aws_signature_is_sent_and_shown() {
+    let s = zinne_testserver::spawn().await;
+    let toml = |extra: &str| {
+        format!(
+            "name = \"A\"\nurl = \"{{{{baseUrl}}}}/echo\"\n\n[params]\nq = \"a b\"\n\n{extra}\
+             [auth]\ntype = \"aws-sigv4\"\naccess_key = \"AK\"\nsecret_key = \"hidden\"\n\
+             region = \"r\"\n"
+        )
+    };
+    let (_d, c) = make_collection(
+        &s.base_url,
+        &[
+            ("ok.toml", &(toml("") + "service = \"sqs\"\n")),
+            ("none.toml", &toml("")),
+            (
+                "mine.toml",
+                &toml("[headers]\nAuthorization = \"mine\"\n\n"),
+            ),
+        ],
+    );
+    let rt = RuntimeVars::default();
+    let r = run_req(&c, "ok.toml", Some("local"), &rt).await;
+    let got: Value = serde_json::from_slice(&r.response.unwrap().body).unwrap();
+    let sent = r.sent.unwrap();
+    assert_eq!(got["query"], "q=a%20b");
+    assert!(sent.url.ends_with("/echo?q=a%20b"), "{}", sent.url);
+    for name in ["Authorization", "X-Amz-Date"] {
+        let (_, v) = sent.headers.iter().find(|(n, _)| n == name).unwrap();
+        assert_eq!(got["headers"][name.to_lowercase()], v.as_str());
+        assert!(!v.contains("hidden"));
+    }
+
+    let r = run_req(&c, "none.toml", Some("local"), &rt).await;
+    assert_eq!(
+        r.response.unwrap_err().to_string(),
+        "AWS Signature: the service is empty"
+    );
+    // An explicit header takes the signature's place, so nothing is missing.
+    let r = run_req(&c, "mine.toml", Some("local"), &rt).await;
+    let got: Value = serde_json::from_slice(&r.response.unwrap().body).unwrap();
+    assert_eq!(got["headers"]["authorization"], "mine");
+    assert_eq!(got["headers"]["x-amz-date"], Value::Null);
+}

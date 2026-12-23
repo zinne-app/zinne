@@ -4,7 +4,7 @@ use pretty_assertions::assert_eq;
 use serde_json::Value;
 use zinne_core::collection::RelPath;
 use zinne_core::model::{
-    ApiKeyLocation, Auth, Body, GraphQl, KeyValue, Method, Part, PartValue, Request,
+    ApiKeyLocation, Auth, AwsSigV4, Body, GraphQl, KeyValue, Method, Part, PartValue, Request,
     RequestSettings, Scripts,
 };
 use zinne_postman::{
@@ -325,11 +325,7 @@ fn auth_mapping_table() {
         [ReportKind::LiteralCredential]
     );
 
-    for (path, ty) in [
-        ("oauth.toml", "oauth1"),
-        ("oauth-2.toml", "oauth2"),
-        ("digestauth.toml", "digest"),
-    ] {
+    for (path, ty) in [("oauth.toml", "oauth1"), ("oauth-2.toml", "oauth2")] {
         let r = by_path(path);
         assert_eq!(r.request.auth, Auth::None, "{path}");
         let unsupported: Vec<_> = c
@@ -345,13 +341,13 @@ fn auth_mapping_table() {
             "{path}: {unsupported:?}"
         );
     }
-    // The two items named `OAuth` share an item path; three unsupported auths in all.
+    // The two items named `OAuth` share an item path; two unsupported auths in all.
     assert_eq!(
         c.report
             .iter()
             .filter(|i| i.kind == ReportKind::UnsupportedAuth)
             .count(),
-        3
+        2
     );
 }
 
@@ -802,7 +798,7 @@ fn auth_levels_and_kinds() {
                     "apikey": {"key": "k", "value": "lit", "in": "query"}}}},
                 {"name": "Hawk", "request": {"url": "https://a.test", "auth": {"type": "hawk", "hawk": []}}}
             ]},
-            {"name": "G", "auth": {"type": "awsv4", "awsv4": []}, "item": []}
+            {"name": "G", "auth": {"type": "ntlm", "ntlm": []}, "item": []}
         ]
     }));
     assert_eq!(
@@ -1261,4 +1257,58 @@ fn implicit_still_unsupported() {
     let c = map_oauth(&[("grant_type", "implicit")]);
     assert_eq!(request(&c, "R").request.auth, Auth::None);
     assert_eq!(kinds_for(&c, Some("R")), [ReportKind::UnsupportedAuth]);
+}
+
+#[test]
+fn digest_and_aws_signature() {
+    let c = map_json(serde_json::json!({
+        "info": {"name": "C", "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"},
+        "item": [
+            {"name": "D", "request": {"url": "https://a.test", "auth": {"type": "digest", "digest": [
+                {"key": "username", "value": "me"},
+                {"key": "password", "value": "{{pw}}"},
+                {"key": "realm", "value": "old"},
+                {"key": "algorithm", "value": "MD5"}
+            ]}}},
+            {"name": "A", "request": {"url": "https://a.test", "auth": {"type": "awsv4", "awsv4": [
+                {"key": "accessKey", "value": "{{id}}"},
+                {"key": "secretKey", "value": "typed"},
+                {"key": "region", "value": "eu-west-1"},
+                {"key": "service", "value": "s3"},
+                {"key": "sessionToken", "value": "{{tok}}"},
+                {"key": "addAuthDataToQuery", "value": true}
+            ]}}},
+            {"name": "Empty", "request": {"url": "https://a.test", "auth": {"type": "awsv4", "awsv4": []}}}
+        ]
+    }));
+    assert_eq!(
+        request(&c, "D").request.auth,
+        Auth::Digest {
+            username: "me".into(),
+            password: "{{pw}}".into()
+        }
+    );
+    assert!(kinds_for(&c, Some("D")).is_empty());
+    assert_eq!(
+        request(&c, "A").request.auth,
+        Auth::AwsSigV4(AwsSigV4 {
+            access_key: "{{id}}".into(),
+            secret_key: "typed".into(),
+            session_token: "{{tok}}".into(),
+            region: "eu-west-1".into(),
+            service: "s3".into(),
+        })
+    );
+    assert_eq!(
+        kinds_for(&c, Some("A")),
+        [ReportKind::LiteralCredential, ReportKind::UnsupportedAuth]
+    );
+    // Postman's own defaults.
+    let Auth::AwsSigV4(a) = &request(&c, "Empty").request.auth else {
+        panic!()
+    };
+    assert_eq!(
+        (a.region.as_str(), a.service.as_str()),
+        ("us-east-1", "execute-api")
+    );
 }

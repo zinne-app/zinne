@@ -85,6 +85,16 @@ pub(crate) struct FileAuth {
     pub redirect_uri: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pkce: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub access_key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub secret_key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_token: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub service: Option<String>,
     #[serde(rename = "in", skip_serializing_if = "Option::is_none")]
     pub location: Option<String>,
 }
@@ -334,6 +344,17 @@ impl FileAuth {
                     },
                 })
             }
+            "digest" => Auth::Digest {
+                username: s(self.username),
+                password: s(self.password),
+            },
+            "aws-sigv4" => Auth::AwsSigV4(AwsSigV4 {
+                access_key: s(self.access_key),
+                secret_key: s(self.secret_key),
+                session_token: s(self.session_token),
+                region: s(self.region),
+                service: s(self.service),
+            }),
             other => return Err(FormatError::new(format!("unknown auth type `{other}`"))),
         })
     }
@@ -519,6 +540,20 @@ impl FileAuth {
                 client_auth: (o.client_auth == ClientAuth::Body).then(|| "body".to_string()),
                 ..kind("oauth2")
             },
+            Auth::Digest { username, password } => FileAuth {
+                username: Some(username.clone()),
+                password: Some(password.clone()),
+                ..kind("digest")
+            },
+            Auth::AwsSigV4(a) => FileAuth {
+                access_key: Some(a.access_key.clone()),
+                secret_key: Some(a.secret_key.clone()),
+                // Stays out of the file when there is none.
+                session_token: (!a.session_token.is_empty()).then(|| a.session_token.clone()),
+                region: Some(a.region.clone()),
+                service: Some(a.service.clone()),
+                ..kind("aws-sigv4")
+            },
         })
     }
 }
@@ -661,6 +696,11 @@ fn struct_keys(path: &[&str]) -> Option<&'static [&'static str]> {
             "auth_url",
             "redirect_uri",
             "pkce",
+            "access_key",
+            "secret_key",
+            "session_token",
+            "region",
+            "service",
         ],
         ["body"] => &[
             "type",
@@ -700,7 +740,14 @@ impl Schema for RequestSchema {
         let kind = table.get("type").and_then(Item::as_str).unwrap_or_default();
         let used: &[&str] = match (path, kind) {
             (["auth"], "bearer") => &["token"],
-            (["auth"], "basic") => &["username", "password"],
+            (["auth"], "basic" | "digest") => &["username", "password"],
+            (["auth"], "aws-sigv4") => &[
+                "access_key",
+                "secret_key",
+                "session_token",
+                "region",
+                "service",
+            ],
             (["auth"], "apikey") => &["key", "value", "in"],
             (["auth"], "oauth2") => {
                 match table

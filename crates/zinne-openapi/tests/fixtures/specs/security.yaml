@@ -30,6 +30,11 @@ paths:
       operationId: basic
       security:
         - basicAuth: []
+  /digest:
+    get:
+      operationId: digest
+      security:
+        - digestAuth: []
   /query-key:
     get:
       operationId: queryKey
@@ -66,6 +71,9 @@ components:
     basicAuth:
       type: http
       scheme: Basic
+    digestAuth:
+      type: http
+      scheme: digest
     apiKeyHeader:
       type: apiKey
       in: header

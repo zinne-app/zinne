@@ -2,9 +2,14 @@ use std::fmt;
 use std::path::PathBuf;
 
 use url::form_urlencoded;
-use zinne_core::model::{Auth, Body, GraphQl, KeyValue, Method, Part, PartValue, Request};
+use zinne_core::model::{
+    Auth, AwsSigV4, Body, GraphQl, KeyValue, Method, Part, PartValue, Request,
+};
 
 use crate::{CurlError, split_command};
+
+/// The header that carries temporary AWS credentials' session token.
+pub(crate) const SESSION_TOKEN: &str = "X-Amz-Security-Token";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CurlImport {
@@ -89,6 +94,8 @@ const FLAGS: &[Flag] = &[
     f(Some('I'), "head", N),
     f(Some('G'), "get", N),
     f(Option::None, "compressed", N),
+    f(Option::None, "digest", N),
+    f(Option::None, "basic", N),
     // Output-only (R16): accepted silently.
     f(Some('s'), "silent", N),
     f(Some('S'), "show-error", N),
@@ -116,6 +123,7 @@ const FLAGS: &[Flag] = &[
     f(Some('F'), "form", V),
     f(Option::None, "form-string", V),
     f(Some('u'), "user", V),
+    f(Option::None, "aws-sigv4", V),
     f(Some('b'), "cookie", V),
     f(Some('A'), "user-agent", V),
     f(Some('e'), "referer", V),
@@ -160,6 +168,9 @@ struct State {
     head: bool,
     get: bool,
     compressed: bool,
+    digest: bool,
+    /// The value of `--aws-sigv4`.
+    aws: Option<String>,
     headers: Vec<KeyValue>,
     auth: Option<Auth>,
     data: Vec<Data>,
@@ -228,6 +239,7 @@ impl State {
                 };
                 self.auth = Some(Auth::Basic { username, password });
             }
+            "aws-sigv4" => self.aws = Some(value.to_string()),
             "cookie" => self.add_cookie(typed, value),
             "user-agent" => self.push_header("User-Agent", value),
             "referer" => self.push_header("Referer", value),
@@ -255,6 +267,9 @@ impl State {
             "head" => self.head = true,
             "get" => self.get = true,
             "compressed" => self.compressed = true,
+            // As in curl, the last one given wins.
+            "digest" => self.digest = true,
+            "basic" => self.digest = false,
             "silent" | "show-error" | "verbose" | "include" | "fail" | "globoff"
             | "remote-name" | "no-progress-meter" => {}
             _ => self
@@ -491,7 +506,7 @@ fn finish(mut st: State, raw_url: &str, trailing: Option<String>) -> Result<Curl
         st.push_header("Content-Type", "application/x-www-form-urlencoded");
     }
 
-    let mut auth = st.auth.take();
+    let mut auth = special_auth(&mut st, url);
     if auth.is_none()
         && let Some(pos) = st.headers.iter().position(|h| {
             h.name.eq_ignore_ascii_case("authorization")
@@ -524,6 +539,53 @@ fn finish(mut st: State, raw_url: &str, trailing: Option<String>) -> Result<Curl
         },
         notices: st.notices,
     })
+}
+
+/// The `-u` credentials under the scheme the other flags ask for.
+fn special_auth(st: &mut State, url: &str) -> Option<Auth> {
+    let auth = st.auth.take();
+    let credentials = |auth| match auth {
+        Some(Auth::Basic { username, password }) => (username, password),
+        _ => Default::default(),
+    };
+    if let Some(provider) = st.aws.take() {
+        // provider1[:provider2[:region[:service]]]
+        let mut parts = provider.split(':').skip(2).map(str::to_string);
+        let mut region = parts.next().unwrap_or_default();
+        let mut service = parts.next().unwrap_or_default();
+        // As curl does, read what's missing from `service.region.…`.
+        let after_scheme = url.split_once("://").map_or(url, |(_, rest)| rest);
+        let host = after_scheme.split(['/', '?', '#']).next().unwrap_or("");
+        let mut labels = host.split('.');
+        if let (Some(first), Some(second), Some(_)) = (labels.next(), labels.next(), labels.next())
+            && !host.contains("{{")
+        {
+            if service.is_empty() {
+                service = first.to_string();
+            }
+            if region.is_empty() {
+                region = second.to_string();
+            }
+        }
+        let session = st
+            .headers
+            .iter()
+            .position(|h| h.name.eq_ignore_ascii_case(SESSION_TOKEN))
+            .map(|i| st.headers.remove(i).value);
+        let (access_key, secret_key) = credentials(auth);
+        return Some(Auth::AwsSigV4(AwsSigV4 {
+            access_key,
+            secret_key,
+            session_token: session.unwrap_or_default(),
+            region,
+            service,
+        }));
+    }
+    if st.digest && auth.is_some() {
+        let (username, password) = credentials(auth);
+        return Some(Auth::Digest { username, password });
+    }
+    auth
 }
 
 fn decode_pairs(s: &str) -> Vec<KeyValue> {

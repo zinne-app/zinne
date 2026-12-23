@@ -94,6 +94,23 @@ fn round_trip_rows() -> Vec<(&'static str, Request)> {
     };
     rows.push(("bearer", r));
 
+    let mut r = req(Method::Get, "https://api.x.com/me");
+    r.auth = Auth::Digest {
+        username: "alice".into(),
+        password: "p:w 'd".into(),
+    };
+    rows.push(("digest", r));
+
+    let mut r = req(Method::Get, "https://b.s3.eu-west-1.amazonaws.com/k");
+    r.auth = Auth::AwsSigV4(AwsSigV4 {
+        access_key: "AK".into(),
+        secret_key: "s/k+1".into(),
+        session_token: "tok==".into(),
+        region: "eu-west-1".into(),
+        service: "s3".into(),
+    });
+    rows.push(("aws signature", r));
+
     rows.push(("head", req(Method::Head, "https://api.x.com/")));
     rows.push(("options", req(Method::Options, "https://api.x.com/")));
     rows.push((

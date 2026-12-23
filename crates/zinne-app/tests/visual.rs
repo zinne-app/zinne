@@ -50,7 +50,7 @@ mod mac {
     use zinne_app::shell::Shell;
     use zinne_app::theme::{apply_theme_for, load_themes};
     use zinne_core::collection::RelPath;
-    use zinne_core::model::{Auth, Body, GraphQl, KeyValue};
+    use zinne_core::model::{Auth, AwsSigV4, Body, GraphQl, KeyValue};
     use zinne_history::HistoryHandle;
     use zinne_testserver::TestServer;
     use zinne_workspace::runner::RunnerState;
@@ -82,6 +82,7 @@ mod mac {
             ("timeline_script_requests", timeline_script_requests),
             ("response_body_preview", response_body_preview),
             ("headers_sent_automatically", headers_sent_automatically),
+            ("headers_auth_types", headers_auth_types),
             ("response_body_selection", response_body_selection),
             ("response_body_wrap", response_body_wrap),
             ("empty_state_actions", empty_state_actions),
@@ -1327,6 +1328,57 @@ mod mac {
                 )
             );
             shot(&mut s, &format!("headers-sent-automatically-{name}"), None);
+        }
+    }
+
+    /// The Auth tab with Digest and with AWS Signature, and the headers the
+    /// signature adds.
+    fn headers_auth_types() {
+        let digest = Auth::Digest {
+            username: "ada".into(),
+            password: "{{password}}".into(),
+        };
+        let aws = Auth::AwsSigV4(AwsSigV4 {
+            access_key: "{{awsAccessKeyId}}".into(),
+            secret_key: "{{awsSecretAccessKey}}".into(),
+            session_token: "{{awsSessionToken}}".into(),
+            region: "eu-west-1".into(),
+            service: "s3".into(),
+        });
+        for (name, choice, appearance) in THEMES {
+            for (kind, auth, tab) in [
+                ("digest", &digest, SubTab::Auth),
+                ("aws", &aws, SubTab::Auth),
+                ("aws-headers", &aws, SubTab::Headers),
+            ] {
+                let mut s = open((choice, appearance), |_| {});
+                s.cx.update(|cx| {
+                    s.model.update(cx, |m, cx| {
+                        let c = m.ws.collections()[0].id;
+                        let t =
+                            m.ws.open_request(c, &RelPath::from("auth/login.toml"))
+                                .unwrap();
+                        m.ws.update_draft(t, |r| r.auth = auth.clone());
+                        cx.notify();
+                    })
+                });
+                settle(&mut s);
+                let ix = SubTab::ALL.iter().position(|t| *t == tab).unwrap();
+                s.cx.update_window(s.window, |_, window, cx| {
+                    window.within("request-subtabs").click(ix, cx)
+                })
+                .unwrap();
+                for _ in 0..3 {
+                    s.cx.advance_clock(Duration::from_secs(1));
+                    settle(&mut s);
+                }
+                let shown = match tab {
+                    SubTab::Auth => find(&mut s, "auth-note"),
+                    _ => find(&mut s, ("auto-header", 3usize)),
+                };
+                assert!(shown.is_some(), "{kind}");
+                shot(&mut s, &format!("auth-{kind}-{name}"), None);
+            }
         }
     }
 

@@ -435,3 +435,48 @@ fn curl_exe_and_shell_prompt_accepted() {
     );
     assert_eq!(parse_curl("$ $ curl https://x"), Err(CurlError::NotCurl));
 }
+
+#[test]
+fn digest_and_aws_signature() {
+    let auth = |cmd: &str| {
+        let got = parse(cmd);
+        assert!(got.notices.is_empty(), "{cmd}: {:?}", got.notices);
+        (got.request.auth, got.request.headers)
+    };
+    let digest = Auth::Digest {
+        username: "a".into(),
+        password: "b".into(),
+    };
+    assert_eq!(auth("curl --digest -u a:b https://x").0, digest);
+    assert_eq!(auth("curl -u a:b https://x --digest").0, digest);
+    assert!(matches!(
+        auth("curl --digest --basic -u a:b https://x").0,
+        Auth::Basic { .. }
+    ));
+    assert_eq!(auth("curl --digest https://x").0, Auth::Inherit);
+
+    let aws = |region: &str, service: &str, token: &str| {
+        Auth::AwsSigV4(AwsSigV4 {
+            access_key: "AK".into(),
+            secret_key: "s:k".into(),
+            session_token: token.into(),
+            region: region.into(),
+            service: service.into(),
+        })
+    };
+    let (got, headers) = auth(
+        "curl --aws-sigv4 aws:amz:eu-west-1:s3 -u AK:s:k \
+         -H 'x-amz-security-token: tok' -H 'A: b' https://x/y",
+    );
+    assert_eq!(got, aws("eu-west-1", "s3", "tok"));
+    assert_eq!(headers, vec![kv("A", "b")]);
+    // As curl does, the region and service come from the host.
+    assert_eq!(
+        auth("curl --aws-sigv4 aws:amz -u AK:s:k https://sqs.us-east-2.amazonaws.com/").0,
+        aws("us-east-2", "sqs", "")
+    );
+    assert_eq!(
+        auth("curl --aws-sigv4 aws:amz:r -u AK:s:k '{{baseUrl}}/a.b.c'").0,
+        aws("r", "", "")
+    );
+}

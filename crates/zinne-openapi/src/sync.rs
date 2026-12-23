@@ -435,6 +435,8 @@ fn auth_description(auth: &Auth) -> String {
         Auth::Inherit | Auth::None => "no authentication".into(),
         Auth::Bearer { .. } => "bearer token auth".into(),
         Auth::Basic { .. } => "basic auth".into(),
+        Auth::Digest { .. } => "digest auth".into(),
+        Auth::AwsSigV4(_) => "an AWS signature".into(),
         Auth::OAuth2(o) => match &o.grant {
             OAuth2Grant::ClientCredentials => "OAuth 2.0 client credentials".into(),
             OAuth2Grant::AuthorizationCode { .. } => "OAuth 2.0 authorization code".into(),

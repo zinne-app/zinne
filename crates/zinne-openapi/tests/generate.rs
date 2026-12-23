@@ -348,6 +348,13 @@ fn security_mapping_table() {
         ("public", Auth::None),
         ("basic", basic),
         (
+            "digest",
+            Auth::Digest {
+                username: "{{username}}".to_string(),
+                password: "{{password}}".to_string(),
+            },
+        ),
+        (
             "queryKey",
             Auth::ApiKey {
                 key: "api_key".to_string(),

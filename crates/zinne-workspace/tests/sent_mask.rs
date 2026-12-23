@@ -275,3 +275,33 @@ fn secrets_in_every_graphql_field_are_masked() {
         assert_eq!(mask.text("a hunter2 b"), format!("a {MASK} b"), "field {n}");
     }
 }
+
+#[test]
+fn digest_and_aws_signature_are_masked() {
+    let (_dir, c) = collection();
+    let at = RelPath::from("users/x.toml");
+    let runtime = RuntimeVars::default();
+    let mask = |auth: Auth| {
+        let r = Request {
+            auth,
+            ..Request::default()
+        };
+        SentMask::compute(&c, &at, &r, Some("local"), &runtime, None)
+    };
+    let digest = mask(Auth::Digest {
+        username: "me".into(),
+        password: "{{password}}".into(),
+    });
+    assert_eq!(digest.header_value("Authorization", "Digest x"), MASK);
+
+    let aws = mask(Auth::AwsSigV4(zinne_core::model::AwsSigV4 {
+        access_key: "{{password}}".into(),
+        session_token: "{{password}}".into(),
+        ..Default::default()
+    }));
+    assert_eq!(aws.header_value("X-Amz-Security-Token", "anything"), MASK);
+    assert_eq!(
+        aws.header_value("Authorization", "AWS4 Credential=hunter2/20260101/r/s"),
+        format!("AWS4 Credential={MASK}/20260101/r/s")
+    );
+}

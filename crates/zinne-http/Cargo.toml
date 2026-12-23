@@ -16,6 +16,15 @@ bytes = { workspace = true }
 mime_guess = { workspace = true }
 thiserror = { workspace = true }
 rustls = { workspace = true }
+# Digest auth and AWS Signature Version 4.
+chrono = { workspace = true }
+getrandom = "0.2"
+hmac = { workspace = true }
+md-5 = { workspace = true }
+percent-encoding = { workspace = true }
+sha2 = { workspace = true }
+# `Stream`, to read a multipart form's bytes before signing it.
+futures-core = "0.3"
 
 [dev-dependencies]
 zinne-testserver = { workspace = true }

@@ -115,6 +115,48 @@ pub enum Auth {
     /// OAuth 2.0: a token is fetched from `token_url` before the request is
     /// sent and sent as `Bearer`.
     OAuth2(OAuth2),
+    /// HTTP Digest: answers the server's challenge.
+    Digest {
+        username: String,
+        password: String,
+    },
+    /// AWS Signature Version 4, in headers.
+    AwsSigV4(AwsSigV4),
+}
+
+/// AWS Signature Version 4 settings. Every field may hold `{{var}}`s.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct AwsSigV4 {
+    pub access_key: String,
+    pub secret_key: String,
+    /// Of temporary credentials; empty for none.
+    pub session_token: String,
+    pub region: String,
+    pub service: String,
+}
+
+impl AwsSigV4 {
+    /// Every user-entered string, in the order of the fields.
+    pub fn texts(&self) -> [&String; 5] {
+        [
+            &self.access_key,
+            &self.secret_key,
+            &self.session_token,
+            &self.region,
+            &self.service,
+        ]
+    }
+
+    /// Mutable twin of [`AwsSigV4::texts`], same order.
+    pub fn texts_mut(&mut self) -> [&mut String; 5] {
+        [
+            &mut self.access_key,
+            &mut self.secret_key,
+            &mut self.session_token,
+            &mut self.region,
+            &mut self.service,
+        ]
+    }
 }
 
 /// OAuth 2.0 settings. Every field may hold `{{var}}`s.

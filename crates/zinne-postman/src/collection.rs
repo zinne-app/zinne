@@ -495,7 +495,10 @@ fn request_texts(request: &Request) -> Vec<&str> {
 fn auth_texts(auth: &Auth) -> Vec<&str> {
     match auth {
         Auth::Bearer { token } => vec![token],
-        Auth::Basic { username, password } => vec![username, password],
+        Auth::Basic { username, password } | Auth::Digest { username, password } => {
+            vec![username, password]
+        }
+        Auth::AwsSigV4(a) => a.texts().into_iter().map(|s| s.as_str()).collect(),
         Auth::ApiKey { key, value, .. } => vec![key, value],
         Auth::OAuth2(o) => o.texts().into_iter().map(|s| s.as_str()).collect(),
         Auth::Inherit | Auth::None => vec![],

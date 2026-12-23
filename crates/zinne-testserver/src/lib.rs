@@ -1,5 +1,6 @@
 //! Local axum servers used by integration tests. No external network access.
 
+mod digest;
 mod oauth;
 
 use std::collections::HashMap;
@@ -43,6 +44,7 @@ pub fn router() -> Router {
         .route("/login", any(login))
         .route("/token", post(oauth::token))
         .route("/authorize", get(oauth::authorize))
+        .route("/digest", any(digest::digest))
         .route("/gzip", get(gzip))
         .route("/graphql", post(graphql))
         .layer(axum::middleware::from_fn(handle_time))

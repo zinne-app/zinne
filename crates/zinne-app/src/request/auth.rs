@@ -14,20 +14,32 @@ use gpui_kit::{
     Subscription, TestSupportExt as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use zinne_core::inherit::InheritLevel;
-use zinne_core::model::{ApiKeyLocation, Auth, ClientAuth, OAuth2, OAuth2Grant};
+use zinne_core::model::{ApiKeyLocation, Auth, AwsSigV4, ClientAuth, OAuth2, OAuth2Grant};
 use zinne_runner::{DEFAULT_REDIRECT_URI, TokenStatus};
 use zinne_workspace::sent_mask::MASK;
 
 use super::choice::{Choice, label_of};
 
 /// The auth types: the id the file stores and the name the select shows.
-pub const AUTH_KINDS: [Choice; 6] = [
+pub const AUTH_KINDS: [Choice; 8] = [
     Choice::new("inherit", "Inherit"),
     Choice::new("none", "No Auth"),
     Choice::new("bearer", "Bearer Token"),
     Choice::new("basic", "Basic Auth"),
+    Choice::new("digest", "Digest Auth"),
     Choice::new("apikey", "API Key"),
     Choice::new("oauth2", "OAuth 2.0"),
+    Choice::new("aws-sigv4", "AWS Signature"),
+];
+
+/// AWS Signature's fields: label and placeholder. Plain, like the token:
+/// the keys normally are `{{var}}` references.
+const AWS_FIELDS: [(&str, &str); 5] = [
+    ("Access key", "{{awsAccessKeyId}}"),
+    ("Secret key", "{{awsSecretAccessKey}}"),
+    ("Session token", "Optional"),
+    ("Region", "us-east-1"),
+    ("Service", "execute-api, s3, dynamodb, …"),
 ];
 
 const LOCATIONS: [Choice; 2] = [
@@ -50,6 +62,8 @@ pub fn auth_kind(auth: &Auth) -> &'static str {
         Auth::Basic { .. } => "basic",
         Auth::ApiKey { .. } => "apikey",
         Auth::OAuth2(_) => "oauth2",
+        Auth::Digest { .. } => "digest",
+        Auth::AwsSigV4(_) => "aws-sigv4",
     }
 }
 
@@ -203,6 +217,21 @@ fn oauth2_note(o: &OAuth2) -> String {
     }
 }
 
+/// The note under the fields of the types worked out while sending.
+fn sending_note(auth: &Auth) -> Option<&'static str> {
+    match auth {
+        Auth::Digest { .. } => Some(
+            "The request is sent once without credentials, then again with the answer to \
+             the server's challenge. The password itself is never sent.",
+        ),
+        Auth::AwsSigV4(_) => Some(
+            "Signs the request with AWS Signature Version 4 as it is sent. The secret key \
+             itself is never sent. The session token is only for temporary credentials.",
+        ),
+        _ => None,
+    }
+}
+
 /// The name the select shows for the auth's type, e.g. `Bearer Token`.
 pub fn auth_label(auth: &Auth) -> &'static str {
     label_of(&AUTH_KINDS, auth_kind(auth))
@@ -230,6 +259,11 @@ fn empty_auth(kind: &str) -> Auth {
             location: ApiKeyLocation::Header,
         },
         "oauth2" => Auth::OAuth2(OAuth2::default()),
+        "digest" => Auth::Digest {
+            username: String::new(),
+            password: String::new(),
+        },
+        "aws-sigv4" => Auth::AwsSigV4(AwsSigV4::default()),
         _ => Auth::Inherit,
     }
 }
@@ -250,6 +284,8 @@ pub struct AuthEditor {
     grant: Entity<SelectState<Vec<Choice>>>,
     auth_url: Entity<InputState>,
     redirect_uri: Entity<InputState>,
+    /// AWS Signature's fields, in the order of [`AwsSigV4::texts`].
+    aws: [Entity<InputState>; 5],
     /// The OAuth 2.0 token status line, `None` when the effective auth
     /// isn't OAuth 2.0. Set by the hosting view.
     token_status: Option<SharedString>,
@@ -301,6 +337,7 @@ impl AuthEditor {
             cx.new(|cx| SelectState::new(GRANTS.to_vec(), Some(IndexPath::default()), window, cx));
         let auth_url = input("https://auth.example.com/authorize", window, cx);
         let redirect_uri = input(DEFAULT_REDIRECT_URI, window, cx);
+        let aws = AWS_FIELDS.map(|(_, placeholder)| input(placeholder, window, cx));
         let mut subscriptions = vec![
             cx.subscribe_in(&grant, window, |this, _, event, window, cx| {
                 if let SelectEvent::Confirm(Some(grant)) = event {
@@ -336,7 +373,10 @@ impl AuthEditor {
             &scope,
             &auth_url,
             &redirect_uri,
-        ] {
+        ]
+        .into_iter()
+        .chain(&aws)
+        {
             subscriptions.push(cx.subscribe(field, |this, _, event, cx| {
                 if let InputEvent::Change = event {
                     this.fields_changed(cx);
@@ -359,6 +399,7 @@ impl AuthEditor {
             grant,
             auth_url,
             redirect_uri,
+            aws,
             token_status: None,
             auth: Auth::Inherit,
             inherited: None,
@@ -416,7 +457,14 @@ impl AuthEditor {
         match self.auth {
             Auth::Inherit | Auth::None => Vec::new(),
             Auth::Bearer { .. } => vec![("Token", &self.token)],
-            Auth::Basic { .. } => vec![("Username", &self.username), ("Password", &self.password)],
+            Auth::Basic { .. } | Auth::Digest { .. } => {
+                vec![("Username", &self.username), ("Password", &self.password)]
+            }
+            Auth::AwsSigV4(_) => AWS_FIELDS
+                .iter()
+                .zip(&self.aws)
+                .map(|((label, _), input)| (*label, input))
+                .collect(),
             Auth::ApiKey { .. } => vec![("Key", &self.key), ("Value", &self.value)],
             Auth::OAuth2(ref o) => {
                 let token_url = ("Token URL", &self.token_url);
@@ -485,7 +533,12 @@ impl AuthEditor {
         match auth {
             Auth::Inherit | Auth::None => {}
             Auth::Bearer { token } => set(&self.token, token),
-            Auth::Basic { username, password } => {
+            Auth::AwsSigV4(a) => {
+                for (input, text) in self.aws.iter().zip(a.texts()) {
+                    set(input, text);
+                }
+            }
+            Auth::Basic { username, password } | Auth::Digest { username, password } => {
                 set(&self.username, username);
                 set(&self.password, password);
             }
@@ -613,6 +666,21 @@ impl AuthEditor {
                 username: text(&self.username),
                 password: text(&self.password),
             },
+            Auth::Digest { .. } => Auth::Digest {
+                username: text(&self.username),
+                password: text(&self.password),
+            },
+            Auth::AwsSigV4(_) => {
+                let [access_key, secret_key, session_token, region, service] =
+                    self.aws.each_ref().map(text);
+                Auth::AwsSigV4(AwsSigV4 {
+                    access_key,
+                    secret_key,
+                    session_token,
+                    region,
+                    service,
+                })
+            }
             Auth::ApiKey { .. } => Auth::ApiKey {
                 key: text(&self.key),
                 value: text(&self.value),
@@ -770,6 +838,16 @@ impl Render for AuthEditor {
                         .gap_2()
                         .child(div().w(px(120.)).flex_none().child("Add to"))
                         .child(div().w(px(200.)).child(Select::new(&self.location).small())),
+                )
+            })
+            .when_some(sending_note(&self.auth), |el, note| {
+                el.child(
+                    div()
+                        .id("auth-note")
+                        .aria_label(note)
+                        .test_support()
+                        .text_color(muted)
+                        .child(note),
                 )
             })
             .when_some(oauth2, |el, o| {

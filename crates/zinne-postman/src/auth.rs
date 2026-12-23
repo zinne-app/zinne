@@ -1,7 +1,7 @@
 //! Postman auth → [`Auth`] (R17).
 
 use serde_json::Value;
-use zinne_core::model::{ApiKeyLocation, Auth, ClientAuth, OAuth2, OAuth2Grant};
+use zinne_core::model::{ApiKeyLocation, Auth, AwsSigV4, ClientAuth, OAuth2, OAuth2Grant};
 use zinne_core::vars::var_refs;
 
 use crate::ReportKind;
@@ -41,6 +41,38 @@ pub(crate) fn map_auth(
             let password = param("password");
             literal("basic auth password", &password);
             Auth::Basic { username, password }
+        }
+        // The rest of Postman's Digest fields (realm, nonce, …) come from
+        // the server's challenge.
+        "digest" => {
+            let username = param("username");
+            let password = param("password");
+            literal("digest auth password", &password);
+            Auth::Digest { username, password }
+        }
+        "awsv4" => {
+            let secret_key = param("secretKey");
+            literal("AWS secret key", &secret_key);
+            let session_token = param("sessionToken");
+            literal("AWS session token", &session_token);
+            // What Postman signs with when a field is left empty.
+            let or = |value: String, default: &str| match value.trim() {
+                "" => default.to_string(),
+                _ => value,
+            };
+            if param("addAuthDataToQuery") == "true" {
+                note(
+                    ReportKind::UnsupportedAuth,
+                    "the AWS signature is sent in headers, not in the URL".into(),
+                );
+            }
+            Auth::AwsSigV4(AwsSigV4 {
+                access_key: param("accessKey"),
+                secret_key,
+                session_token,
+                region: or(param("region"), "us-east-1"),
+                service: or(param("service"), "execute-api"),
+            })
         }
         "apikey" => {
             let key = param("key");

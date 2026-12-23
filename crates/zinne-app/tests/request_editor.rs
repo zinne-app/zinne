@@ -24,7 +24,8 @@ use zinne_app::shell::Shell;
 use zinne_app::theme::load_themes;
 use zinne_core::collection::RelPath;
 use zinne_core::model::{
-    Assert, AssertOp, Auth, Body, GraphQl, KeyValue, OAuth2Grant, Part, PartValue, Request, Scripts,
+    Assert, AssertOp, Auth, AwsSigV4, Body, GraphQl, KeyValue, OAuth2Grant, Part, PartValue,
+    Request, Scripts,
 };
 use zinne_runner::TokenStatus;
 use zinne_workspace::commands::{COMMANDS, CommandId};
@@ -663,6 +664,49 @@ fn auth_inherit_shows_resolved_source(cx: &mut TestAppContext) {
     });
     s.vcx.run_until_parked();
     assert!(!auth.read_with(s.vcx, |a, cx| a.password_masked(cx)));
+}
+
+#[gpui_kit::test]
+fn digest_and_aws_signature_fields_edit_the_draft(cx: &mut TestAppContext) {
+    let mut s = open(cx, |_| {});
+    let t = open_tab(&mut s, "users/list.toml");
+    select(&mut s, SubTab::Auth);
+    let auth = s.vcx.update(|_, cx| s.editor.read(cx).auth().clone());
+    auth.update_in(s.vcx, |a, window, cx| a.choose_kind("digest", window, cx));
+    s.vcx.run_until_parked();
+    click(&mut s, "auth", ("auth-field", 0));
+    input(&mut s, "me");
+    assert!(auth.read_with(s.vcx, |a, cx| a.password_masked(cx)));
+    assert!(label(&mut s, "auth-note").unwrap().contains("never sent"));
+    assert_eq!(
+        draft(&mut s, t).auth,
+        Auth::Digest {
+            username: "me".into(),
+            password: String::new()
+        }
+    );
+
+    auth.update_in(s.vcx, |a, window, cx| {
+        a.choose_kind("aws-sigv4", window, cx)
+    });
+    s.vcx.run_until_parked();
+    for (ix, text) in ["{{id}}", "{{key}}", "tok", "eu-west-1", "s3"]
+        .into_iter()
+        .enumerate()
+    {
+        click(&mut s, "auth", ("auth-field", ix));
+        input(&mut s, text);
+    }
+    let want = Auth::AwsSigV4(AwsSigV4 {
+        access_key: "{{id}}".into(),
+        secret_key: "{{key}}".into(),
+        session_token: "tok".into(),
+        region: "eu-west-1".into(),
+        service: "s3".into(),
+    });
+    assert_eq!(draft(&mut s, t).auth, want);
+    let file = save(&mut s, t, "users/list.toml");
+    assert_eq!(zinne_core::format::parse_request(&file).unwrap().auth, want);
 }
 
 #[gpui_kit::test]

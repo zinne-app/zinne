@@ -303,13 +303,18 @@ fn masked_request(request: &Request, mask: &SentMask) -> Request {
     match &mut r.auth {
         Auth::Inherit | Auth::None => {}
         Auth::Bearer { token } => m(token),
-        Auth::Basic { username, password } => {
+        Auth::Basic { username, password } | Auth::Digest { username, password } => {
             m(username);
             m(password);
         }
         Auth::ApiKey { key, value, .. } => {
             m(key);
             m(value);
+        }
+        Auth::AwsSigV4(a) => {
+            for t in a.texts_mut() {
+                m(t);
+            }
         }
         Auth::OAuth2(o) => {
             for t in o.texts_mut() {

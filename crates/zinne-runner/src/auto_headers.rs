@@ -5,7 +5,7 @@
 
 use zinne_core::inherit::{InheritLevel, InheritedHeader};
 use zinne_core::model::{ApiKeyLocation, Auth, Body, KeyValue};
-use zinne_http::DEFAULT_USER_AGENT;
+use zinne_http::{DEFAULT_USER_AGENT, sends_payload_hash};
 
 /// Where an automatic header comes from.
 #[derive(Clone, Debug, PartialEq)]
@@ -33,7 +33,8 @@ impl AutoSource {
 pub struct AutoHeader {
     pub name: String,
     /// As written, variables unresolved. Credentials never show: Basic auth
-    /// and an OAuth 2.0 token are described, not encoded.
+    /// and an OAuth 2.0 token are described, not encoded, and so are
+    /// the values worked out while sending.
     pub value: String,
     pub source: AutoSource,
     /// A header of the request's own (or, for auth, body and default, an
@@ -73,6 +74,7 @@ pub fn automatic_headers(
         .map(|r| r.name.clone())
         .chain(own.iter().map(|n| n.to_string()))
         .collect();
+    let signs = !sent.iter().any(|n| n.eq_ignore_ascii_case("authorization"));
     let mut add = |name: &str, value: String, source: AutoSource| {
         let names: Vec<&str> = sent.iter().map(String::as_str).collect();
         let overridden = has(&names, name);
@@ -106,6 +108,36 @@ pub fn automatic_headers(
             "Bearer ‹OAuth 2.0 access token›".into(),
             AutoSource::Auth,
         ),
+        Auth::Digest { .. } => add(
+            "Authorization",
+            "Digest ‹answer to the server's challenge›".into(),
+            AutoSource::Auth,
+        ),
+        Auth::AwsSigV4(a) => {
+            add(
+                "Authorization",
+                "AWS4-HMAC-SHA256 ‹signature›".into(),
+                AutoSource::Auth,
+            );
+            // An explicit `Authorization` turns signing off altogether.
+            if signs {
+                add("X-Amz-Date", "‹time of sending›".into(), AutoSource::Auth);
+                if !a.session_token.is_empty() {
+                    add(
+                        "X-Amz-Security-Token",
+                        "‹session token›".into(),
+                        AutoSource::Auth,
+                    );
+                }
+                if sends_payload_hash(a.service.trim()) {
+                    add(
+                        "X-Amz-Content-Sha256",
+                        "‹SHA-256 of the body›".into(),
+                        AutoSource::Auth,
+                    );
+                }
+            }
+        }
     }
     let content_type = match body {
         Body::None => None,

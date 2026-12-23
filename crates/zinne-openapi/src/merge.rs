@@ -235,6 +235,11 @@ fn auth_display(a: &Auth) -> String {
         Auth::None => "None".into(),
         Auth::Bearer { token } => format!("Bearer {token}"),
         Auth::Basic { username, password } => format!("Basic {username}:{password}"),
+        Auth::Digest { username, password } => format!("Digest {username}:{password}"),
+        Auth::AwsSigV4(a) => format!(
+            "AWS Signature id={} secret={} region={} service={}",
+            a.access_key, a.secret_key, a.region, a.service
+        ),
         Auth::OAuth2(o) => {
             let client_auth = match o.client_auth {
                 zinne_core::model::ClientAuth::Basic => "basic",

@@ -230,6 +230,13 @@ impl<'a> Gen<'a> {
                         },
                         vars: vec!["username".to_string(), "password".to_string()],
                     }),
+                    Some("digest") => Some(Mapped {
+                        auth: Auth::Digest {
+                            username: var("username"),
+                            password: var("password"),
+                        },
+                        vars: vec!["username".to_string(), "password".to_string()],
+                    }),
                     _ => None,
                 },
                 Some("apiKey") => {

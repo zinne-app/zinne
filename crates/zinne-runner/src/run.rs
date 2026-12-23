@@ -423,10 +423,20 @@ async fn run_phases(
             }
         }
     }
-    let sent = Some(request.clone());
+    let mut sent = Some(request.clone());
 
-    let resp = match engine.send(request, cancel.clone()).await {
-        Ok(resp) => resp,
+    let resp = match engine
+        .send_with_auth(request, prepared.auth, cancel.clone())
+        .await
+    {
+        Ok(done) => {
+            // The request as sent includes what its auth added.
+            if let (Some(sent), Some(auth)) = (&mut sent, done.auth) {
+                sent.url = auth.url;
+                sent.headers.extend(auth.headers);
+            }
+            done.response
+        }
         Err(e) => {
             let err = Err(RunError::Http(e));
             return st.finish(unresolved, sent, err, Vec::new(), Vec::new());

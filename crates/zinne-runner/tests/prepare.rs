@@ -760,3 +760,45 @@ fn graphql_variables_that_are_not_an_object_are_not_sent() {
         assert!(!e.to_string().contains("s3cret"), "{e}");
     }
 }
+
+#[test]
+fn automatic_headers_of_auth_worked_out_while_sending() {
+    let names = |own: &[KeyValue], auth: &Auth| -> Vec<(String, bool)> {
+        automatic_headers(own, &[], auth, &Body::None)
+            .into_iter()
+            .filter(|h| h.source == AutoSource::Auth)
+            .map(|h| (h.name, h.overridden))
+            .collect()
+    };
+    let digest = Auth::Digest {
+        username: "u".into(),
+        password: "p".into(),
+    };
+    let mine = [kv("authorization", "mine", true)];
+    let sent = |n: &str| (n.to_string(), false);
+    let overridden = vec![("Authorization".to_string(), true)];
+    assert_eq!(names(&[], &digest), [sent("Authorization")]);
+    assert_eq!(names(&mine, &digest), overridden);
+
+    let aws = |service: &str, token: &str| {
+        Auth::AwsSigV4(AwsSigV4 {
+            service: service.into(),
+            session_token: token.into(),
+            ..Default::default()
+        })
+    };
+    assert_eq!(
+        names(&[], &aws("sqs", "")),
+        [sent("Authorization"), sent("X-Amz-Date")]
+    );
+    assert_eq!(
+        names(&[], &aws("s3", "t")),
+        [
+            sent("Authorization"),
+            sent("X-Amz-Date"),
+            sent("X-Amz-Security-Token"),
+            sent("X-Amz-Content-Sha256")
+        ]
+    );
+    assert_eq!(names(&mine, &aws("s3", "t")), overridden);
+}

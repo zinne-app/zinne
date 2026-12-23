@@ -140,6 +140,26 @@ Under the fields, a status line shows the state for the active environment: "No 
 
 `zinne-cli` fetches tokens the same way, once per run, for client credentials and password. It does not support the authorization code grant, because it can't open a browser: a request that needs a sign-in fails with a message saying so, and the run carries on. Use the password or client credentials grant, or set the `Authorization` header from an environment variable.
 
+## Digest and AWS Signature
+
+**Digest Auth** (`type = "digest"`) takes a username and password. The request goes out once without credentials; when the server answers 401 with a Digest challenge, Zinne sends it again with the answer. The response pane shows the second response, and its time covers both. MD5, SHA-256 and SHA-512-256 are supported, with their `-sess` variants, `qop` `auth` and `auth-int`, and older servers that send no `qop`. A server that doesn't ask for Digest just gets the plain request.
+
+**AWS Signature** (`type = "aws-sigv4"`) signs the request with AWS Signature Version 4, in headers.
+
+```toml
+[auth]
+type = "aws-sigv4"
+access_key = "{{awsAccessKeyId}}"
+secret_key = "{{awsSecretAccessKey}}"
+session_token = "{{awsSessionToken}}"   # optional, for temporary credentials
+region = "eu-west-1"
+service = "s3"
+```
+
+`service` is the name AWS signs with, which isn't always the first part of the host: `execute-api` for API Gateway, `ses` for `email.*`, `bedrock` for `bedrock-runtime.*`. The keys come from these fields only; Zinne doesn't read `~/.aws` or the AWS environment variables. The request is signed as it is sent, after variables, params and the body are filled in, and a `+` in the query is sent as `%20`, which is how AWS reads a space. An `X-Amz-Date` or `X-Amz-Content-Sha256` header of your own (`UNSIGNED-PAYLOAD`, say) is used as it is. Presigned URLs and Signature Version 4A aren't supported.
+
+Both can be set on a folder or the collection and inherited, and both step aside for an enabled `Authorization` header. A redirect to the same origin is answered or signed again; a redirect to another origin gets no credentials. The Timeline shows the headers that were added. *Copy as cURL* writes `--digest` or `--aws-sigv4`, and pasting such a command fills the fields in.
+
 ## cURL and OpenAPI
 
 **Paste cURL.** Paste a `curl ...` command into the URL bar and it fills in the method, URL, query parameters, headers, auth and body of the current tab. The tab stays an unsaved draft. Anything the importer ignored is listed. A pasted URL that starts with the base URL of the active environment is rewritten to `{{baseUrl}}`.
@@ -334,7 +354,7 @@ QuickJS cannot interrupt a single long native call (a huge `'x'.repeat(n)`, for 
 
 **Console.** The Console panel shows every `console.*` call of a run with its level, phase and origin (collection, folder or request). It keeps at most 5000 entries, 64 KiB per entry and 1 MiB per run. Past a limit, one last warning reads `... n more console messages dropped`. The Console and the test results are masked: every value bound to a name the active environment declares secret (from any layer, including values a script set) is replaced, and so is anything the Timeline already masks. A secret a script derives itself (`btoa(user + ':' + pass)`) is not recognised by value.
 
-**Import Postman Collection.** *Import Postman Collection...* turns a Postman Collection v2.0 or v2.1 file into a new collection: folders, requests, auth (including OAuth 2.0 authorization code and password grants; a callback URL that isn't a loopback address is dropped, so register the default loopback redirect URI with the provider), bodies, variables, scripts, tests and the environments you add in the same dialog. Before anything is written, the dialog lists every value that looks like a secret (marked secret in an environment, or a name containing token, password, secret, apikey, ...) with a **Keep secret** toggle, on by default. A secret you keep goes to `.local/secrets/<env>.toml` (never committed) and its name to the environment's `secrets` list; one you switch off is written as a normal variable. A collection-level secret is added to every environment the import writes. The report lists what was skipped or approximated: unsupported auth types such as OAuth 1.0, Digest and the OAuth2 implicit grant, unsupported script calls such as `require`, `pm.cookies` and CryptoJS members outside the subset, file bodies and file parts (the import copies no files: a relative path is looked up in the new collection's folder when sending, so copy the file there; an absolute path or one outside the collection is cleared), unimplemented dynamic variables, disabled scripts, variable conflicts, and each secret moved. Nothing is fatal. A Postman Collection v1 file or a JSON file that isn't a collection is refused with a message; re-export v1 collections from Postman as v2.1.
+**Import Postman Collection.** *Import Postman Collection...* turns a Postman Collection v2.0 or v2.1 file into a new collection: folders, requests, auth (including Digest, AWS Signature, and OAuth 2.0 authorization code and password grants; a callback URL that isn't a loopback address is dropped, so register the default loopback redirect URI with the provider), bodies, variables, scripts, tests and the environments you add in the same dialog. Before anything is written, the dialog lists every value that looks like a secret (marked secret in an environment, or a name containing token, password, secret, apikey, ...) with a **Keep secret** toggle, on by default. A secret you keep goes to `.local/secrets/<env>.toml` (never committed) and its name to the environment's `secrets` list; one you switch off is written as a normal variable. A collection-level secret is added to every environment the import writes. The report lists what was skipped or approximated: unsupported auth types such as OAuth 1.0, Digest and the OAuth2 implicit grant, unsupported script calls such as `require`, `pm.cookies` and CryptoJS members outside the subset, file bodies and file parts (the import copies no files: a relative path is looked up in the new collection's folder when sending, so copy the file there; an absolute path or one outside the collection is cleared), unimplemented dynamic variables, disabled scripts, variable conflicts, and each secret moved. Nothing is fatal. A Postman Collection v1 file or a JSON file that isn't a collection is refused with a message; re-export v1 collections from Postman as v2.1.
 
 **Import Postman Environment.** *Import Postman Environment...* adds an environment or a globals file to the open collection, with the same secrets toggles and report. Globals go into the collection's variables; a name that both define keeps the collection's value and is reported.
 

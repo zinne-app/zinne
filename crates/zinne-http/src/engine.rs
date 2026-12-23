@@ -3,16 +3,46 @@ use std::error::Error as StdError;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
-use reqwest::{Client, Method, Url, multipart};
+use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
+use reqwest::{Client, Method, Response, Url, multipart};
 use reqwest_cookie_store::CookieStoreMutex;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
     CookieInfo, HttpError, HttpResponse, HttpSettings, PreparedBody, PreparedPart,
-    PreparedPartKind, PreparedRequest, RedirectHop,
+    PreparedPartKind, PreparedRequest, RedirectHop, SigV4,
 };
-use crate::{redirect, tls};
+use crate::{digest, redirect, sigv4, tls};
+
+/// Auth worked out while sending, because it depends on the final request or
+/// on the server's answer. No `Debug`: it holds secrets.
+#[derive(Clone, PartialEq)]
+pub enum SendAuth {
+    /// Sent once without credentials, then again with the answer to the
+    /// server's `Digest` challenge.
+    Digest {
+        username: String,
+        password: String,
+    },
+    AwsSigV4(SigV4),
+}
+
+/// A response, and what [`SendAuth`] added to get it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Sent {
+    pub response: HttpResponse,
+    /// `None` without a [`SendAuth`], or with an explicit `Authorization`
+    /// header, which takes its place.
+    pub auth: Option<AuthSent>,
+}
+
+/// The first request (before any redirect) as its auth left it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AuthSent {
+    pub url: String,
+    /// The headers added; none when the server didn't ask for Digest.
+    pub headers: Vec<(String, String)>,
+}
 
 /// One engine per open collection. Owns the cookie jar shared by all its clients.
 pub struct HttpEngine {
@@ -87,10 +117,23 @@ impl HttpEngine {
         req: PreparedRequest,
         cancel: CancellationToken,
     ) -> Result<HttpResponse, HttpError> {
+        let sent = self.send_with_auth(req, None, cancel).await?;
+        Ok(sent.response)
+    }
+
+    /// As [`HttpEngine::send`], with `auth` applied to the request and to
+    /// each redirect that stays on its origin. A redirect to another origin
+    /// goes without, so the credentials can't be used there.
+    pub async fn send_with_auth(
+        &self,
+        req: PreparedRequest,
+        auth: Option<SendAuth>,
+        cancel: CancellationToken,
+    ) -> Result<Sent, HttpError> {
         let client = self.client(req.skip_tls_verify)?;
         let timeout = req.timeout.unwrap_or(self.settings.default_timeout);
         let start = Instant::now();
-        let exchange = tokio::time::timeout(timeout, exchange(&client, req, start));
+        let exchange = tokio::time::timeout(timeout, exchange(&client, req, auth, start));
         tokio::select! {
             _ = cancel.cancelled() => Err(HttpError::Cancelled),
             r = exchange => r.unwrap_or(Err(HttpError::Timeout)),
@@ -110,8 +153,9 @@ enum SendBody {
 async fn exchange(
     client: &Client,
     req: PreparedRequest,
+    auth: Option<SendAuth>,
     start: Instant,
-) -> Result<HttpResponse, HttpError> {
+) -> Result<Sent, HttpError> {
     let mut method = Method::from_bytes(req.method.as_bytes())
         .map_err(|e| HttpError::InvalidRequest(format!("method {:?}: {e}", req.method)))?;
     let mut url = Url::parse(&req.url)
@@ -130,17 +174,48 @@ async fn exchange(
         PreparedBody::Multipart(parts) => SendBody::Multipart(parts),
     };
     let mut redirects = Vec::new();
+    let mut auth = auth.filter(|_| !headers.contains_key(AUTHORIZATION));
+    if auth.is_some()
+        && let SendBody::Multipart(parts) = &body
+    {
+        // The signature may cover the body, so its bytes have to be fixed.
+        let form = build_form(parts).await?;
+        let content_type = format!("multipart/form-data; boundary={}", form.boundary());
+        let content_type = HeaderValue::from_str(&content_type)
+            .map_err(|e| HttpError::InvalidRequest(e.to_string()))?;
+        headers.insert(CONTENT_TYPE, content_type);
+        body = SendBody::Bytes(form_bytes(form).await?);
+    }
+    let mut auth_sent = None;
 
     let mut resp = loop {
-        let mut builder = client
-            .request(method.clone(), url.clone())
-            .headers(headers.clone());
-        builder = match &body {
-            SendBody::None => builder,
-            SendBody::Bytes(b) => builder.body(b.clone()),
-            SendBody::Multipart(parts) => builder.multipart(build_form(parts).await?),
+        let (resp, added) = match &auth {
+            None => {
+                let resp = send_once(client, &method, &url, headers.clone(), &body).await?;
+                (resp, Vec::new())
+            }
+            Some(SendAuth::AwsSigV4(keys)) => {
+                sigv4::plain_spaces(&mut url);
+                let now = sigv4::amz_date();
+                let added = sigv4::sign(keys, method.as_str(), &url, &headers, body.bytes(), &now)?;
+                let mut signed = headers.clone();
+                signed.extend(added.iter().cloned());
+                let resp = send_once(client, &method, &url, signed, &body).await?;
+                (resp, added)
+            }
+            Some(SendAuth::Digest { username, password }) => {
+                send_digest(client, &method, &url, &headers, &body, username, password).await?
+            }
         };
-        let resp = builder.send().await.map_err(|e| map_error(&e))?;
+        if auth.is_some() && auth_sent.is_none() {
+            auth_sent = Some(AuthSent {
+                url: url.to_string(),
+                headers: added
+                    .iter()
+                    .map(|(n, v)| (shown_name(n), text(v)))
+                    .collect(),
+            });
+        }
         if !req.follow_redirects {
             break resp;
         }
@@ -155,6 +230,9 @@ async fn exchange(
             status,
             url: url.to_string(),
         });
+        if url.origin() != next.url.origin() {
+            auth = None;
+        }
         redirect::strip_headers(&mut headers, next.drop_body, &url, &next.url);
         if next.drop_body {
             body = SendBody::None;
@@ -168,18 +246,13 @@ async fn exchange(
     let headers = resp
         .headers()
         .iter()
-        .map(|(k, v)| {
-            (
-                k.as_str().to_owned(),
-                String::from_utf8_lossy(v.as_bytes()).into_owned(),
-            )
-        })
+        .map(|(k, v)| (k.as_str().to_owned(), text(v)))
         .collect();
     let mut body = Vec::new();
     while let Some(chunk) = resp.chunk().await.map_err(|e| map_body_error(&e))? {
         body.extend_from_slice(&chunk);
     }
-    Ok(HttpResponse {
+    let response = HttpResponse {
         status: status.as_u16(),
         reason: status.canonical_reason().unwrap_or("").to_owned(),
         headers,
@@ -187,7 +260,123 @@ async fn exchange(
         elapsed: start.elapsed(),
         final_url,
         redirects,
+    };
+    Ok(Sent {
+        response,
+        auth: auth_sent,
     })
+}
+
+impl SendBody {
+    /// The bytes sent; a multipart form has none until it is built.
+    fn bytes(&self) -> &[u8] {
+        match self {
+            SendBody::Bytes(b) => b,
+            SendBody::None | SendBody::Multipart(_) => &[],
+        }
+    }
+}
+
+fn text(v: &HeaderValue) -> String {
+    String::from_utf8_lossy(v.as_bytes()).into_owned()
+}
+
+/// `x-amz-date` as people write it: `X-Amz-Date`.
+fn shown_name(name: &HeaderName) -> String {
+    name.as_str()
+        .split('-')
+        .map(|w| w[..1].to_ascii_uppercase() + &w[1..])
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
+async fn send_once(
+    client: &Client,
+    method: &Method,
+    url: &Url,
+    headers: HeaderMap,
+    body: &SendBody,
+) -> Result<Response, HttpError> {
+    let builder = client.request(method.clone(), url.clone()).headers(headers);
+    let builder = match body {
+        SendBody::None => builder,
+        SendBody::Bytes(b) => builder.body(b.clone()),
+        SendBody::Multipart(parts) => builder.multipart(build_form(parts).await?),
+    };
+    builder.send().await.map_err(|e| map_error(&e))
+}
+
+/// Send without credentials and answer the server's `Digest` challenge, if
+/// it makes one this client knows. Returns the last response and the header
+/// that got it.
+async fn send_digest(
+    client: &Client,
+    method: &Method,
+    url: &Url,
+    headers: &HeaderMap,
+    body: &SendBody,
+    username: &str,
+    password: &str,
+) -> Result<(Response, Vec<(HeaderName, HeaderValue)>), HttpError> {
+    let mut resp = send_once(client, method, url, headers.clone(), body).await?;
+    let mut added = Vec::new();
+    // A second answer only for a nonce that expired in between: any other
+    // refusal means the credentials are wrong.
+    for retry in [false, true] {
+        if resp.status().as_u16() != 401 {
+            break;
+        }
+        let Some(challenge) = digest::challenge(resp.headers()) else {
+            break;
+        };
+        if retry && !challenge.stale {
+            break;
+        }
+        drain(resp).await;
+        let uri = match url.query() {
+            Some(q) => format!("{}?{q}", url.path()),
+            None => url.path().to_owned(),
+        };
+        let target = digest::Target {
+            method: method.as_str(),
+            uri: &uri,
+            body: body.bytes(),
+        };
+        let cnonce = digest::new_cnonce().map_err(HttpError::Io)?;
+        let answer = challenge.answer(username, password, &target, &cnonce);
+        let answer = HeaderValue::from_bytes(answer.as_bytes()).map_err(|_| {
+            HttpError::InvalidRequest(
+                "Digest auth: the username has characters that can't go in a header".into(),
+            )
+        })?;
+        let mut answered = headers.clone();
+        answered.insert(AUTHORIZATION, answer.clone());
+        added = vec![(AUTHORIZATION, answer)];
+        resp = send_once(client, method, url, answered, body).await?;
+    }
+    Ok((resp, added))
+}
+
+/// Read a short body to its end, so the connection can be used again; a long
+/// one is dropped, which closes it.
+async fn drain(mut resp: Response) {
+    let mut left = 64 * 1024usize;
+    while let Ok(Some(chunk)) = resp.chunk().await {
+        match left.checked_sub(chunk.len()) {
+            Some(rest) => left = rest,
+            None => return,
+        }
+    }
+}
+
+async fn form_bytes(form: multipart::Form) -> Result<bytes::Bytes, HttpError> {
+    use futures_core::Stream as _;
+    let mut stream = std::pin::pin!(form.into_stream());
+    let mut out = Vec::new();
+    while let Some(chunk) = std::future::poll_fn(|cx| stream.as_mut().poll_next(cx)).await {
+        out.extend_from_slice(&chunk.map_err(|e| map_error(&e))?);
+    }
+    Ok(out.into())
 }
 
 async fn build_form(parts: &[PreparedPart]) -> Result<multipart::Form, HttpError> {

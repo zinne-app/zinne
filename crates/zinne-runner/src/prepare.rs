@@ -12,11 +12,15 @@ use zinne_core::model::{ApiKeyLocation, Auth, Body, GraphQl, KeyValue, PartValue
 use zinne_core::path_params::{path_param_rows, substitute_path_params};
 use zinne_core::vars::VarContext;
 use zinne_http::{
-    DEFAULT_USER_AGENT, HttpSettings, PreparedBody, PreparedPart, PreparedPartKind, PreparedRequest,
+    DEFAULT_USER_AGENT, HttpSettings, PreparedBody, PreparedPart, PreparedPartKind,
+    PreparedRequest, SendAuth, SigV4,
 };
 
 pub struct Prepared {
     pub request: PreparedRequest,
+    /// Digest or AWS Signature auth, worked out while sending. `None` with an
+    /// explicit `Authorization` header.
+    pub auth: Option<SendAuth>,
     /// Variable names that did not resolve, each once. Names in path param
     /// values come before the template's own names.
     pub unresolved: Vec<String>,
@@ -36,6 +40,9 @@ pub enum PrepareError {
     /// Holds what the JSON parser said, never the text itself.
     #[error("GraphQL variables must be a JSON object: {0}")]
     InvalidGraphQlVariables(String),
+    /// A field the signature can't be made without. Names the field.
+    #[error("AWS Signature: the {0} is empty")]
+    MissingAwsField(String),
 }
 
 /// Interpolates while collecting unresolved names (deduplicated, in order).
@@ -133,9 +140,41 @@ pub fn prepare(
 
     // Auth never overrides an explicit enabled header or param.
     let mut query_extra: Option<(String, String)> = None;
+    let mut send_auth = None;
+    let explicit = has_name(&headers, "Authorization");
     match &req.auth {
         // OAuth 2.0's token is fetched and added by `run`.
         Auth::Inherit | Auth::None | Auth::OAuth2(_) => {}
+        Auth::Digest { username, password } => {
+            let (username, password) = (it.text(username), it.text(password));
+            if !explicit {
+                send_auth = Some(SendAuth::Digest { username, password });
+            }
+        }
+        Auth::AwsSigV4(a) => {
+            // None of these holds a space, but a pasted one can end in one.
+            let [access_key, secret_key, session_token, region, service] =
+                a.texts().map(|t| it.text(t).trim().to_string());
+            if !explicit {
+                for (what, value) in [
+                    ("access key", &access_key),
+                    ("secret key", &secret_key),
+                    ("region", &region),
+                    ("service", &service),
+                ] {
+                    if value.is_empty() {
+                        return Err(PrepareError::MissingAwsField(what.into()));
+                    }
+                }
+                send_auth = Some(SendAuth::AwsSigV4(SigV4 {
+                    access_key,
+                    secret_key,
+                    session_token,
+                    region,
+                    service,
+                }));
+            }
+        }
         Auth::Bearer { token } => {
             let v = format!("Bearer {}", it.text(token));
             if !has_name(&headers, "Authorization") {
@@ -267,6 +306,7 @@ pub fn prepare(
             follow_redirects: s.follow_redirects.unwrap_or(true),
             skip_tls_verify: s.skip_tls_verify.unwrap_or(defaults.skip_tls_verify),
         },
+        auth: send_auth,
         unresolved: it.unresolved,
     })
 }

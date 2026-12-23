@@ -337,3 +337,48 @@ auth_url = \"http://a/authorize\"
         "{e}"
     );
 }
+
+#[test]
+fn digest_and_aws_signature_round_trip() {
+    let base = parse_request("name = \"x\"\nurl = \"http://a\"\n").unwrap();
+    let with = |auth: Auth| Request {
+        auth,
+        ..base.clone()
+    };
+    let digest = with(Auth::Digest {
+        username: "me".into(),
+        password: "{{password}}".into(),
+    });
+    let text = write_request(&digest, None);
+    assert!(
+        text.contains(
+            "[auth]\ntype = \"digest\"\nusername = \"me\"\npassword = \"{{password}}\"\n"
+        ),
+        "{text}"
+    );
+    assert_eq!(parse_request(&text).unwrap(), digest);
+
+    let mut keys = AwsSigV4 {
+        access_key: "{{id}}".into(),
+        secret_key: "{{secret}}".into(),
+        session_token: String::new(),
+        region: "eu-west-1".into(),
+        service: "s3".into(),
+    };
+    let aws = with(Auth::AwsSigV4(keys.clone()));
+    // Switching an existing file to it leaves nothing of the old type.
+    let text = write_request(&aws, Some(&text));
+    assert!(text.contains("type = \"aws-sigv4\""), "{text}");
+    assert!(!text.contains("password"), "{text}");
+    assert!(!text.contains("session_token"), "{text}");
+    assert_eq!(parse_request(&text).unwrap(), aws);
+
+    keys.session_token = "{{session}}".into();
+    let aws = with(Auth::AwsSigV4(keys));
+    let text = write_request(&aws, Some(&text));
+    assert_eq!(parse_request(&text).unwrap(), aws);
+    // And back.
+    let text = write_request(&digest, Some(&text));
+    assert!(!text.contains("secret_key"), "{text}");
+    assert_eq!(parse_request(&text).unwrap(), digest);
+}

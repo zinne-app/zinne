@@ -63,13 +63,18 @@ pub fn resolve_for_copy(
     match &mut r.auth {
         Auth::Inherit | Auth::None => {}
         Auth::Bearer { token } => *token = x.text(token),
-        Auth::Basic { username, password } => {
+        Auth::Basic { username, password } | Auth::Digest { username, password } => {
             *username = x.text(username);
             *password = x.text(password);
         }
         Auth::ApiKey { key, value, .. } => {
             *key = x.text(key);
             *value = x.text(value);
+        }
+        Auth::AwsSigV4(a) => {
+            for t in a.texts_mut() {
+                *t = x.text(t);
+            }
         }
         // Copied without a token: getting one means a network call.
         Auth::OAuth2(o) => {

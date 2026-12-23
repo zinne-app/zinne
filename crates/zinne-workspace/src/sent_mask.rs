@@ -128,7 +128,8 @@ impl SentMask {
                     headers.insert("authorization".to_string());
                 }
             }
-            Auth::Basic { username, password } => {
+            // A Digest answer can be used to guess the password offline.
+            Auth::Basic { username, password } | Auth::Digest { username, password } => {
                 if f.secret(username, 0) | f.secret(password, 0) {
                     headers.insert("authorization".to_string());
                 }
@@ -141,6 +142,17 @@ impl SentMask {
                 let secret = f.secret(key, 0) | f.secret(value, 0);
                 if secret && *location == ApiKeyLocation::Header {
                     headers.insert(name_of(key));
+                }
+            }
+            Auth::AwsSigV4(a) => {
+                for text in a.texts() {
+                    f.secret(text, 0);
+                }
+                // The signature doesn't give the secret key away, and its
+                // scope is what one looks at when AWS refuses it, so only
+                // the values (the access key, say) are masked there.
+                if f.secret(&a.session_token, 0) {
+                    headers.insert("x-amz-security-token".to_string());
                 }
             }
             Auth::OAuth2(o) => {

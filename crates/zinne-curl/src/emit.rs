@@ -2,6 +2,7 @@ use url::form_urlencoded;
 use zinne_core::model::{ApiKeyLocation, Auth, Body, KeyValue, Method, PartValue, Request};
 
 use crate::CurlNotice;
+use crate::parse::SESSION_TOKEN;
 
 /// Single-quotes a value for a POSIX shell.
 fn quote(s: &str) -> String {
@@ -111,6 +112,23 @@ pub fn to_curl(req: &Request) -> String {
             value,
             location: ApiKeyLocation::Header,
         } => args.push(header_arg(key, value)),
+        Auth::Digest { username, password } => {
+            args.push("--digest".into());
+            args.push(format!("-u {}", quote(&format!("{username}:{password}"))));
+        }
+        Auth::AwsSigV4(a) => {
+            args.push(format!(
+                "--aws-sigv4 {}",
+                quote(&format!("aws:amz:{}:{}", a.region, a.service))
+            ));
+            args.push(format!(
+                "-u {}",
+                quote(&format!("{}:{}", a.access_key, a.secret_key))
+            ));
+            if !a.session_token.is_empty() && !has_header(&req.headers, SESSION_TOKEN) {
+                args.push(header_arg(SESSION_TOKEN, &a.session_token));
+            }
+        }
         _ => {}
     }
 
