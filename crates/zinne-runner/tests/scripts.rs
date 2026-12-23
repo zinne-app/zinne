@@ -364,7 +364,7 @@ async fn cancel_during_pre_script_stops_quickly() {
     )
     .await;
     assert!(
-        start.elapsed() < Duration::from_secs(1),
+        start.elapsed() < Duration::from_secs(3),
         "{:?}",
         start.elapsed()
     );

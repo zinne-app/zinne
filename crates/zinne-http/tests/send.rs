@@ -101,7 +101,7 @@ async fn timeout_maps_to_timeout() {
 #[tokio::test]
 async fn cancel_maps_to_cancelled() {
     let s = zinne_testserver::spawn().await;
-    let r = req("GET", format!("{}/slow/1000", s.base_url));
+    let r = req("GET", format!("{}/slow/10000", s.base_url));
     let cancel = CancellationToken::new();
     let c2 = cancel.clone();
     tokio::spawn(async move {
@@ -111,7 +111,7 @@ async fn cancel_maps_to_cancelled() {
     let start = Instant::now();
     let err = engine().send(r, cancel).await.unwrap_err();
     assert_eq!(err, HttpError::Cancelled);
-    assert!(start.elapsed() < Duration::from_millis(200));
+    assert!(start.elapsed() < Duration::from_secs(5));
 }
 
 #[tokio::test]

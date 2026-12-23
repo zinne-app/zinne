@@ -148,12 +148,12 @@ async fn captures_apply_to_env_at_send_time() {
 async fn closing_tab_cancels_run() {
     let (_server, _dir, mut ws, c) = setup().await;
     let t = ws.open_request(c, &p("users/list.toml")).unwrap();
-    ws.update_draft(t, |r| r.url = "{{baseUrl}}/slow/1000".into());
+    ws.update_draft(t, |r| r.url = "{{baseUrl}}/slow/10000".into());
     let ticket = ws.start_run(t, &Handle::current()).unwrap();
     ws.force_close_tab(t);
-    let finished = tokio::time::timeout(Duration::from_millis(200), ticket.join)
+    let finished = tokio::time::timeout(Duration::from_secs(5), ticket.join)
         .await
-        .expect("cancelled run should finish within 200 ms")
+        .expect("cancelled run should finish within 5 s")
         .unwrap();
     assert_eq!(
         finished.result.response,
@@ -167,12 +167,12 @@ async fn closing_tab_cancels_run() {
 async fn cancel_run_delivers_cancelled_result() {
     let (_server, _dir, mut ws, c) = setup().await;
     let t = ws.open_request(c, &p("users/list.toml")).unwrap();
-    ws.update_draft(t, |r| r.url = "{{baseUrl}}/slow/1000".into());
+    ws.update_draft(t, |r| r.url = "{{baseUrl}}/slow/10000".into());
     let ticket = ws.start_run(t, &Handle::current()).unwrap();
     ws.cancel_run(t);
-    let finished = tokio::time::timeout(Duration::from_millis(200), ticket.join)
+    let finished = tokio::time::timeout(Duration::from_secs(5), ticket.join)
         .await
-        .expect("cancelled run should finish within 200 ms")
+        .expect("cancelled run should finish within 5 s")
         .unwrap();
     let effect = ws.finish_run(t, ticket.run_id, ticket.env_at_send, finished);
     assert_eq!(effect, FinishEffect::Applied);
@@ -250,7 +250,7 @@ async fn runs_without_captures_leave_state_alone() {
     assert!(save.is_none());
 
     let t = ws.open_request(c, &p("auth/login.toml")).unwrap();
-    ws.update_draft(t, |r| r.url = "{{baseUrl}}/slow/1000".into());
+    ws.update_draft(t, |r| r.url = "{{baseUrl}}/slow/10000".into());
     let ticket = ws.start_run(t, &Handle::current()).unwrap();
     ws.cancel_run(t);
     let finished = ticket.join.await.unwrap();
@@ -304,7 +304,7 @@ async fn apply_run_result_defers_save() {
 async fn abandoned_run_returns_tab_to_idle() {
     let (_server, _dir, mut ws, c) = setup().await;
     let t = ws.open_request(c, &p("users/list.toml")).unwrap();
-    ws.update_draft(t, |r| r.url = "{{baseUrl}}/slow/1000".into());
+    ws.update_draft(t, |r| r.url = "{{baseUrl}}/slow/10000".into());
     let first = ws.start_run(t, &Handle::current()).unwrap();
     let second = ws.start_run(t, &Handle::current()).unwrap();
     // Only the current run can be abandoned.

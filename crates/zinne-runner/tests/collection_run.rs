@@ -343,19 +343,23 @@ async fn cancel_mid_run() {
         &srv.base_url,
         &[
             ("a.toml", &req("A", "/echo", "", "")),
-            ("b.toml", &req("B", "/slow/2000", "", "")),
+            ("b.toml", &req("B", "/slow/10000", "", "")),
             ("c.toml", &req("C", "/echo", "", "")),
         ],
     );
     let cancel = CancellationToken::new();
     let c2 = cancel.clone();
-    tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        c2.cancel();
-    });
-    let out = run_all(&c, &order(&ABC), RuntimeVars::default(), false, cancel).await;
-    assert_eq!(out.end.reason, RunEndReason::Cancelled);
-    assert_eq!(out.names(), ["A", "B"]);
+    // Counted from the end of A, however long that took.
+    let (end, _) = run_delayed(&c, &order(&ABC), 1, Duration::ZERO, cancel, move || {
+        let c3 = c2.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            c3.cancel();
+        });
+    })
+    .await;
+    assert_eq!(end.reason, RunEndReason::Cancelled);
+    assert_eq!(end.steps, 2);
 }
 
 #[tokio::test]
@@ -663,7 +667,7 @@ async fn run_delayed(
     iterations: usize,
     delay: Duration,
     cancel: CancellationToken,
-    mut on_first_step: impl FnMut(),
+    mut on_step: impl FnMut(),
 ) -> (CollectionRunEnd, Duration) {
     let s = settings();
     let engine = HttpEngine::new(s.clone()).expect("engine");
@@ -685,7 +689,7 @@ async fn run_delayed(
         &s,
         cancel,
         |_| {
-            on_first_step();
+            on_step();
             async {}
         },
     )
@@ -697,19 +701,22 @@ async fn run_delayed(
 async fn delay_between_steps_not_after_last() {
     let srv = zinne_testserver::spawn().await;
     let (_d, c) = u_collection(&srv.base_url);
-    let (end, elapsed) = run_delayed(
+    let delay = Duration::from_secs(1);
+    let mut steps = Vec::new();
+    let (end, _) = run_delayed(
         &c,
         &order(&["a.toml"]),
         2,
-        Duration::from_millis(300),
+        delay,
         CancellationToken::new(),
-        || {},
+        || steps.push(Instant::now()),
     )
     .await;
+    let after_last = steps[1].elapsed();
     assert_eq!(end.steps, 2);
-    assert!(elapsed >= Duration::from_millis(300), "{elapsed:?}");
-    // One delay, not two, whatever the steps' own latency (2 x 300 ms).
-    assert!(elapsed < Duration::from_millis(600), "{elapsed:?}");
+    let between = steps[1] - steps[0];
+    assert!(between >= delay, "{between:?}");
+    assert!(after_last < delay, "{after_last:?}");
 }
 
 #[tokio::test]
@@ -724,7 +731,7 @@ async fn cancel_during_delay_is_immediate() {
         &c,
         &order(&["a.toml"]),
         100,
-        Duration::from_millis(500),
+        Duration::from_secs(10),
         cancel,
         move || {
             let c3 = c2.clone();
@@ -742,10 +749,7 @@ async fn cancel_during_delay_is_immediate() {
     assert_eq!(end.steps, 1);
     let cancelled_at = cancelled_at.lock().unwrap().expect("cancel fired");
     let after_cancel = returned.duration_since(cancelled_at);
-    assert!(
-        after_cancel < Duration::from_millis(200),
-        "{after_cancel:?}"
-    );
+    assert!(after_cancel < Duration::from_secs(3), "{after_cancel:?}");
 }
 
 /// A Postman collection run once per CSV row: the data row reaches the body

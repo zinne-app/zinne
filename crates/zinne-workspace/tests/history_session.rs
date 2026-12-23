@@ -170,10 +170,10 @@ async fn pre_send_cancel_not_recorded_inflight_cancel_recorded() {
 
     s.ws.update_draft(t, |r| {
         r.scripts.pre = String::new();
-        r.url = "{{baseUrl}}/slow/2000".into();
+        r.url = "{{baseUrl}}/slow/10000".into();
     });
     let ticket = s.ws.start_run(t, &Handle::current()).unwrap();
-    tokio::time::sleep(Duration::from_millis(150)).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
     s.ws.cancel_run(t);
     let finished = ticket.join.await.unwrap();
     s.ws.finish_run(t, ticket.run_id, ticket.env_at_send, finished);

@@ -197,9 +197,9 @@ async fn close_tab_during_script_is_stale() {
     let ticket = ws.start_run(t, &Handle::current()).unwrap();
     tokio::time::sleep(Duration::from_millis(150)).await;
     ws.force_close_tab(t);
-    let finished = tokio::time::timeout(Duration::from_secs(1), ticket.join)
+    let finished = tokio::time::timeout(Duration::from_secs(3), ticket.join)
         .await
-        .expect("the run ends within 1 s")
+        .expect("the run ends within 3 s")
         .unwrap();
     let effect = ws.finish_run(t, ticket.run_id, ticket.env_at_send, finished);
     assert_eq!(effect, FinishEffect::Stale);

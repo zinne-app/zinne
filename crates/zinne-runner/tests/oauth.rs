@@ -701,7 +701,10 @@ async fn cancel_while_waiting() {
     let (r, ()) = tokio::join!(
         send_with(&c, "r.toml", "local", Some(idle(&calls)), cancel.clone()),
         async {
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            // Until the browser is asked to open, which it does only once.
+            while calls.load(Ordering::SeqCst) == 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
             assert_eq!(status(&c, "r.toml", "local"), TokenStatus::SigningIn);
             cancel.cancel();
         }

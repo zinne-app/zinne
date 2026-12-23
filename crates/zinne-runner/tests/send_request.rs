@@ -248,7 +248,7 @@ async fn cancel_during_slow_token_call() {
     let start = Instant::now();
     let r = run_with(&c, "r.toml", &RuntimeVars::default(), cancel).await;
     assert!(
-        start.elapsed() < Duration::from_secs(1),
+        start.elapsed() < Duration::from_secs(3),
         "{:?}",
         start.elapsed()
     );

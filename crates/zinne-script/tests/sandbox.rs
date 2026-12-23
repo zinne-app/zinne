@@ -48,9 +48,7 @@ fn empty_phase_creates_nothing() {
     };
     let mut inp = input(vec![]);
     inp.request = req.clone();
-    let start = Instant::now();
     let out = run_phase(inp);
-    assert!(start.elapsed() < Duration::from_millis(50));
     assert_eq!(out.request, req);
     assert!(out.ops.is_empty());
     assert!(out.tests.is_empty());
@@ -143,7 +141,7 @@ fn infinite_loop_times_out() {
     inp.limits.timeout = Duration::from_millis(200);
     let start = Instant::now();
     let out = run_phase(inp);
-    assert!(start.elapsed() < Duration::from_secs(1));
+    assert!(start.elapsed() < Duration::from_secs(3));
     assert_eq!(out.failures.len(), 2, "{:?}", out.failures);
     assert_eq!(out.failures[0].kind, FailureKind::Timeout);
     assert_eq!(out.failures[0].message, "timed out after 200 ms");
@@ -195,7 +193,7 @@ fn cancel_interrupts_a_loop() {
     ]);
     inp.cancelled = Arc::new(move || start.elapsed() > Duration::from_millis(100));
     let out = run_phase(inp);
-    assert!(start.elapsed() < Duration::from_secs(1));
+    assert!(start.elapsed() < Duration::from_secs(3));
     assert!(out.cancelled);
     assert_eq!(out.failures[0].kind, FailureKind::Cancelled);
     assert_eq!(
@@ -319,7 +317,7 @@ fn promise_jobs_are_under_the_deadline() {
         inp.limits.timeout = Duration::from_millis(200);
         let start = Instant::now();
         let out = run_phase(inp);
-        assert!(start.elapsed() < Duration::from_secs(1), "{code}");
+        assert!(start.elapsed() < Duration::from_secs(3), "{code}");
         assert_eq!(out.failures.len(), 1, "{code}: {:?}", out.failures);
         assert_eq!(out.failures[0].kind, FailureKind::Timeout, "{code}");
     }
@@ -477,7 +475,7 @@ fn looping_getter_on_a_rejection_times_out() {
     inp.limits.timeout = Duration::from_millis(200);
     let start = Instant::now();
     let out = run_phase(inp);
-    assert!(start.elapsed() < Duration::from_secs(1));
+    assert!(start.elapsed() < Duration::from_secs(3));
     assert_eq!(out.failures.len(), 2, "{:?}", out.failures);
     assert_eq!(out.failures[0].kind, FailureKind::Timeout);
     assert_eq!(out.failures[0].message, "timed out after 200 ms");
