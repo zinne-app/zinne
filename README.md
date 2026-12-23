@@ -172,7 +172,9 @@ operation = "Users"                  # optional
 
 `{{var}}` works in all three fields. Variables are kept as text, so an unquoted `{{limit}}` can stand for a number. Once resolved they must be a JSON object, or the request isn't sent. Postman imports, pasted cURL commands and scripts (`pm.request.body.graphql`) use the same body type. Versions of Zinne without GraphQL support can't open a request saved with it.
 
-There is no schema introspection or autocomplete yet, and no subscriptions.
+**Schema.** *Fetch schema* asks the endpoint for its schema with an introspection query; nothing is sent until you press it. It goes out like the request itself, with its URL, headers, auth and pre-request scripts in the active environment, but always as POST. Post-response scripts, asserts and captures don't run, what the scripts set is dropped, and it isn't recorded in history. The schema is kept in `.local/graphql/`, which is never committed, and is found again the next time you open a request to the same URL. Environments that share a URL share the schema. *Refresh schema* fetches it again; if that fails, the old one stays.
+
+The editor doesn't use the schema for autocomplete or error checking yet. Subscriptions aren't supported.
 
 ## Path params
 

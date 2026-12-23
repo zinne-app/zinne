@@ -7,6 +7,7 @@ pub mod auth;
 pub mod body;
 pub mod choice;
 pub mod graphql;
+pub mod graphql_schema;
 pub mod header;
 pub mod kv_table;
 pub mod path_params;
@@ -540,7 +541,7 @@ impl RequestEditor {
         let params = cx.new(|cx| KvTable::new("params-table", ("Name", "Value"), window, cx));
         let path_params = cx.new(|_| PathParamsTable::new());
         let headers = cx.new(|cx| KvTable::new("headers-table", ("Name", "Value"), window, cx));
-        let body = cx.new(|cx| BodyEditor::new(window, cx));
+        let body = cx.new(|cx| BodyEditor::new(model.clone(), window, cx));
         let auth = cx.new(|cx| AuthEditor::new(window, cx));
         let scripts = cx.new(|cx| ScriptsEditor::new(window, cx));
         let asserts = cx.new(|cx| AssertsEditor::new(window, cx));

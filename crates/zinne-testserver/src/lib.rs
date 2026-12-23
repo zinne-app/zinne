@@ -44,7 +44,61 @@ pub fn router() -> Router {
         .route("/token", post(oauth::token))
         .route("/authorize", get(oauth::authorize))
         .route("/gzip", get(gzip))
+        .route("/graphql", post(graphql))
         .layer(axum::middleware::from_fn(handle_time))
+}
+
+/// What `/graphql` answers an introspection query with. Its `Query` type's
+/// description is `note`.
+pub fn introspection_response(note: &str) -> Value {
+    let named = |kind: &str, name: &str| json!({"kind": kind, "name": name, "ofType": null});
+    let wrap = |kind: &str, of: Value| json!({"kind": kind, "name": null, "ofType": of});
+    let users = wrap(
+        "NON_NULL",
+        wrap("LIST", wrap("NON_NULL", named("OBJECT", "User"))),
+    );
+    let field = |name: &str, args: Value, ty: Value| {
+        json!({"name": name, "description": null, "args": args, "type": ty,
+            "isDeprecated": false, "deprecationReason": null})
+    };
+    let ty = |kind: &str, name: &str, description: Value, fields: Value| {
+        json!({"kind": kind, "name": name, "description": description, "fields": fields,
+            "inputFields": null, "interfaces": null, "enumValues": null, "possibleTypes": null})
+    };
+    let limit = json!([{"name": "limit", "description": "At most this many",
+        "type": named("SCALAR", "Int"), "defaultValue": "10"}]);
+    let id = field("id", json!([]), wrap("NON_NULL", named("SCALAR", "ID")));
+    json!({"data": {"__schema": {
+        "queryType": {"name": "Query"},
+        "mutationType": null,
+        "subscriptionType": null,
+        "types": [
+            ty("OBJECT", "Query", json!(note), json!([field("users", limit, users)])),
+            ty("OBJECT", "User", Value::Null, json!([id])),
+            ty("SCALAR", "Int", Value::Null, Value::Null),
+            ty("SCALAR", "ID", Value::Null, Value::Null),
+        ],
+        "directives": [],
+    }}})
+}
+
+/// Answers an introspection query with a small schema, noting the request's
+/// `Authorization`; one without that header is refused.
+async fn graphql(
+    headers: axum::http::HeaderMap,
+    axum::Json(body): axum::Json<Value>,
+) -> axum::Json<Value> {
+    let auth = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok());
+    let asked = body["query"]
+        .as_str()
+        .is_some_and(|q| q.contains("__schema"));
+    axum::Json(match auth {
+        Some(auth) if asked => introspection_response(auth),
+        Some(_) => json!({"data": {}}),
+        None => json!({"data": null, "errors": [{"message": "introspection needs a token"}]}),
+    })
 }
 
 /// Adds `x-handle-us`: the server's own handling time in microseconds.

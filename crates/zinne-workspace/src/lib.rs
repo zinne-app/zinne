@@ -6,6 +6,7 @@ pub mod curl;
 pub mod disk;
 pub mod env_edit;
 pub mod finder;
+pub mod graphql;
 pub mod history;
 pub mod json_filter;
 pub mod oauth;

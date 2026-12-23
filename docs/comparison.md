@@ -23,7 +23,7 @@ Legend: ✅ supported · ⚠️ partial · ❌ not supported
 |---|---|---|---|
 | HTTP/REST (all methods and custom ones) | ✅ | ✅ | ✅ |
 | Path params (`:id`) | ✅ | ✅ | ✅ |
-| GraphQL | ⚠️ Query, variables and operation name; no schema introspection or autocomplete | ✅ | ✅ |
+| GraphQL | ⚠️ Query, variables, operation name and schema introspection; no autocomplete | ✅ | ✅ |
 | WebSocket / Socket.IO | ❌ | ✅ | ⚠️ WebSocket in newer versions |
 | gRPC | ❌ | ✅ | ✅ |
 | MQTT / SSE / SOAP-specific | ❌ | ✅ | ⚠️ |
@@ -101,7 +101,7 @@ Legend: ✅ supported · ⚠️ partial · ❌ not supported
 ## Where things stand
 
 - **Where Zinne is ahead:** native speed, strong secret handling (masking everywhere, `.local/` kept out of git, no keychain), the OpenAPI three-way sync, asserts and captures you set up without code, and a Postman import that reviews secrets.
-- **Main gaps compared with Bruno:** no WebSocket or gRPC, no GraphQL schema introspection or autocomplete, no Digest auth, no code generation, and no embedded HTML/PDF preview.
+- **Main gaps compared with Bruno:** no WebSocket or gRPC, no GraphQL autocomplete, no Digest auth, no code generation, and no embedded HTML/PDF preview.
 - **Compared with Postman,** the gap is mostly its cloud platform (mocks, monitors, docs, team workspaces). Zinne leaves that out on purpose.
 
 ## Top features to add
@@ -111,7 +111,7 @@ Should add: how much the feature matters for Zinne's audience (developers testin
 | # | Feature | Should add | Difficulty | Why |
 |---|---|---|---|---|
 | 1 | **Code generation beyond cURL** (JavaScript, Python, Go and others, from the request as sent) | ★★★☆☆ | Low | Both competitors have it, and people paste requests into code all the time. Zinne already builds the request as sent for cURL, so each language is a template over that. Secrets need the same warning cURL copy gives. |
-| 2 | **GraphQL schema support** (introspection, autocomplete, inline validation) | ★★★☆☆ | High | Both competitors have it. The GraphQL body type is done; completion needs the schema fetched and cached, and cursor-aware parsing of half-typed queries. |
+| 2 | **GraphQL autocomplete** (completion, hover docs, inline validation) | ★★★☆☆ | High | Both competitors have it. The body type and fetching the schema are done; completion needs cursor-aware parsing of half-typed queries. |
 
 The headless CLI (`zinne-cli`), OAuth 2.0 (client credentials, authorization code and password grants), response preview, the JSON filter and the GraphQL body type are done.
 

@@ -308,6 +308,10 @@ mod mac {
         axum::Router::new().fallback(|uri: axum::http::Uri| async move {
             let path = uri.path_and_query().map_or("/", |p| p.as_str()).to_string();
             let json = (axum::http::header::CONTENT_TYPE, "application/json");
+            if path == "/graphql" {
+                let schema = zinne_testserver::introspection_response("").to_string();
+                return ([json], schema.into_bytes()).into_response();
+            }
             if path.ends_with(".png") {
                 return ([(axum::http::header::CONTENT_TYPE, "image/png")], red_png())
                     .into_response();
@@ -550,6 +554,8 @@ mod mac {
             let operation = find(&mut s, "graphql-operation")
                 .expect("operation")
                 .bounds();
+            let schema = find(&mut s, "graphql-schema").expect("schema").bounds();
+            assert!(schema.bottom() < query.top(), "{schema:?} {query:?}");
             assert!(query.bottom() < variables.top(), "{query:?} {variables:?}");
             assert!(variables.bottom() < operation.top());
             assert!(find(&mut s, "graphql-variables-error").is_none());
@@ -560,6 +566,24 @@ mod mac {
             shot(&mut s, &format!("graphql-invalid-{name}"), None);
 
             set(&mut s, "{\"limit\": 5}");
+            // The mock answers other paths with JSON that isn't GraphQL.
+            click(&mut s, "graphql-schema-fetch");
+            wait_until(&mut s, "error", |s| {
+                find(s, "graphql-schema-error").is_some()
+            });
+            shot(&mut s, &format!("graphql-schema-error-{name}"), None);
+            s.cx.update(|cx| {
+                model.update(cx, |m, cx| {
+                    m.ws.update_draft(t, |r| r.url = "{{baseUrl}}/graphql".into());
+                    cx.notify();
+                })
+            });
+            settle(&mut s);
+            click(&mut s, "graphql-schema-fetch");
+            wait_until(&mut s, "schema", |s| {
+                find(s, "graphql-schema-status")
+                    .is_some_and(|e| e.label() == Some("Schema: 4 types · fetched just now"))
+            });
             send_and_wait(&mut s, t);
             shot(&mut s, &format!("graphql-sent-{name}"), None);
         }

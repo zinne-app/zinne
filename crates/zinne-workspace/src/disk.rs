@@ -12,6 +12,7 @@ use std::time::SystemTime;
 
 use zinne_core::collection::Collection;
 
+use crate::graphql::SCHEMA_DIR;
 use crate::workspace::{
     CollectionId, Conflict, TabId, Workspace, WorkspaceError, no_collection, no_tab,
 };
@@ -27,7 +28,8 @@ pub struct DiskSnapshot {
 }
 
 impl DiskSnapshot {
-    /// Record all files under `root`, skipping `.git/` and `.local/state.toml`.
+    /// Record all files under `root`, skipping `.git/`, `.local/state.toml` and
+    /// the cached GraphQL schemas.
     /// Symlinked files are recorded by their target's metadata; symlinked
     /// directories are not descended into. Unreadable entries are left out.
     pub fn scan(root: &Path) -> DiskSnapshot {
@@ -51,6 +53,9 @@ impl DiskSnapshot {
                 continue;
             };
             if file_type.is_dir() {
+                if rel == SCHEMA_DIR {
+                    continue;
+                }
                 self.walk(&entry.path(), &format!("{rel}/"));
             } else if rel != STATE_FILE
                 && let Ok(meta) = fs::metadata(entry.path())

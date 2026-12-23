@@ -18,6 +18,7 @@ use zinne_app::model::{ModelEvent, RunnerGlobal, WorkspaceModel};
 use zinne_app::request::asserts::parse_assert_value;
 use zinne_app::request::auth::{AuthEditor, token_status_text};
 use zinne_app::request::body::collection_relative;
+use zinne_app::request::graphql_schema::SchemaBar;
 use zinne_app::request::{RequestEditor, SubTab};
 use zinne_app::shell::Shell;
 use zinne_app::theme::load_themes;
@@ -30,7 +31,7 @@ use zinne_workspace::commands::{COMMANDS, CommandId};
 use zinne_workspace::runs::Runner;
 use zinne_workspace::sent_mask::MASK;
 use zinne_workspace::settings::Settings;
-use zinne_workspace::workspace::{CollectionId, TabId, Workspace};
+use zinne_workspace::workspace::{CollectionId, RunState, TabId, Workspace};
 
 fn p(s: &str) -> RelPath {
     RelPath::from(s)
@@ -1834,4 +1835,97 @@ fn duplicate_with_sidebar_hidden_shows_and_focuses_it(cx: &mut TestAppContext) {
             .read_with(s.vcx, |m, _| m.ws.settings().sidebar_visible)
     );
     assert!(sidebar_focused(&mut s), "the copy's row can take keys");
+}
+
+#[gpui_kit::test]
+fn graphql_schema_is_fetched_on_demand_and_read_back(cx: &mut TestAppContext) {
+    let runner = Arc::new(Runner::new().unwrap());
+    let server = runner.handle().block_on(zinne_testserver::spawn());
+    let url = format!("{}/graphql", server.base_url);
+    let mut s = open(cx, |_| {});
+    s.vcx.executor().allow_parking();
+    s.vcx
+        .update(|_, cx| cx.set_global(RunnerGlobal(Arc::clone(&runner))));
+    let t = open_tab(&mut s, "auth/login.toml");
+    select(&mut s, SubTab::Body);
+    let change = |s: &mut Setup, f: &dyn Fn(&mut Request)| {
+        s.model.update(s.vcx, |m, cx| {
+            m.ws.update_draft(t, |r| f(r));
+            cx.notify();
+        });
+        s.vcx.run_until_parked();
+    };
+    let wait_for = |s: &mut Setup, id: &'static str, want: &str| {
+        let start = std::time::Instant::now();
+        loop {
+            s.vcx.run_until_parked();
+            let got = label(s, id);
+            if got.as_deref() == Some(want) {
+                return;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "{id} reads {got:?}, want {want:?}"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let press = |s: &mut Setup| {
+        s.vcx.update(|window, cx| {
+            window
+                .within("graphql-schema")
+                .click("graphql-schema-fetch", cx)
+        });
+    };
+    const STATUS: &str = "graphql-schema-status";
+    const FETCHED: &str = "Schema: 4 types · fetched just now";
+
+    change(&mut s, &|r| {
+        r.url = "{{nope}}/graphql".into();
+        r.auth = Auth::None;
+        r.body = Body::GraphQl(Box::default());
+    });
+    wait_for(&mut s, STATUS, "The URL has unresolved variables: nope");
+    change(&mut s, &|r| r.url = url.clone());
+    wait_for(&mut s, STATUS, "No schema");
+
+    press(&mut s);
+    wait_for(
+        &mut s,
+        "graphql-schema-error",
+        "Couldn't fetch the schema: the server refused introspection: introspection needs a token",
+    );
+    change(&mut s, &|r| r.auth = Auth::Bearer { token: "t".into() });
+    press(&mut s);
+    wait_for(&mut s, STATUS, FETCHED);
+    assert_eq!(label(&mut s, "graphql-schema-error"), None);
+    assert_eq!(
+        label(&mut s, "graphql-schema-fetch").as_deref(),
+        Some("Refresh schema")
+    );
+
+    // A slow endpoint can be cancelled, and has a schema of its own.
+    let slow = format!("{}/slow/60000", server.base_url);
+    change(&mut s, &|r| r.url = slow.clone());
+    wait_for(&mut s, STATUS, "No schema");
+    press(&mut s);
+    wait_for(&mut s, STATUS, "Fetching schema…");
+    assert_eq!(
+        label(&mut s, "graphql-schema-fetch").as_deref(),
+        Some("Cancel")
+    );
+    press(&mut s);
+    wait_for(&mut s, STATUS, "No schema");
+
+    // Another window over the same collection finds it on disk.
+    change(&mut s, &|r| r.url = url.clone());
+    let model = s.model.clone();
+    let fresh = s.vcx.update(|_, cx| cx.new(|cx| SchemaBar::new(model, cx)));
+    s.vcx.run_until_parked();
+    assert!(fresh.read_with(s.vcx, |bar, _| bar.schema().is_some()));
+    // The send wasn't a request of the user's.
+    assert!(s.model.read_with(s.vcx, |m, _| matches!(
+        m.ws.tab(t).unwrap().run,
+        RunState::Idle
+    )));
 }

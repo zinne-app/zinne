@@ -19,6 +19,7 @@ use zinne_core::model::{Body, GraphQl, KeyValue, Part, PartValue};
 use super::choice::{Choice, label_of};
 use super::graphql::GraphQlEditor;
 use super::kv_table::{BlankRowTable, KvTable, all_empty, enabled_box, on_row_input};
+use crate::model::WorkspaceModel;
 use crate::ui::buttons::delete_button;
 
 /// The body types: the id the file stores and the name the select shows.
@@ -137,12 +138,12 @@ pub struct BodyEditor {
 impl EventEmitter<Body> for BodyEditor {}
 
 impl BodyEditor {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(model: Entity<WorkspaceModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let kind = cx.new(|cx| {
             SelectState::new(BODY_KINDS.to_vec(), Some(IndexPath::default()), window, cx)
         });
         let editor = cx.new(|cx| EditorState::new(window, cx).soft_wrap(true));
-        let graphql = cx.new(|cx| GraphQlEditor::new(window, cx));
+        let graphql = cx.new(|cx| GraphQlEditor::new(model, window, cx));
         let form = cx.new(|cx| KvTable::new("form-table", ("Name", "Value"), window, cx));
         let parts = cx.new(|cx| PartsTable::new(window, cx));
         let file = cx.new(|cx| InputState::new(window, cx).placeholder("Path to a file"));

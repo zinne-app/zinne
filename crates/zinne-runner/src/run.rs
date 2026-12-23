@@ -265,10 +265,33 @@ pub async fn run(
     defaults: &HttpSettings,
     cancel: CancellationToken,
 ) -> RunResult {
+    run_phases(input, runtime, engine, defaults, cancel, true).await
+}
+
+/// As [`run`], but no post-response script runs, inherited ones included:
+/// for a send whose response isn't the one they expect.
+pub async fn run_without_post(
+    input: RunInput<'_>,
+    runtime: &RuntimeVars,
+    engine: &HttpEngine,
+    defaults: &HttpSettings,
+    cancel: CancellationToken,
+) -> RunResult {
+    run_phases(input, runtime, engine, defaults, cancel, false).await
+}
+
+async fn run_phases(
+    input: RunInput<'_>,
+    runtime: &RuntimeVars,
+    engine: &HttpEngine,
+    defaults: &HttpSettings,
+    cancel: CancellationToken,
+    with_post: bool,
+) -> RunResult {
     let c = input.collection;
     let env = input.env;
     let mut eff = resolve_effective(c, input.location, input.request);
-    let (pre, post) = if eff.pre_scripts.is_empty() && eff.post_scripts.is_empty() {
+    let (pre, mut post) = if eff.pre_scripts.is_empty() && eff.post_scripts.is_empty() {
         (Vec::new(), Vec::new())
     } else {
         let inherited = inherited_scripts(c, input.location);
@@ -281,6 +304,9 @@ pub async fn run(
             phase_scripts(&levels, input.request, |s| &s.post),
         )
     };
+    if !with_post {
+        post.clear();
+    }
     let cancelled: CancelCheck = {
         let t = cancel.clone();
         Arc::new(move || t.is_cancelled())

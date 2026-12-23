@@ -13,6 +13,8 @@ use gpui_kit::{
 use zinne_core::graphql::check_variables;
 use zinne_core::model::GraphQl;
 
+use super::graphql_schema::SchemaBar;
+use crate::model::WorkspaceModel;
 use crate::ui::dialog::message_element;
 
 /// Give gpui-kit's GraphQL grammar the highlight query it ships without.
@@ -32,6 +34,7 @@ pub struct GraphQlEditor {
     query: Entity<EditorState>,
     variables: Entity<EditorState>,
     operation: Entity<InputState>,
+    schema: Entity<SchemaBar>,
     value: GraphQl,
     _subscriptions: [Subscription; 3],
 }
@@ -39,7 +42,7 @@ pub struct GraphQlEditor {
 impl EventEmitter<GraphQl> for GraphQlEditor {}
 
 impl GraphQlEditor {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(model: Entity<WorkspaceModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         register_language();
         let editor = |language: &'static str, window: &mut Window, cx: &mut Context<Self>| {
             cx.new(|cx| {
@@ -62,6 +65,7 @@ impl GraphQlEditor {
             query,
             variables,
             operation,
+            schema: cx.new(|cx| SchemaBar::new(model, cx)),
             value: GraphQl::default(),
             _subscriptions: subscriptions,
         }
@@ -77,6 +81,10 @@ impl GraphQlEditor {
 
     pub fn operation(&self) -> &Entity<InputState> {
         &self.operation
+    }
+
+    pub fn schema(&self) -> &Entity<SchemaBar> {
+        &self.schema
     }
 
     /// Show `value`. Emits nothing.
@@ -139,6 +147,7 @@ impl Render for GraphQlEditor {
             .id("graphql-body")
             .test_support()
             .gap_2()
+            .child(self.schema.clone())
             .child(field(
                 "Query",
                 div()
