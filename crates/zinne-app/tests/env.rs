@@ -651,9 +651,9 @@ fn cookies_dialog_lists_and_clears(cx: &mut TestAppContext) {
     press(&mut s, CommandId::FocusUrl);
     palette(&mut s, "Cookies…");
     assert!(dialog_open(&mut s));
-    assert_eq!(dialog_width(&mut s), gpui_kit::px(640.), "Cookies is M");
+    assert_eq!(dialog_width(&mut s), gpui_kit::px(960.), "Cookies is L");
     let view = cookies_view(&mut s);
-    let listed = s.vcx.update(|_, cx| view.read(cx).cookies().to_vec());
+    let listed = s.vcx.update(|_, cx| view.read(cx).cookies(cx));
     assert_eq!(listed.len(), 1);
     let cookie = &listed[0];
     assert_eq!(
@@ -667,12 +667,12 @@ fn cookies_dialog_lists_and_clears(cx: &mut TestAppContext) {
     assert_eq!(cookie.domain, "127.0.0.1");
     assert_eq!(
         label(&mut s, ("cookie", 0usize)).as_deref(),
-        Some("sid = abc · 127.0.0.1 · /")
+        Some("sid = abc · 127.0.0.1 · / · Session")
     );
 
     click(&mut s, "cookies-clear");
     assert!(jar(&mut s).is_empty());
-    let listed = s.vcx.update(|_, cx| view.read(cx).cookies().len());
+    let listed = s.vcx.update(|_, cx| view.read(cx).cookies(cx).len());
     assert_eq!(listed, 0);
     assert!(label(&mut s, ("cookie", 0usize)).is_none());
     s.vcx.simulate_keystrokes("escape");
@@ -685,6 +685,118 @@ fn cookies_dialog_lists_and_clears(cx: &mut TestAppContext) {
     press(&mut s, CommandId::FocusUrl);
     palette(&mut s, "Clear Cookies");
     assert!(jar(&mut s).is_empty());
+}
+
+/// Type `text` over what the form's field holds.
+fn fill(s: &mut Setup, field: &str, text: &str) {
+    let view = cookies_view(s);
+    let input = s.vcx.update(|_, cx| view.read(cx).field(field)).unwrap();
+    s.vcx.update(|window, cx| {
+        input.update(cx, |i, cx| {
+            i.set_value("", window, cx);
+            i.focus(window, cx);
+        });
+        window.render_frame(cx);
+    });
+    s.vcx.simulate_input(text);
+    s.vcx.run_until_parked();
+}
+
+fn field(s: &mut Setup, field: &str) -> String {
+    let view = cookies_view(s);
+    s.vcx.update(|_, cx| {
+        let input = view.read(cx).field(field).unwrap();
+        input.read(cx).value().to_string()
+    })
+}
+
+#[gpui_kit::test]
+fn cookies_are_added_changed_and_deleted(cx: &mut TestAppContext) {
+    let mut s = open(cx, "", true);
+    let t = focus_url(&mut s);
+    s.model.update(s.vcx, |m, _| {
+        m.ws.update_draft(t, |r| r.url = "http://localhost:3000/x".into())
+    });
+    palette(&mut s, "Cookies…");
+    assert_eq!(
+        label(&mut s, "cookies-empty").as_deref(),
+        Some("No cookies")
+    );
+
+    // For the request's host, unless someone says otherwise.
+    click(&mut s, "cookies-add");
+    assert_eq!(field(&mut s, "domain"), "localhost");
+    assert_eq!(field(&mut s, "path"), "/");
+    click(&mut s, "cookie-save");
+    assert_eq!(
+        label(&mut s, "cookie-error").as_deref(),
+        Some("A cookie needs a name")
+    );
+    fill(&mut s, "name", "sid");
+    assert_eq!(label(&mut s, "cookie-error"), None);
+    fill(&mut s, "value", "abc");
+    fill(&mut s, "domain", ".Example.com");
+    fill(&mut s, "expires", "tomorrow");
+    click(&mut s, "cookie-secure");
+    // Enter saves, and leaves the dialog open.
+    s.vcx.simulate_keystrokes("enter");
+    s.vcx.run_until_parked();
+    assert!(
+        label(&mut s, "cookie-error")
+            .unwrap()
+            .starts_with("The expiry must")
+    );
+    fill(&mut s, "expires", "2099-12-31 18:00");
+    s.vcx.simulate_keystrokes("enter");
+    s.vcx.run_until_parked();
+    assert!(dialog_open(&mut s));
+    assert_eq!(label(&mut s, "cookie-error"), None);
+    assert_eq!(
+        label(&mut s, ("cookie", 0usize)).as_deref(),
+        Some("sid = abc · .example.com · / · 2099-12-31 18:00 · Secure")
+    );
+
+    // A click opens it; escape leaves the form, then the dialog.
+    click(&mut s, ("cookie", 0usize));
+    assert_eq!(field(&mut s, "expires"), "2099-12-31 18:00");
+    fill(&mut s, "value", "lost");
+    s.vcx.simulate_keystrokes("escape");
+    s.vcx.run_until_parked();
+    assert!(dialog_open(&mut s));
+    assert_eq!(jar(&mut s)[0].value, "abc");
+
+    // Opening another cookie, and Done, save what was changed.
+    click(&mut s, ("cookie", 0usize));
+    fill(&mut s, "value", "new");
+    click(&mut s, "cookies-add");
+    assert_eq!(jar(&mut s)[0].value, "new");
+    fill(&mut s, "name", "sid");
+    fill(&mut s, "domain", "example.com");
+    click(&mut s, "dialog-done");
+    assert!(dialog_open(&mut s));
+    let error = label(&mut s, "cookie-error").unwrap();
+    assert!(error.starts_with("There is already"), "{error}");
+    fill(&mut s, "name", "other");
+    click(&mut s, "dialog-done");
+    assert!(!dialog_open(&mut s));
+    assert_eq!(jar(&mut s).len(), 2);
+
+    palette(&mut s, "Cookies…");
+    let view = cookies_view(&mut s);
+    click(&mut s, "cookies-filter");
+    s.vcx.simulate_input("OTH");
+    s.vcx.run_until_parked();
+    let listed = s.vcx.update(|_, cx| view.read(cx).cookies(cx));
+    assert_eq!(listed.len(), 1);
+    // Deleting one doesn't open it.
+    click(&mut s, ("cookie-delete", 0usize));
+    assert_eq!(label(&mut s, "cookie-form"), None);
+    assert_eq!(jar(&mut s).len(), 1);
+    assert_eq!(jar(&mut s)[0].name, "sid");
+    assert_eq!(
+        label(&mut s, "cookies-empty").as_deref(),
+        Some("No cookie matches the filter")
+    );
 }
 
 #[test]

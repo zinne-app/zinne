@@ -1,8 +1,9 @@
 use std::collections::HashMap;
 use std::error::Error as StdError;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use cookie_store::CookieStore;
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use reqwest::{Client, Method, Response, Url, multipart};
 use reqwest_cookie_store::CookieStoreMutex;
@@ -10,8 +11,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::sse::{self, Live, LiveEvent};
 use crate::{
-    CookieInfo, HttpError, HttpResponse, HttpSettings, PreparedBody, PreparedPart,
-    PreparedPartKind, PreparedRequest, RedirectHop, SigV4,
+    HttpError, HttpResponse, HttpSettings, PreparedBody, PreparedPart, PreparedPartKind,
+    PreparedRequest, RedirectHop, SigV4,
 };
 use crate::{digest, redirect, sigv4, tls, ws};
 
@@ -111,30 +112,8 @@ impl HttpEngine {
         builder.build().map_err(|e| map_error(&e))
     }
 
-    /// Every cookie currently in the jar.
-    pub fn cookies(&self) -> Vec<CookieInfo> {
-        let store = self.cookies.lock().unwrap_or_else(|e| e.into_inner());
-        store
-            .iter_any()
-            .map(|c| CookieInfo {
-                name: c.name().to_owned(),
-                value: c.value().to_owned(),
-                domain: c
-                    .domain
-                    .as_cow()
-                    .map(|d| d.into_owned())
-                    .unwrap_or_default(),
-                path: String::from(&c.path),
-            })
-            .collect()
-    }
-
-    /// Remove every cookie from the jar.
-    pub fn clear_cookies(&self) {
-        self.cookies
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clear();
+    pub(crate) fn jar(&self) -> MutexGuard<'_, CookieStore> {
+        self.cookies.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// How long `req` may take: its own limit, or the settings'.

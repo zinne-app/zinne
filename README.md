@@ -278,6 +278,14 @@ content = '{"id": "{{orderId}}"}'
 
 *Copy as cURL* gives a `grpcurl` command instead, as cURL can't make the call. Not supported: Digest and AWS Signature auth, an API key in the query, gRPC-Web, and sending compressed messages (compressed replies are read, with gzip). Plaintext calls don't go through the proxy; calls over TLS do.
 
+## Cookies
+
+Each collection has its own cookie jar. Cookies that servers set go in it and are sent back with later requests, by the rules browsers follow for domain, path, expiry and `Secure`. WebSockets and `pm.sendRequest` use the same jar; gRPC calls don't use it.
+
+**Cookies…**, in the sidebar's gear menu and the palette, lists the jar, with a filter. Click a cookie to change it, or press **New Cookie** to add one: it starts with the host of the active request. The domain can be typed as a host, as `.example.com` for its subdomains too, or as a whole URL. The expiry is a local date or date and time, or blank for a session cookie. Enter saves the cookie and Escape leaves it as it was; **Done** saves what you were changing. `Secure` cookies are also sent without TLS to this computer (`localhost`, `127.0.0.1`), as in browsers.
+
+The jar is kept in memory only: it is empty again when the collection is closed or Zinne quits. Values aren't masked in the dialog, and `{{vars}}` aren't filled in; to send a variable, set a `Cookie` header on the request, which is sent in place of the jar's cookies.
+
 ## Path params
 
 **Path params.** A `:name` that starts a URL path segment is a path param: `{{baseUrl}}/users/:id`. The name is `[A-Za-z_][A-Za-z0-9_]*`, so `/x:batchGet` has no param, and neither do ports, the query or the fragment. To send a literal `:name` segment, write `%3Aname`. The **Params** tab shows a **Path** section above **Query** with one row per name in the URL. The name is read-only and the value is saved in the request's `[path_params]` table. Values may use `{{var}}`. A value is always percent-encoded as one segment (`/` becomes `%2F`, a space `%20`, and a typed `%20` is sent as `%2520`). An empty value is sent as an empty segment and flagged, but the send is not blocked. Renaming `:id` by typing over it keeps its value; deleting the whole name first drops it. OpenAPI import writes `:name` and fills in each parameter's example; collections imported earlier keep their `{{name}}` URLs.

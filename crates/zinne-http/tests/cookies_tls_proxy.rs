@@ -53,6 +53,7 @@ async fn cookie_jar_persists_and_clears() {
             value: "abc".into(),
             domain: "127.0.0.1".into(),
             path: "/".into(),
+            ..CookieInfo::default()
         }]
     );
 

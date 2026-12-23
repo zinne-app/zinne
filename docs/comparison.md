@@ -39,7 +39,7 @@ Legend: ✅ supported · ⚠️ partial · ❌ not supported
 | OAuth 2.0 | ✅ Client credentials, authorization code with PKCE, password, refresh tokens (tokens kept in memory, masked); Postman import maps the grants | ✅ | ✅ |
 | Digest, AWS SigV4 | ✅ | ✅ | ✅ |
 | NTLM, Hawk, etc. | ❌ | ✅ | ⚠️ NTLM, WSSE |
-| Cookie jar | ⚠️ View and clear only | ✅ Full editor | ✅ |
+| Cookie jar | ✅ Editor to add, change, find and delete cookies; kept in memory only | ✅ Full editor | ✅ |
 | Proxy (system, manual, off) | ✅ (system mode reads env vars only) | ✅ | ✅ |
 | Custom CA, client certificate, skip TLS verify | ✅ | ✅ | ✅ |
 | Timeout and redirects per request | ✅ | ✅ | ✅ |
@@ -107,4 +107,4 @@ Legend: ✅ supported · ⚠️ partial · ❌ not supported
 
 ## Done from the earlier list
 
-The headless CLI (`zinne-cli`), OAuth 2.0 (client credentials, authorization code and password grants), Digest and AWS SigV4 auth, response preview, the JSON filter, the GraphQL body type with autocomplete and validation, WebSocket, GraphQL subscriptions, server-sent events, and gRPC are done.
+The headless CLI (`zinne-cli`), OAuth 2.0 (client credentials, authorization code and password grants), Digest and AWS SigV4 auth, response preview, the JSON filter, the GraphQL body type with autocomplete and validation, WebSocket, GraphQL subscriptions, server-sent events, gRPC, and the cookie editor are done.

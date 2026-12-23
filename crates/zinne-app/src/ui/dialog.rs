@@ -10,7 +10,7 @@ use gpui_kit::{
 };
 
 /// The three dialog widths: S for confirms, Save As and cURL; M for imports,
-/// the palette, the finder and Cookies; L for Environments, Import Report
+/// the palette and the finder; L for Environments, Cookies, Import Report
 /// and Update from OpenAPI.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DialogSize {

@@ -1,5 +1,6 @@
 //! HTTP engine: sends prepared requests and reports timing, errors and cancellation.
 
+mod cookies;
 mod digest;
 mod engine;
 mod grpc;
@@ -11,6 +12,7 @@ mod tls;
 mod types;
 mod ws;
 
+pub use cookies::{CookieError, CookieInfo, cookie_domain};
 pub use engine::{AuthSent, HttpEngine, SendAuth, Sent};
 pub use grpc::{GrpcAnswer, GrpcBody, GrpcSender, GrpcStatus};
 pub use sigv4::{SigV4, sends_payload_hash};

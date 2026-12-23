@@ -34,6 +34,9 @@ tokio = { version = "1.53.3", features = ["rt-multi-thread", "macros", "time", "
 tokio-util = "0.7.20"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "cookies", "multipart", "stream", "gzip", "deflate", "http2"] }
 reqwest_cookie_store = "0.10.0"
+# As reqwest_cookie_store has it.
+cookie_store = { version = "0.22.1", default-features = false }
+time = { version = "0.3.55", default-features = false, features = ["std"] }
 tokio-tungstenite = { version = "0.29.0", default-features = false }
 http-body-util = "0.1.5"
 prost = "0.14.6"

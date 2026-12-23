@@ -35,6 +35,7 @@ mod mac {
     use std::time::{Duration, Instant};
 
     use gpui_kit::base::Root;
+    use gpui_kit::component::WindowExt as _;
     use gpui_kit::test::{ElementSnapshot, TestWindowExt as _};
     use gpui_kit::{
         AnyWindowHandle, AppContext as _, Bounds, ElementId, Entity, Modifiers, MouseButton,
@@ -96,6 +97,7 @@ mod mac {
             ("request_header", request_header),
             ("left_view_recent", left_view_recent),
             ("env_more_menu", env_more_menu),
+            ("menu_cookies", menu_cookies),
             ("runner_failed", runner_failed),
             ("docs_no_request", docs_no_request),
             ("docs_request_empty_response", docs_request_empty_response),
@@ -753,6 +755,60 @@ mod mac {
             assert!(menu.right() <= gpui_kit::px(1200.), "{menu:?}");
             let after = shot(&mut s, &format!("env-more-{name}"), None);
             assert!(changed(&before, &after) > 1000, "the menu didn't open");
+        }
+    }
+
+    /// The cookies dialog, empty, with cookies, and with one being changed.
+    fn menu_cookies() {
+        for (name, choice, appearance) in THEMES {
+            let mut s = open((choice, appearance), |_| {});
+            open_request(&mut s, "auth/login.toml");
+            let shell = shell(&mut s);
+            let show = |s: &mut Setup| {
+                s.cx.update_window(s.window, |_, window, cx| {
+                    window.close_all_dialogs(cx);
+                    window.dispatch_action(Box::new(zinne_app::actions::ShowCookies), cx)
+                })
+                .unwrap();
+                rest(s);
+                assert!(s.cx.update(|cx| shell.read(cx).cookies().is_some()));
+            };
+            show(&mut s);
+            shot(&mut s, &format!("cookies-empty-{name}"), None);
+            let cookie = |name: &str, value: &str, domain: &str| zinne_http::CookieInfo {
+                name: name.into(),
+                value: value.into(),
+                domain: domain.into(),
+                path: "/".into(),
+                ..Default::default()
+            };
+            let long = "eyJhbGciOiJIUzI1NiJ9.".repeat(9);
+            let cookies = [
+                zinne_http::CookieInfo {
+                    subdomains: true,
+                    secure: true,
+                    http_only: true,
+                    expires: Some(4_102_444_800),
+                    ..cookie("session", &long, "example.com")
+                },
+                cookie("theme", "dark", "api.example.com"),
+                zinne_http::CookieInfo {
+                    path: "/users".into(),
+                    ..cookie("csrf", "f3a9", "localhost")
+                },
+            ];
+            s.cx.update(|cx| {
+                let engine = &s.model.read(cx).ws.collection(s.c).unwrap().engine;
+                for cookie in &cookies {
+                    engine.set_cookie(cookie, None).unwrap();
+                }
+            });
+            show(&mut s);
+            shot(&mut s, &format!("cookies-list-{name}"), None);
+            click(&mut s, ("cookie", 1usize));
+            rest(&mut s);
+            assert!(find(&mut s, "cookie-form").is_some());
+            shot(&mut s, &format!("cookies-form-{name}"), None);
         }
     }
 

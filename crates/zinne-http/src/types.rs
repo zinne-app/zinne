@@ -73,15 +73,6 @@ impl Default for HttpSettings {
     }
 }
 
-/// One cookie held in the engine's jar.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CookieInfo {
-    pub name: String,
-    pub value: String,
-    pub domain: String,
-    pub path: String,
-}
-
 /// One followed redirect: the URL that was requested and the 3xx status it
 /// answered with.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
