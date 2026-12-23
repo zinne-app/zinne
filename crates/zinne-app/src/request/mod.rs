@@ -12,6 +12,7 @@ pub mod graphql_schema;
 pub mod header;
 pub mod kv_table;
 pub mod path_params;
+pub mod schema_browser;
 pub mod scripts;
 pub mod url_bar;
 

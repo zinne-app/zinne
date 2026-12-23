@@ -23,7 +23,7 @@ Legend: ✅ supported · ⚠️ partial · ❌ not supported
 |---|---|---|---|
 | HTTP/REST (all methods and custom ones) | ✅ | ✅ | ✅ |
 | Path params (`:id`) | ✅ | ✅ | ✅ |
-| GraphQL | ⚠️ Query, variables, operation name, schema introspection or file, autocomplete, hover docs and inline errors; no subscriptions | ✅ | ✅ |
+| GraphQL | ⚠️ Query, variables, operation name, schema introspection or file, schema browser, autocomplete, hover docs and inline errors; no subscriptions | ✅ | ✅ |
 | WebSocket / Socket.IO | ❌ | ✅ | ⚠️ WebSocket in newer versions |
 | gRPC | ❌ | ✅ | ✅ |
 | MQTT / SSE / SOAP-specific | ❌ | ✅ | ⚠️ |

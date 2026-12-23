@@ -1923,6 +1923,40 @@ fn graphql_schema_is_fetched_on_demand_and_read_back(cx: &mut TestAppContext) {
     let fresh = s.vcx.update(|_, cx| cx.new(|cx| SchemaBar::new(model, cx)));
     s.vcx.run_until_parked();
     assert!(fresh.read_with(s.vcx, |bar, _| bar.schema().is_some()));
+    // The browser goes from page to page, by mouse or from the search.
+    const TITLE: &str = "schema-title";
+    s.vcx
+        .update(|window, cx| window.within("graphql-schema-browse").click("button", cx));
+    wait_for(&mut s, TITLE, "Schema");
+    // The dialog slides in.
+    std::thread::sleep(Duration::from_millis(400));
+    s.vcx.executor().advance_clock(Duration::from_millis(400));
+    assert_eq!(
+        label(&mut s, ("schema-line", 1usize)).as_deref(),
+        Some("query: Query")
+    );
+    s.vcx
+        .update(|window, cx| window.click(("schema-line", 1usize), cx));
+    wait_for(&mut s, TITLE, "Query");
+    input(&mut s, "user.id");
+    wait_for(&mut s, TITLE, "Search");
+    assert_eq!(
+        label(&mut s, ("schema-line", 0usize)).as_deref(),
+        Some("User.id: ID!")
+    );
+    s.vcx.simulate_keystrokes("enter");
+    wait_for(&mut s, TITLE, "User.id");
+    s.vcx.simulate_keystrokes("down enter");
+    wait_for(&mut s, TITLE, "ID");
+    for want in ["User.id", "Query", "Schema"] {
+        s.vcx
+            .update(|window, cx| window.within("schema-back").click("button", cx));
+        wait_for(&mut s, TITLE, want);
+    }
+    s.vcx.simulate_keystrokes("escape");
+    s.vcx.run_until_parked();
+    assert_eq!(label(&mut s, TITLE), None);
+
     // A file can stand in for the endpoint, until its schema is fetched.
     let file = s.dir.path().join("schema.graphql");
     fs::write(&file, "type Query { a: Int }").unwrap();

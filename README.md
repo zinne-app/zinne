@@ -177,6 +177,8 @@ operation = "Users"                  # optional
 
 For an endpoint that refuses introspection, choose **Use a Schema File…** in the `…` menu beside the button. It takes a schema in GraphQL's own language (`schema.graphql`, `.graphqls`, `.gql`) or an introspection result as JSON. The file is read again when Zinne starts, or when you press *Reload file*. The choice is kept in `.local/`, so each teammate makes their own.
 
+**Browse.** *Browse* opens the schema to read: its operations and types, then each type's fields, arguments, values and where it is returned. Search covers every type, field and enum value; `Type.field` narrows it. The arrow keys and Enter work from the search box.
+
 **Autocomplete and docs.** With a schema, the query editor suggests fields, arguments, enum values, types, fragments, directives and declared `$variables` as you type; deprecated ones are struck through. Press Enter to take one and Escape to close the menu. `ctrl-space`, or `cmd-i` on macOS, opens it without typing. Point at a name for its type and description. Without a schema only keywords and what the query itself declares are suggested.
 
 **Errors.** Mistakes are underlined once you stop typing, and the first one is shown above the editor; click it to go there, or point at an underline for its message. Syntax is always checked. With a schema, so are names, arguments, value types, variables and fragments, and a variable that must have a value but isn't in the variables JSON is a warning. `{{var}}` is never an error, but where one stands for whole fields or arguments, the query isn't checked at all. None of this stops a request from being sent.

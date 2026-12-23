@@ -587,6 +587,19 @@ mod mac {
             send_and_wait(&mut s, t);
             shot(&mut s, &format!("graphql-sent-{name}"), None);
 
+            s.cx.update_window(s.window, |_, window, cx| {
+                window.within("graphql-schema-browse").click("button", cx)
+            })
+            .unwrap();
+            rest(&mut s);
+            shot(&mut s, &format!("graphql-browse-{name}"), None);
+            click(&mut s, ("schema-line", 1usize));
+            click(&mut s, ("schema-line", 1usize));
+            rest(&mut s);
+            shot(&mut s, &format!("graphql-browse-field-{name}"), None);
+            keys(&mut s, "escape");
+            rest(&mut s);
+
             // Suggestions, and the docs of the name under the pointer.
             s.cx.update(|cx| {
                 model.update(cx, |m, cx| {

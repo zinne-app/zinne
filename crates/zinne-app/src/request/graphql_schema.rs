@@ -13,12 +13,13 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, IconName, Sizable 
 use gpui_kit::{
     AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
     PathPromptOptions, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, TestSupportExt as _, Window, div,
+    Subscription, TestSupportExt as _, Window, div, prelude::FluentBuilder as _,
 };
 use tokio::task::AbortHandle;
 use zinne_workspace::graphql::{CachedSchema, EndpointError, FetchedSchema, SchemaKey};
 use zinne_workspace::workspace::TabId;
 
+use super::schema_browser::SchemaBrowser;
 use crate::model::{RunnerGlobal, WorkspaceModel};
 use crate::ui::buttons::icon_button;
 
@@ -337,6 +338,19 @@ impl Render for SchemaBar {
                             .text_color(theme.muted_foreground)
                             .child(status),
                     )
+                    .when_some(self.schema(), |el, schema| {
+                        el.child(
+                            div()
+                                .id("graphql-schema-browse")
+                                .test_support()
+                                .flex_none()
+                                .child(Button::new("button").label("Browse").small().on_click(
+                                    move |_, window, cx| {
+                                        SchemaBrowser::open(schema.clone(), window, cx);
+                                    },
+                                )),
+                        )
+                    })
                     .child(
                         div()
                             .id("graphql-schema-fetch")
