@@ -1,0 +1,38 @@
+schema { query: Query mutation: Mutation }
+
+type Query {
+  "Everyone"
+  users(limit: Int = 10, role: Role, filter: UserFilter, ids: [ID!]): [User!]!
+  user(id: ID!): User
+  search(text: String!, active: Boolean): [Hit!]!
+  node(id: ID!): Node
+  old: String @deprecated(reason: "use `users`")
+}
+
+type Mutation {
+  addUser(input: NewUser!, notify: Boolean! = true): User!
+}
+
+interface Node { id: ID! }
+
+"""
+Someone with an account.
+  Indented.
+"""
+type User implements Node {
+  id: ID!
+  name: String
+  role: Role!
+  friends(first: Int): [User!]
+  at: DateTime
+}
+
+type Post implements Node { id: ID! title: String! author: User }
+type Robot { model: String }
+union Hit = User | Post
+enum Role { ADMIN "Can read" MEMBER GUEST @deprecated }
+input UserFilter { name: String role: Role and: [UserFilter!] since: DateTime }
+input NewUser { name: String! role: Role = MEMBER tags: [String!] }
+scalar DateTime
+directive @cached(seconds: Int!) on FIELD | QUERY
+directive @internal on FIELD_DEFINITION

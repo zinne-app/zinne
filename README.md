@@ -81,6 +81,7 @@ On Linux, Ctrl replaces ⌘. Every command, including those without a key, is in
 | Open Collection… | `cmd-o` | `ctrl-o` |
 | Find in Response Body (response body focused) | `cmd-f` | `ctrl-f` |
 | Toggle Word Wrap (response body focused; any time from the palette) | `alt-z` | `alt-z` |
+| Suggest (GraphQL query focused) | `ctrl-space` or `cmd-i` | `ctrl-space` |
 | Find Request | `cmd-p` | `ctrl-p` |
 | Command Palette | `cmd-shift-p` | `ctrl-shift-p` |
 | Toggle Sidebar | `cmd-b` | `ctrl-b` |
@@ -174,7 +175,9 @@ operation = "Users"                  # optional
 
 **Schema.** *Fetch schema* asks the endpoint for its schema with an introspection query; nothing is sent until you press it. It goes out like the request itself, with its URL, headers, auth and pre-request scripts in the active environment, but always as POST. Post-response scripts, asserts and captures don't run, what the scripts set is dropped, and it isn't recorded in history. The schema is kept in `.local/graphql/`, which is never committed, and is found again the next time you open a request to the same URL. Environments that share a URL share the schema. *Refresh schema* fetches it again; if that fails, the old one stays.
 
-The editor doesn't use the schema for autocomplete or error checking yet. Subscriptions aren't supported.
+**Autocomplete and docs.** With a schema, the query editor suggests fields, arguments, enum values, types, fragments, directives and declared `$variables` as you type; deprecated ones are struck through. Press Enter to take one and Escape to close the menu. `ctrl-space`, or `cmd-i` on macOS, opens it without typing. Point at a name for its type and description. Without a schema only keywords and what the query itself declares are suggested.
+
+The editor doesn't check the query against the schema yet. Subscriptions aren't supported.
 
 ## Path params
 

@@ -36,6 +36,7 @@ fn main() {
             cx.bind_keys(zinne_app::sidebar::key_bindings());
             cx.bind_keys(zinne_app::env::list::key_bindings());
             cx.bind_keys(zinne_app::history::panel::key_bindings());
+            cx.bind_keys(zinne_app::request::graphql_assist::key_bindings());
             cx.bind_keys(zinne_app::response::history_tab::key_bindings());
             cx.bind_keys(zinne_app::response::body_view::key_bindings());
             cx.bind_keys(zinne_app::openapi::sync_key_bindings());

@@ -9826,6 +9826,7 @@ dependencies = [
 name = "zinne-app"
 version = "0.8.0"
 dependencies = [
+ "anyhow",
  "axum",
  "bytes",
  "chrono",
@@ -9833,11 +9834,13 @@ dependencies = [
  "embed-resource",
  "gpui-kit",
  "image",
+ "lsp-types",
  "serde_json",
  "tempfile",
  "tokio",
  "zinne-core",
  "zinne-curl",
+ "zinne-graphql",
  "zinne-history",
  "zinne-http",
  "zinne-openapi",
@@ -9887,6 +9890,15 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "url",
+ "zinne-core",
+]
+
+[[package]]
+name = "zinne-graphql"
+version = "0.8.0"
+dependencies = [
+ "pretty_assertions",
+ "serde_json",
  "zinne-core",
 ]
 

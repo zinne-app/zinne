@@ -7,6 +7,7 @@ pub mod auth;
 pub mod body;
 pub mod choice;
 pub mod graphql;
+pub mod graphql_assist;
 pub mod graphql_schema;
 pub mod header;
 pub mod kv_table;

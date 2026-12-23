@@ -1929,3 +1929,109 @@ fn graphql_schema_is_fetched_on_demand_and_read_back(cx: &mut TestAppContext) {
         RunState::Idle
     )));
 }
+
+#[gpui_kit::test]
+fn graphql_query_suggests_from_the_schema(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.bind_keys(zinne_app::request::graphql_assist::key_bindings()));
+    let runner = Arc::new(Runner::new().unwrap());
+    let server = runner.handle().block_on(zinne_testserver::spawn());
+    let url = format!("{}/graphql", server.base_url);
+    let mut s = open(cx, |_| {});
+    s.vcx.executor().allow_parking();
+    s.vcx
+        .update(|_, cx| cx.set_global(RunnerGlobal(Arc::clone(&runner))));
+    let t = open_tab(&mut s, "auth/login.toml");
+    select(&mut s, SubTab::Body);
+    s.model.update(s.vcx, |m, cx| {
+        m.ws.update_draft(t, |r| {
+            r.url = url;
+            r.auth = Auth::Bearer { token: "t".into() };
+            r.body = Body::GraphQl(Box::default());
+        });
+        cx.notify();
+    });
+    s.vcx.run_until_parked();
+    let body = s.vcx.update(|_, cx| s.editor.read(cx).body().clone());
+    let g = body.read_with(s.vcx, |b, _| b.graphql().clone());
+    let (query, bar) = g.read_with(s.vcx, |g, _| (g.query().clone(), g.schema().clone()));
+    bar.update(s.vcx, |bar, cx| bar.fetch(cx));
+    let start = std::time::Instant::now();
+    while bar.read_with(s.vcx, |bar, _| bar.schema().is_none()) {
+        assert!(start.elapsed() < Duration::from_secs(10), "no schema");
+        std::thread::sleep(Duration::from_millis(5));
+        s.vcx.run_until_parked();
+    }
+    s.vcx
+        .update(|window, cx| query.read(cx).focus_handle(cx).focus(window, cx));
+
+    // What the open menu lists.
+    let menu = |s: &mut Setup| -> Vec<String> {
+        s.vcx.run_until_parked();
+        query.read_with(s.vcx, |q, _| {
+            let menu = q.completion_menu_state();
+            let items = menu.items.iter().map(|i| i.label.clone());
+            if menu.open { items.collect() } else { vec![] }
+        })
+    };
+    // As a key it would also type the newline that the menu's Enter leaves to
+    // the platform, which only the test platform writes.
+    let enter = |s: &mut Setup| {
+        s.vcx.dispatch_action(gpui_kit::component::input::Enter {
+            secondary: false,
+            shift: false,
+        });
+        s.vcx.run_until_parked();
+    };
+    let text = |s: &mut Setup| query.read_with(s.vcx, |q, _| q.value().to_string());
+
+    // Not at the start of a selection, where Enter is for a new line.
+    s.vcx.simulate_input("{");
+    assert_eq!(menu(&mut s), [""; 0]);
+    s.vcx.simulate_input(" us");
+    assert_eq!(menu(&mut s), ["users"]);
+    enter(&mut s);
+    assert_eq!(menu(&mut s), [""; 0]);
+    assert!(text(&mut s).starts_with("{ users"), "{}", text(&mut s));
+    s.vcx.simulate_input("(");
+    assert_eq!(menu(&mut s), ["limit"]);
+    enter(&mut s);
+    s.vcx.simulate_input("5) { ");
+    assert!(
+        text(&mut s).starts_with("{ users(limit: 5) { "),
+        "{}",
+        text(&mut s)
+    );
+    assert_eq!(menu(&mut s), [""; 0]);
+    // Asked for, it opens anywhere; Escape closes it.
+    s.vcx.simulate_keystrokes("ctrl-space");
+    assert_eq!(menu(&mut s), ["id", "__typename"]);
+    s.vcx.simulate_keystrokes("escape");
+    assert_eq!(menu(&mut s), [""; 0]);
+    s.vcx.simulate_keystrokes("ctrl-space");
+    assert_eq!(menu(&mut s), ["id", "__typename"]);
+    s.vcx.simulate_keystrokes("down");
+    enter(&mut s);
+    assert!(text(&mut s).contains("{ __typename"), "{}", text(&mut s));
+    let kept = text(&mut s);
+    let Body::GraphQl(saved) = draft(&mut s, t).body else {
+        panic!("not GraphQL");
+    };
+    assert_eq!(saved.query, kept);
+
+    // Docs for the name under the pointer.
+    let provider = query.read_with(s.vcx, |q, _| q.lsp().hover_provider.clone().unwrap());
+    let docs = s.vcx.update(|window, cx| {
+        let rope = query.read(cx).text().clone();
+        provider.hover(&rope, kept.find("users").unwrap(), window, cx)
+    });
+    let docs = s
+        .vcx
+        .foreground_executor()
+        .block_test(docs)
+        .unwrap()
+        .expect("docs");
+    assert!(
+        format!("{docs:?}").contains("Query.users(limit: Int = 10): [User!]!"),
+        "{docs:?}"
+    );
+}

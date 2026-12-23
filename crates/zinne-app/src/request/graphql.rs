@@ -13,6 +13,7 @@ use gpui_kit::{
 use zinne_core::graphql::check_variables;
 use zinne_core::model::GraphQl;
 
+use super::graphql_assist;
 use super::graphql_schema::SchemaBar;
 use crate::model::WorkspaceModel;
 use crate::ui::dialog::message_element;
@@ -53,6 +54,8 @@ impl GraphQlEditor {
         };
         let query = editor("graphql", window, cx);
         let variables = editor("json", window, cx);
+        let schema = cx.new(|cx| SchemaBar::new(model, cx));
+        graphql_assist::install(&query, &schema, cx);
         let operation = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Only if the query has several operations")
         });
@@ -65,7 +68,7 @@ impl GraphQlEditor {
             query,
             variables,
             operation,
-            schema: cx.new(|cx| SchemaBar::new(model, cx)),
+            schema,
             value: GraphQl::default(),
             _subscriptions: subscriptions,
         }

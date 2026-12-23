@@ -586,6 +586,32 @@ mod mac {
             });
             send_and_wait(&mut s, t);
             shot(&mut s, &format!("graphql-sent-{name}"), None);
+
+            // Suggestions, and the docs of the name under the pointer.
+            s.cx.update(|cx| {
+                model.update(cx, |m, cx| {
+                    m.ws.update_draft(t, |r| r.body = Body::GraphQl(Box::default()));
+                    cx.notify();
+                })
+            });
+            settle(&mut s);
+            click(&mut s, "graphql-query");
+            s.cx.simulate_input(s.window, "{ users(limit: 5) { id } u");
+            wait_until(&mut s, "suggestions", |s| {
+                find(s, "completion-menu").is_some()
+            });
+            shot(&mut s, &format!("graphql-suggest-{name}"), None);
+            keys(&mut s, "escape");
+            rest(&mut s);
+            assert!(find(&mut s, "completion-menu").is_none());
+            let query = find(&mut s, "graphql-query").expect("query").bounds();
+            // `users`, on the first line.
+            let at = query.origin + gpui_kit::point(gpui_kit::px(75.), gpui_kit::px(16.));
+            s.cx.simulate_mouse_move(s.window, at, None, Modifiers::none());
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            settle(&mut s);
+            rest(&mut s);
+            shot(&mut s, &format!("graphql-hover-{name}"), None);
         }
     }
 

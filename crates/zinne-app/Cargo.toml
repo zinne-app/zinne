@@ -11,6 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 zinne-core = { workspace = true }
+zinne-graphql = { workspace = true }
 zinne-workspace = { workspace = true }
 zinne-runner = { workspace = true }
 zinne-http = { workspace = true }
@@ -18,6 +19,9 @@ zinne-curl = { workspace = true }
 zinne-openapi = { workspace = true }
 zinne-postman = { workspace = true }
 zinne-history = { workspace = true }
+# The types of gpui-kit's completion and hover API, at its own versions.
+anyhow = "1"
+lsp-types = "0.97"
 bytes = { workspace = true }
 chrono = { workspace = true }
 dirs = { workspace = true }
