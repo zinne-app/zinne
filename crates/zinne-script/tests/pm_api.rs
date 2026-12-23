@@ -674,7 +674,8 @@ fn pm_api_table() {
                 query: "{ a }".into(),
                 variables: "{\"x\": 1}".into(),
                 operation: String::new(),
-            })),
+ connection: String::new(),
+})),
             ..base_request()
         })
         .console(&[
@@ -688,7 +689,8 @@ fn pm_api_table() {
                     query: "{ a }".into(),
                     variables: "{\"x\":2}".into(),
                     operation: "B".into(),
-                }))
+ connection: String::new(),
+}))
             );
         }),
         Row::new(
@@ -701,7 +703,7 @@ fn pm_api_table() {
                 Body::GraphQl(Box::new(GraphQl {
                     query: "{ b }".into(),
                     ..GraphQl::default()
-                }))
+}))
             );
         }),
         Row::new("a graphql body must be an object", "pm.request.body.graphql = '{ a }'")

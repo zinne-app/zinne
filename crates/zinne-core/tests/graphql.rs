@@ -6,6 +6,7 @@ fn gql(query: &str, variables: &str, operation: &str) -> GraphQl {
         query: query.into(),
         variables: variables.into(),
         operation: operation.into(),
+        connection: String::new(),
     }
 }
 

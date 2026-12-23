@@ -86,6 +86,7 @@ mod mac {
             ("headers_sent_automatically", headers_sent_automatically),
             ("headers_auth_types", headers_auth_types),
             ("websocket", websocket),
+            ("graphql_subscription", graphql_subscription),
             ("response_body_selection", response_body_selection),
             ("response_body_wrap", response_body_wrap),
             ("empty_state_actions", empty_state_actions),
@@ -537,6 +538,7 @@ mod mac {
                                 query: QUERY.into(),
                                 variables: variables.into(),
                                 operation: "Users".into(),
+                                connection: String::new(),
                             }))
                         });
                         cx.notify();
@@ -640,7 +642,7 @@ mod mac {
                             query: "query ($n: Int) { usres(limit: 5) { id }\n  users(limt: 5) { id }\n}"
                                 .into(),
                             ..GraphQl::default()
-                        }))
+}))
                     });
                     cx.notify();
                 })
@@ -1333,6 +1335,46 @@ mod mac {
                 )
             );
             shot(&mut s, &format!("headers-sent-automatically-{name}"), None);
+        }
+    }
+
+    /// A GraphQL subscription with its connection params, and its results.
+    fn graphql_subscription() {
+        for (name, choice, appearance) in THEMES {
+            let mut s = open((choice, appearance), |_| {});
+            let t = open_request(&mut s, "auth/login.toml");
+            let model = s.model.clone();
+            s.cx.update(|cx| {
+                model.update(cx, |m, cx| {
+                    m.ws.update_draft(t, |r| {
+                        r.url = "{{baseUrl}}/ws/graphql".into();
+                        r.body = Body::GraphQl(Box::new(GraphQl {
+                            query: "subscription Orders($room: ID!) {\n  orderAdded(room: $room) {\n    id\n    total\n  }\n}".into(),
+                            variables: "{\"room\": \"attic\"}".into(),
+                            connection: "{\n  \"authorization\": \"Bearer {{token}}\"\n}".into(),
+                            ..GraphQl::default()
+                        }));
+                    });
+                    cx.notify();
+                })
+            });
+            let shell = shell(&mut s);
+            s.cx.update_window(s.window, |_, _, cx| {
+                let editor = shell.read(cx).request_editor().clone();
+                editor.update(cx, |e, cx| e.select(SubTab::Body, cx));
+            })
+            .unwrap();
+            rest(&mut s);
+            assert!(find(&mut s, "graphql-connection").is_some());
+            shot(&mut s, &format!("subscription-idle-{name}"), None);
+            send_and_wait(&mut s, t);
+            wait_until(&mut s, "end", |s| {
+                !s.cx
+                    .update(|cx| model.read(cx).ws.tab(t).unwrap().ws.is_connected())
+            });
+            click(&mut s, ("ws-row", 4usize));
+            rest(&mut s);
+            shot(&mut s, &format!("subscription-done-{name}"), None);
         }
     }
 

@@ -85,6 +85,12 @@ pub struct WsClose {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WsEvent {
     Received(WsPayload),
+    /// Something sent without being asked to: a GraphQL subscription, once
+    /// the server is ready for it. [`WebSocket::run`] never gives this.
+    Sent(WsPayload),
+    /// The GraphQL operation is over; the connection closes next. Neither
+    /// this.
+    Completed,
     /// The last event of a connection that closed properly.
     Closed(WsClose),
     /// The last event of one that broke.

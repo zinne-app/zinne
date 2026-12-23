@@ -13,7 +13,7 @@ use zinne_core::collection::{
 };
 use zinne_core::format::parse_request;
 use zinne_core::fsops::slugify;
-use zinne_core::model::{Method, Request};
+use zinne_core::model::{Body, Method, Request};
 use zinne_core::path_params::sync_path_params;
 use zinne_core::runtime::{ActiveEnvPref, RuntimeVars};
 use zinne_http::{HttpEngine, HttpError, HttpSettings};
@@ -896,7 +896,12 @@ impl Workspace {
             t.draft.path_params = sync_path_params(&t.draft.url, &url, &t.draft.path_params);
             // Typing `ws://` says what the request is. Only the moment it is
             // typed: another method picked after that stays.
-            if t.draft.method == Method::Get && is_ws_url(&url) && !is_ws_url(&t.draft.url) {
+            // GraphQL goes over one with any method.
+            if t.draft.method == Method::Get
+                && !matches!(t.draft.body, Body::GraphQl(_))
+                && is_ws_url(&url)
+                && !is_ws_url(&t.draft.url)
+            {
                 t.draft.method = Method::WebSocket;
             }
             t.draft.url = url;

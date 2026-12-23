@@ -24,7 +24,7 @@ use zinne_history::{Owner, SendMeta};
 
 use crate::history::{HistoryKey, SessionSend, collection_secrets, stored_send};
 use crate::sent_mask::SentMask;
-use crate::websocket::{WsLink, link};
+use crate::websocket::{WsLink, link, stays_open};
 use crate::workspace::{OwnerCell, RunOwner, RunState, TabId, Workspace};
 
 /// Owns the multi-thread tokio runtime that HTTP runs on.
@@ -124,7 +124,11 @@ pub(crate) fn finish_send(
         started,
         data,
     } = sent;
-    let websocket = request.method == Method::WebSocket;
+    // Preparing it settles which it is; before that, how it is written.
+    let websocket = result.sent.as_ref().map_or_else(
+        || stays_open(&request),
+        |s| s.method == Method::WebSocket.as_str(),
+    );
     let mut ctx = VarContext::new(&collection, env.as_deref(), &runtime);
     if let Some(data) = &data {
         ctx = ctx.with_data(data);

@@ -6,10 +6,12 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use tokio::sync::mpsc;
-use zinne_core::model::{Message, MessageKind, Request};
+use zinne_core::model::{Message, MessageKind, Method, Request};
 use zinne_core::vars::VarContext;
-use zinne_http::{WebSocket, WsClose, WsCommand, WsEvent, WsPayload, close_code_name};
-use zinne_runner::{MessageError, RunResult, message_payload};
+use zinne_http::{WsClose, WsCommand, WsEvent, WsPayload, close_code_name};
+use zinne_runner::{MessageError, OpenSocket, RunResult, message_payload, subscribes};
+
+pub use zinne_runner::is_ws_url;
 
 use crate::sent_mask::{MASK, SentMask};
 use crate::workspace::{TabId, Workspace};
@@ -23,25 +25,30 @@ pub const MAX_BYTES: usize = 50 << 20;
 /// How many events wait for the app before the server is held back.
 const EVENT_BUFFER: usize = 256;
 
-/// Whether `url` starts with `ws://` or `wss://`.
-pub fn is_ws_url(url: &str) -> bool {
-    url.trim_start()
-        .split_once("://")
-        .is_some_and(|(s, _)| s.eq_ignore_ascii_case("ws") || s.eq_ignore_ascii_case("wss"))
+/// Whether sending `request` opens a connection that stays: a WebSocket, or
+/// a GraphQL subscription over one.
+pub fn stays_open(request: &Request) -> bool {
+    request.method == Method::WebSocket || subscribes(request)
 }
 
 /// The app's end of an open connection. Dropping it closes the connection.
 pub struct WsLink {
     commands: mpsc::UnboundedSender<WsCommand>,
     events: mpsc::Receiver<WsEvent>,
+    subscription: bool,
 }
 
 /// Run `socket` on the current tokio runtime.
-pub(crate) fn link(socket: WebSocket) -> WsLink {
+pub(crate) fn link(socket: OpenSocket) -> WsLink {
+    let subscription = socket.is_subscription();
     let (commands, rx) = mpsc::unbounded_channel();
     let (tx, events) = mpsc::channel(EVENT_BUFFER);
     tokio::spawn(socket.run(rx, tx));
-    WsLink { commands, events }
+    WsLink {
+        commands,
+        events,
+        subscription,
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -56,6 +63,8 @@ pub enum LogKind {
         unresolved: Vec<String>,
     },
     Received(WsPayload),
+    /// The server ended the GraphQL operation.
+    Completed,
     Closed(WsClose),
     Failed(String),
 }
@@ -164,6 +173,8 @@ struct Conn {
     events: Option<mpsc::Receiver<WsEvent>>,
     since: SystemTime,
     closing: bool,
+    /// Runs a GraphQL operation; there is nothing else to send.
+    subscription: bool,
 }
 
 /// Where a tab's connection stands.
@@ -200,6 +211,11 @@ impl WsState {
         self.conn.is_some()
     }
 
+    /// Whether there is a connection that messages can be sent over.
+    pub fn takes_messages(&self) -> bool {
+        self.conn.as_ref().is_some_and(|c| !c.subscription)
+    }
+
     /// Take over what run `run_id` opened, and log how it went.
     pub(crate) fn landed(
         &mut self,
@@ -209,13 +225,19 @@ impl WsState {
         link: Option<WsLink>,
         at: SystemTime,
     ) {
-        if let Some(WsLink { commands, events }) = link {
+        if let Some(WsLink {
+            commands,
+            events,
+            subscription,
+        }) = link
+        {
             self.conn = Some(Conn {
                 id: run_id,
                 commands,
                 events: Some(events),
                 since: at,
                 closing: false,
+                subscription,
             });
             self.log.push(LogKind::Connected, at);
         } else {
@@ -262,6 +284,14 @@ impl Workspace {
         }
         let kind = match event {
             WsEvent::Received(payload) => LogKind::Received(payload),
+            WsEvent::Sent(payload) => LogKind::Sent {
+                payload: match payload {
+                    WsPayload::Text(text) => WsPayload::Text(t.sent_mask.text(&text)),
+                    other => other,
+                },
+                unresolved: Vec::new(),
+            },
+            WsEvent::Completed => LogKind::Completed,
             WsEvent::Closed(close) => {
                 t.ws.conn = None;
                 LogKind::Closed(close)
@@ -279,7 +309,7 @@ impl Workspace {
     /// environment active now.
     pub fn ws_send(&mut self, tab: TabId) -> Result<(), SendError> {
         let t = self.tab(tab).ok_or(SendError::NotConnected)?;
-        let Some(conn) = t.ws.conn.as_ref().filter(|c| !c.closing) else {
+        let Some(conn) = t.ws.conn.as_ref().filter(|c| !c.closing && !c.subscription) else {
             return Err(SendError::NotConnected);
         };
         let message = t.draft.messages.get(t.ws.selected);

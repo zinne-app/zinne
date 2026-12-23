@@ -136,6 +136,24 @@ pub enum ValueKind {
     Template,
 }
 
+/// What running `query` would do: the kind of the operation called `name`,
+/// or of the only one when `name` is blank. `None` when that names none.
+pub fn operation_kind(query: &str, name: &str) -> Option<OperationKind> {
+    let name = name.trim();
+    let document = parse(query);
+    let mut operations = document.definitions.iter().filter_map(|d| match d {
+        Definition::Operation(o) => Some(o),
+        Definition::Fragment(_) => None,
+    });
+    if !name.is_empty() {
+        return operations
+            .find(|o| o.name.as_ref().is_some_and(|n| n.text == name))
+            .map(|o| o.kind);
+    }
+    let only = operations.next()?;
+    operations.next().is_none().then_some(only.kind)
+}
+
 pub fn parse(src: &str) -> Document {
     let Lexed {
         tokens,
@@ -616,6 +634,35 @@ impl Parser<'_> {
                 None if self.at == before => self.at += 1,
                 None => {}
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::OperationKind::{Mutation, Query, Subscription};
+    use super::operation_kind;
+
+    #[test]
+    fn kinds() {
+        let two = "query A { a } subscription B { b } fragment F on T { c }";
+        for (query, name, want) in [
+            ("{ a }", "", Some(Query)),
+            ("mutation { a }", "", Some(Mutation)),
+            ("# subscription\nquery { subscription }", "", Some(Query)),
+            (
+                "fragment F on T { c } subscription S { b }",
+                "",
+                Some(Subscription),
+            ),
+            ("subscription S { b", "", Some(Subscription)),
+            (two, "", None),
+            (two, " B ", Some(Subscription)),
+            (two, "A", Some(Query)),
+            (two, "C", None),
+            ("", "", None),
+        ] {
+            assert_eq!(operation_kind(query, name), want, "{query} / {name}");
         }
     }
 }

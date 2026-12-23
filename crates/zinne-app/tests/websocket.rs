@@ -18,7 +18,7 @@ use zinne_app::response::{DockTab, ResponseDock};
 use zinne_app::shell::Shell;
 use zinne_app::theme::load_themes;
 use zinne_core::collection::RelPath;
-use zinne_core::model::{Message, MessageKind, Method};
+use zinne_core::model::{Body, Message, MessageKind, Method};
 use zinne_testserver::TestServer;
 use zinne_workspace::runs::Runner;
 use zinne_workspace::settings::{ProxyPref, Settings};
@@ -47,6 +47,15 @@ type = "json"
 content = '{"a":   [1, 2]}'
 "#;
 
+const SUB: &str = r#"name = "Counts"
+method = "POST"
+url = "{{baseUrl}}/graphql"
+
+[body]
+type = "graphql"
+query = "subscription { forever }"
+"#;
+
 fn open(cx: &mut TestAppContext) -> Setup<'_> {
     cx.update(|cx| {
         gpui_kit::init(cx);
@@ -64,6 +73,7 @@ fn open(cx: &mut TestAppContext) -> Setup<'_> {
         &format!("version = 1\nname = \"T\"\n[vars]\nbaseUrl = \"{base}\"\n"),
     );
     write("chat.toml", CHAT);
+    write("sub.toml", SUB);
     write(
         "plain.toml",
         "name = \"Plain\"\nurl = \"{{baseUrl}}/status/200\"\n",
@@ -387,4 +397,62 @@ fn bad_base64_is_reported(cx: &mut TestAppContext) {
     assert_eq!(said.borrow().len(), 1);
     assert!(said.borrow()[0].contains("Base64"), "{said:?}");
     assert_eq!(s.rows(), ["Connected"]);
+}
+
+#[gpui_kit::test]
+fn a_graphql_subscription(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    let t = s.open_tab("sub.toml");
+    s.editor.update(s.vcx, |e, cx| e.select(SubTab::Body, cx));
+    // The query editor stays, with a field for the connection params.
+    assert!(s.exists("graphql-query") && s.exists("graphql-connection"));
+    let auto = s.editor.read_with(s.vcx, |e, cx| e.automatic_rows(cx));
+    let names: Vec<_> = auto.iter().map(|h| h.name.as_str()).collect();
+    assert!(names.contains(&"Sec-WebSocket-Protocol"), "{names:?}");
+    assert!(!names.contains(&"Content-Type"), "{names:?}");
+
+    s.click("graphql-connection");
+    s.vcx.simulate_input("[");
+    s.vcx.run_until_parked();
+    assert!(s.exists("graphql-connection-error"));
+    s.vcx.simulate_keystrokes("cmd-a backspace");
+    s.model.update(s.vcx, |m, cx| {
+        m.ws.update_draft(t, |r| {
+            let Body::GraphQl(g) = &mut r.body else {
+                panic!()
+            };
+            g.connection = r#"{"who": "me"}"#.into();
+        });
+        cx.notify();
+    });
+    s.vcx.run_until_parked();
+
+    s.connect(t);
+    s.wait("results", |s| s.rows().len() == 5);
+    assert_eq!(s.rows()[1], r#"Sent: {"query":"subscription { forever }"}"#);
+    assert!(s.rows()[4].contains(r#""count":3"#), "{:?}", s.rows());
+    assert!(s.rows()[4].contains(r#""who":"me""#), "{:?}", s.rows());
+    assert_eq!(s.dock_labels()[0], "Messages, 4");
+
+    // The Send command starts it over.
+    s.vcx.dispatch_action(Send);
+    s.wait("results again", |s| s.rows().len() == 11);
+    assert_eq!(s.rows()[5], "Disconnected");
+    s.click("disconnect");
+    s.wait("end", |s| s.status(t) == WsStatus::Closed);
+
+    // As a query it is an ordinary request again.
+    s.model.update(s.vcx, |m, cx| {
+        m.ws.update_draft(t, |r| {
+            let Body::GraphQl(g) = &mut r.body else {
+                panic!()
+            };
+            g.query = "{ a }".into();
+            g.connection.clear();
+        });
+        cx.notify();
+    });
+    s.vcx.run_until_parked();
+    assert!(!s.exists("graphql-connection"));
+    assert_eq!(s.dock_labels()[0], "Body");
 }

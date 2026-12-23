@@ -10036,6 +10036,7 @@ dependencies = [
  "tokio-util",
  "url",
  "zinne-core",
+ "zinne-graphql",
  "zinne-http",
  "zinne-postman",
  "zinne-script",

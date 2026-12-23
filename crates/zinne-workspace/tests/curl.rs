@@ -342,6 +342,7 @@ fn copy_resolves_graphql_fields() {
             query: "{ a(e: \"{{email}}\") }".into(),
             variables: "{\"e\": \"{{email}}\"}".into(),
             operation: "{{nope}}".into(),
+            connection: String::new(),
         }));
     });
     let copy = ws.copy_as_curl(t).unwrap();

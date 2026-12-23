@@ -7,6 +7,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use url::Url;
 use zinne_core::graphql::check_variables;
+use zinne_core::graphql_schema::INTROSPECTION_OPERATION;
 use zinne_core::inherit::EffectiveRequest;
 use zinne_core::model::{ApiKeyLocation, Auth, Body, GraphQl, KeyValue, Method, PartValue};
 use zinne_core::path_params::{path_param_rows, substitute_path_params};
@@ -14,6 +15,10 @@ use zinne_core::vars::VarContext;
 use zinne_http::{
     DEFAULT_USER_AGENT, HttpSettings, PreparedBody, PreparedPart, PreparedPartKind,
     PreparedRequest, SendAuth, SigV4,
+};
+
+use crate::subscription::{
+    PROTOCOL_HEADER, PROTOCOLS, Subscription, runs_over_websocket, ws_to_http,
 };
 
 pub struct Prepared {
@@ -24,6 +29,8 @@ pub struct Prepared {
     /// Variable names that did not resolve, each once. Names in path param
     /// values come before the template's own names.
     pub unresolved: Vec<String>,
+    /// The GraphQL operation to run over the WebSocket `request` opens.
+    pub(crate) subscription: Option<Subscription>,
 }
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error, serde::Serialize, serde::Deserialize)]
@@ -40,6 +47,9 @@ pub enum PrepareError {
     /// Holds what the JSON parser said, never the text itself.
     #[error("GraphQL variables must be a JSON object: {0}")]
     InvalidGraphQlVariables(String),
+    /// As above.
+    #[error("GraphQL connection params must be a JSON object: {0}")]
+    InvalidConnectionParams(String),
     /// A field the signature can't be made without. Names the field.
     #[error("AWS Signature: the {0} is empty")]
     MissingAwsField(String),
@@ -213,7 +223,16 @@ pub fn prepare(
         }
     }
 
-    let websocket = req.method == Method::WebSocket;
+    if !url_text.contains("://") {
+        let scheme = if req.method == Method::WebSocket {
+            "ws"
+        } else {
+            "http"
+        };
+        url_text = format!("{scheme}://{url_text}");
+    }
+    let mut subscription = None;
+    let mut websocket = req.method == Method::WebSocket;
     let (body, default_type) = match &req.body {
         // A handshake has no body.
         _ if websocket => (PreparedBody::None, None),
@@ -227,12 +246,28 @@ pub fn prepare(
                 query: it.text(&g.query),
                 variables: it.text(&g.variables),
                 operation: it.text(&g.operation),
+                connection: String::new(),
             };
             check_variables(&sent.variables).map_err(PrepareError::InvalidGraphQlVariables)?;
-            (
-                PreparedBody::Bytes(sent.payload().into_bytes()),
-                Some("application/json".to_string()),
-            )
+            if sent.operation == INTROSPECTION_OPERATION {
+                // Schemas are asked for over HTTP, whatever the URL.
+                url_text = ws_to_http(&url_text);
+            }
+            if runs_over_websocket(&sent, &url_text, &headers) {
+                let connection = it.text(&g.connection);
+                check_variables(&connection).map_err(PrepareError::InvalidConnectionParams)?;
+                if !has_name(&headers, PROTOCOL_HEADER) {
+                    headers.push((PROTOCOL_HEADER.into(), PROTOCOLS.into()));
+                }
+                subscription = Some(Subscription::new(&sent, &connection));
+                websocket = true;
+                (PreparedBody::None, None)
+            } else {
+                (
+                    PreparedBody::Bytes(sent.payload().into_bytes()),
+                    Some("application/json".to_string()),
+                )
+            }
         }
         Body::Xml(t) => (
             PreparedBody::Bytes(it.text(t).into_bytes()),
@@ -287,10 +322,6 @@ pub fn prepare(
         headers.push(("User-Agent".into(), DEFAULT_USER_AGENT.into()));
     }
 
-    if !url_text.contains("://") {
-        let scheme = if websocket { "ws" } else { "http" };
-        url_text = format!("{scheme}://{url_text}");
-    }
     let mut url = Url::parse(&url_text).map_err(|_| PrepareError::InvalidUrl(url_text.clone()))?;
     // `{{baseUrl}}` usually is an HTTP one, so a WebSocket takes it too.
     match (websocket, url.scheme()) {
@@ -311,7 +342,12 @@ pub fn prepare(
     let s = &req.settings;
     Ok(Prepared {
         request: PreparedRequest {
-            method: req.method.as_str().to_string(),
+            method: if websocket {
+                Method::WebSocket.as_str()
+            } else {
+                req.method.as_str()
+            }
+            .to_string(),
             url: url.into(),
             headers,
             body,
@@ -321,5 +357,6 @@ pub fn prepare(
         },
         auth: send_auth,
         unresolved: it.unresolved,
+        subscription,
     })
 }

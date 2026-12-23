@@ -257,6 +257,7 @@ fn secrets_in_every_graphql_field_are_masked() {
             query: at(0),
             variables: at(1),
             operation: at(2),
+            connection: String::new(),
         }
     };
     for n in 0..3 {

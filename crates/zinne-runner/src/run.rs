@@ -12,9 +12,7 @@ use zinne_core::inherit::{inherited_scripts, resolve_effective};
 use zinne_core::model::{Auth, Method, Request, Scripts};
 use zinne_core::runtime::{RuntimeOp, RuntimeScope, RuntimeVars};
 use zinne_core::vars::VarContext;
-use zinne_http::{
-    AuthSent, HttpEngine, HttpError, HttpResponse, HttpSettings, PreparedRequest, WebSocket,
-};
+use zinne_http::{AuthSent, HttpEngine, HttpError, HttpResponse, HttpSettings, PreparedRequest};
 use zinne_script::{
     CancelCheck, FailureKind, Iteration, Limits, NextRequest, Phase, PhaseInput, PhaseOutput,
     Script, ScriptFailure, ScriptReport, ScriptResponse, TestOutcome, VarOp, VarTarget, Vars,
@@ -27,6 +25,7 @@ use crate::oauth;
 use crate::prepare::{PrepareError, prepare};
 use crate::response_view::ResponseView;
 use crate::script_send::run_phase_serving;
+use crate::subscription::OpenSocket;
 
 pub struct RunInput<'a> {
     pub collection: &'a Collection,
@@ -283,7 +282,7 @@ pub async fn run_keeping_socket(
     engine: &HttpEngine,
     defaults: &HttpSettings,
     cancel: CancellationToken,
-    socket: &mut Option<WebSocket>,
+    socket: &mut Option<OpenSocket>,
 ) -> RunResult {
     run_phases(input, runtime, engine, defaults, cancel, true, Some(socket)).await
 }
@@ -307,7 +306,7 @@ async fn run_phases(
     defaults: &HttpSettings,
     cancel: CancellationToken,
     with_post: bool,
-    keep: Option<&mut Option<WebSocket>>,
+    keep: Option<&mut Option<OpenSocket>>,
 ) -> RunResult {
     let c = input.collection;
     let env = input.env;
@@ -446,7 +445,7 @@ async fn run_phases(
     }
     let mut sent = Some(request.clone());
 
-    let websocket = eff.request.method == Method::WebSocket;
+    let websocket = request.method == Method::WebSocket.as_str();
     let done = if websocket {
         engine
             .open_websocket(request, prepared.auth, cancel.clone())
@@ -472,7 +471,10 @@ async fn run_phases(
                 }
             }
             match (keep, socket) {
-                (Some(keep), socket) => *keep = socket,
+                (Some(keep), socket) => {
+                    *keep = socket
+                        .map(|s| OpenSocket::new(s, prepared.subscription, &response.headers));
+                }
                 (None, Some(socket)) => socket.close_now().await,
                 (None, None) if websocket => {
                     let err = Err(RunError::NoWebSocket {

@@ -428,6 +428,7 @@ fn graphql_body(query: &str, variables: &str, operation: &str) -> Request {
             query: query.into(),
             variables: variables.into(),
             operation: operation.into(),
+            connection: String::new(),
         })),
         ..Request::default()
     }

@@ -115,6 +115,8 @@ pub(crate) struct FileBody {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub operation: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub connection: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
     #[serde(skip_serializing_if = "KvTable::is_empty")]
     pub fields: KvTable,
@@ -389,6 +391,7 @@ impl FileBody {
                 query: self.query.unwrap_or_default(),
                 variables: self.variables.unwrap_or_default(),
                 operation: self.operation.unwrap_or_default(),
+                connection: self.connection.unwrap_or_default(),
             })),
             "form-urlencoded" => {
                 Body::FormUrlEncoded(from_tables(self.fields, self.fields_disabled))
@@ -619,6 +622,7 @@ impl FileBody {
                 // Optional keys stay out of the file at their defaults.
                 variables: (!g.variables.is_empty()).then(|| g.variables.clone()),
                 operation: (!g.operation.is_empty()).then(|| g.operation.clone()),
+                connection: (!g.connection.is_empty()).then(|| g.connection.clone()),
                 ..kind("graphql")
             },
             Body::FormUrlEncoded(fields) => {
@@ -750,6 +754,7 @@ fn struct_keys(path: &[&str]) -> Option<&'static [&'static str]> {
             "query",
             "variables",
             "operation",
+            "connection",
             "path",
             "fields",
             "fields_disabled",
@@ -831,7 +836,7 @@ impl Schema for RequestSchema {
             }
             (["auth"], _) => &[],
             (["body"], "json" | "text" | "xml") => &["content"],
-            (["body"], "graphql") => &["query", "variables", "operation"],
+            (["body"], "graphql") => &["query", "variables", "operation", "connection"],
             (["body"], "form-urlencoded") => &["fields", "fields_disabled"],
             (["body"], "multipart") => &["part"],
             (["body"], "file") => &["path"],

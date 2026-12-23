@@ -321,6 +321,11 @@ fn apply_request(original: &Request, v: &Json) -> Request {
                 query: str_of(&g["query"]),
                 variables: str_of(&g["variables"]),
                 operation: str_of(&g["operationName"]),
+                // Not shown to scripts.
+                connection: match &original.body {
+                    Body::GraphQl(g) => g.connection.clone(),
+                    _ => String::new(),
+                },
             }))
         }
         // Multipart and file bodies are read-only (R9).

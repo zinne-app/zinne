@@ -66,6 +66,7 @@ pub(crate) fn map_body(
                     _ => text("variables"),
                 },
                 operation: text("operationName"),
+                connection: String::new(),
             }))
         }
         _ => Body::None,

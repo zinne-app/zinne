@@ -156,7 +156,9 @@ impl Workspace {
             return Some(Err(EndpointError::NoUrl));
         }
         // Only what makes up the URL.
+        // As a WebSocket, which takes an `http` and a `ws` URL alike.
         let request = Request {
+            method: Method::WebSocket,
             url: t.draft.url.clone(),
             path_params: t.draft.path_params.clone(),
             auth: Auth::None,
@@ -284,6 +286,7 @@ fn introspection_request(draft: &Request) -> Request {
             query: INTROSPECTION_QUERY.into(),
             variables: String::new(),
             operation: INTROSPECTION_OPERATION.into(),
+            connection: String::new(),
         })),
         asserts: Vec::new(),
         captures: Vec::new(),
@@ -300,6 +303,12 @@ fn introspection_request(draft: &Request) -> Request {
 fn endpoint(url: &str) -> Option<String> {
     let mut url = Url::parse(url).ok()?;
     url.host_str()?;
+    // The same endpoint, however it is reached.
+    match url.scheme() {
+        "ws" => url.set_scheme("http").ok()?,
+        "wss" => url.set_scheme("https").ok()?,
+        _ => {}
+    }
     url.set_query(None);
     url.set_fragment(None);
     url.set_username("").ok()?;

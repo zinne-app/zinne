@@ -8,9 +8,12 @@ mod prepare;
 mod response_view;
 mod run;
 mod script_send;
+mod subscription;
 
 pub use assert::{AssertResult, check, op_name};
-pub use auto_headers::{AutoHeader, AutoSource, automatic_headers, websocket_headers};
+pub use auto_headers::{
+    AutoHeader, AutoSource, automatic_headers, subscription_header, websocket_headers,
+};
 pub use capture::{CaptureResult, capture};
 pub use collection_run::{
     CollectionRunEnd, CollectionRunInput, IterationStop, RunEndReason, StepDone, run_collection,
@@ -26,6 +29,7 @@ pub use run::{
     RunError, RunInput, RunResult, apply_captures, run, run_keeping_socket, run_without_post,
     step_passed,
 };
+pub use subscription::{OpenSocket, is_ws_url, subscribes};
 pub use zinne_core::data_file::DataRow;
 pub use zinne_script::{
     ConsoleEntry, ConsoleLevel, ExchangeStatus, FailureKind, Iteration, Limits, MAX_SEND_REQUESTS,

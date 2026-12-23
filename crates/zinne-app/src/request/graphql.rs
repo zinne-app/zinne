@@ -17,7 +17,7 @@ use gpui_kit::{
 };
 use zinne_core::graphql::check_variables;
 use zinne_core::model::GraphQl;
-use zinne_graphql::{Problem, Severity};
+use zinne_graphql::{OperationKind, Problem, Severity, operation_kind};
 
 use super::graphql_assist::{self, Assist};
 use super::graphql_schema::SchemaBar;
@@ -45,6 +45,7 @@ pub struct GraphQlEditor {
     query: Entity<EditorState>,
     variables: Entity<EditorState>,
     operation: Entity<InputState>,
+    connection: Entity<EditorState>,
     schema: Entity<SchemaBar>,
     assist: Rc<Assist>,
     /// As of the last check; those of an edited query stay until the next.
@@ -52,7 +53,7 @@ pub struct GraphQlEditor {
     /// The check that waits for typing to pause.
     check: Option<Task<()>>,
     value: GraphQl,
-    _subscriptions: [Subscription; 4],
+    _subscriptions: [Subscription; 5],
 }
 
 impl EventEmitter<GraphQl> for GraphQlEditor {}
@@ -69,6 +70,7 @@ impl GraphQlEditor {
         };
         let query = editor("graphql", window, cx);
         let variables = editor("json", window, cx);
+        let connection = editor("json", window, cx);
         let schema = cx.new(|cx| SchemaBar::new(model, cx));
         let assist = graphql_assist::install(&query, &schema, cx);
         let operation = cx.new(|cx| {
@@ -78,12 +80,14 @@ impl GraphQlEditor {
             cx.subscribe(&query, Self::on_input),
             cx.subscribe(&variables, Self::on_input),
             cx.subscribe(&operation, Self::on_input),
+            cx.subscribe(&connection, Self::on_input),
             cx.observe(&schema, |this, _, cx| this.check(cx)),
         ];
         GraphQlEditor {
             query,
             variables,
             operation,
+            connection,
             schema,
             assist,
             problems: Vec::new(),
@@ -105,6 +109,10 @@ impl GraphQlEditor {
         &self.operation
     }
 
+    pub fn connection(&self) -> &Entity<EditorState> {
+        &self.connection
+    }
+
     pub fn schema(&self) -> &Entity<SchemaBar> {
         &self.schema
     }
@@ -118,6 +126,9 @@ impl GraphQlEditor {
             .update(cx, |s, cx| s.set_value(value.variables.clone(), window, cx));
         self.operation
             .update(cx, |s, cx| s.set_value(value.operation.clone(), window, cx));
+        self.connection.update(cx, |s, cx| {
+            s.set_value(value.connection.clone(), window, cx)
+        });
         self.check(cx);
     }
 
@@ -148,6 +159,7 @@ impl GraphQlEditor {
             query: self.query.read(cx).value().to_string(),
             variables: self.variables.read(cx).value().to_string(),
             operation: self.operation.read(cx).value().to_string(),
+            connection: self.connection.read(cx).value().to_string(),
         };
         if value != self.value {
             self.value = value.clone();
@@ -164,13 +176,24 @@ impl GraphQlEditor {
     /// What is wrong with the variables. Text with a `{{var}}` is only
     /// checked when sent, since the value decides whether it is JSON.
     fn variables_error(&self) -> Option<SharedString> {
-        let text = &self.value.variables;
-        if text.contains("{{") {
-            return None;
-        }
-        let error = check_variables(text).err()?;
-        Some(format!("Variables must be a JSON object: {error}").into())
+        json_error("Variables", &self.value.variables)
     }
+
+    /// Whether the connection params matter: for a subscription, and while
+    /// there are any, so they are never saved unseen.
+    fn shows_connection(&self) -> bool {
+        !self.value.connection.trim().is_empty()
+            || operation_kind(&self.value.query, &self.value.operation)
+                == Some(OperationKind::Subscription)
+    }
+}
+
+fn json_error(what: &str, text: &str) -> Option<SharedString> {
+    if text.contains("{{") {
+        return None;
+    }
+    let error = check_variables(text).err()?;
+    Some(format!("{what} must be a JSON object: {error}").into())
 }
 
 /// A label and its control, with a `note` at the label's right.
@@ -287,5 +310,28 @@ impl Render for GraphQlEditor {
                     .child(Input::new(&self.operation).small()),
                 cx,
             ))
+            .when(self.shows_connection(), |el| {
+                let error = json_error("Connection params", &self.value.connection);
+                let note = "Sent first, often with a token";
+                let note = div().text_color(cx.theme().muted_foreground).child(note);
+                el.child(field(
+                    "Connection params (JSON)",
+                    Some(note.into_any_element()),
+                    div()
+                        .id("graphql-connection")
+                        .test_support()
+                        .h(px(100.))
+                        .child(Editor::new(&self.connection).h_full()),
+                    cx,
+                ))
+                .when_some(error, |el, error| {
+                    el.child(
+                        div()
+                            .text_sm()
+                            .text_color(danger)
+                            .child(message_element("graphql-connection-error", error)),
+                    )
+                })
+            })
     }
 }

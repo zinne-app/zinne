@@ -6,7 +6,7 @@ use std::time::Duration;
 use tempfile::TempDir;
 use tokio::runtime::Handle;
 use tokio::sync::mpsc::Receiver;
-use zinne_core::model::{Message, MessageKind, Method, Request};
+use zinne_core::model::{Body, GraphQl, Message, MessageKind, Method, Request};
 use zinne_http::{WsClose, WsEvent, WsPayload};
 use zinne_testserver::TestServer;
 use zinne_workspace::runs::FinishEffect;
@@ -229,4 +229,148 @@ async fn typing_a_url_picks_the_method_once() {
     s.ws.set_draft_url(s.tab, s.server.base_url.clone());
     s.ws.set_draft_url(s.tab, "ws://other".into());
     assert_eq!(method(&s), Method::Post);
+}
+
+fn subscribe_to(s: &mut Setup, path: &str, query: &str, connection: &str) {
+    let url = format!("{}{path}", s.server.base_url);
+    s.ws.set_draft_url(s.tab, url);
+    s.edit(|r| {
+        r.method = Method::Post;
+        r.body = Body::GraphQl(Box::new(GraphQl {
+            query: query.into(),
+            variables: r#"{"room": "{{room}}", "key": "{{key}}"}"#.into(),
+            operation: String::new(),
+            connection: connection.into(),
+        }));
+    });
+}
+
+impl Setup {
+    /// Log every event until the connection ends.
+    async fn drain(&mut self, id: u64, mut events: Receiver<WsEvent>) {
+        while let Some(event) = next(&mut events).await {
+            assert!(self.ws.ws_event(self.tab, id, event));
+        }
+        assert_eq!(self.status(), WsStatus::Closed);
+    }
+
+    /// The log's messages as JSON, sent or received.
+    fn messages(&self, sent: bool) -> Vec<serde_json::Value> {
+        let log = self.log();
+        let texts = log.iter().filter_map(|k| match k {
+            LogKind::Sent {
+                payload: WsPayload::Text(t),
+                ..
+            } if sent => Some(t),
+            LogKind::Received(WsPayload::Text(t)) if !sent => Some(t),
+            _ => None,
+        });
+        texts.map(|t| serde_json::from_str(t).unwrap()).collect()
+    }
+}
+
+/// Both protocols, from the connection params to the end of the operation.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_subscription_runs_to_its_end() {
+    for path in ["/graphql", "/ws/graphql-legacy"] {
+        let mut s = setup("").await;
+        let params = r#"{"token": "{{key}}"}"#;
+        subscribe_to(&mut s, path, "subscription { count }", params);
+        let (id, events) = s.connect().await.expect("connected");
+        assert!(!s.ws.tab(s.tab).unwrap().ws.takes_messages());
+        assert_eq!(s.ws.ws_send(s.tab), Err(SendError::NotConnected));
+        s.drain(id, events).await;
+
+        let sent = s.messages(true);
+        assert_eq!(sent.len(), 1, "{path}");
+        assert_eq!(sent[0]["variables"]["room"], "attic");
+        assert_eq!(sent[0]["variables"]["key"], MASK);
+        let got = s.messages(false);
+        assert_eq!(got.len(), 3, "{path}");
+        // The results alone; the server had the real values.
+        assert_eq!(got[2]["data"]["count"], 3);
+        assert_eq!(got[2]["data"]["params"]["token"], "s3cr3t-value");
+        assert_eq!(got[2]["data"]["variables"]["key"], "s3cr3t-value");
+        let log = s.log();
+        assert_eq!(log[0], LogKind::Connected);
+        assert_eq!(log[log.len() - 2], LogKind::Completed);
+        assert!(matches!(
+            log.last(),
+            Some(LogKind::Closed(WsClose {
+                by_server: false,
+                ..
+            }))
+        ));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_subscription_is_stopped() {
+    for path in ["/graphql", "/ws/graphql-legacy"] {
+        let mut s = setup("").await;
+        subscribe_to(&mut s, path, "subscription { forever }", "");
+        let (id, mut events) = s.connect().await.unwrap();
+        // The operation, then three results.
+        for _ in 0..4 {
+            let event = next(&mut events).await.unwrap();
+            assert!(s.ws.ws_event(s.tab, id, event));
+        }
+        s.ws.ws_disconnect(s.tab);
+        s.drain(id, events).await;
+        let log = s.log();
+        assert!(!log.contains(&LogKind::Completed));
+        // Stopping is not an invalid message to the server.
+        assert!(
+            matches!(
+                log.last(),
+                Some(LogKind::Closed(WsClose {
+                    code: Some(1000),
+                    ..
+                }))
+            ),
+            "{log:?}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn subscription_failures() {
+    for path in ["/graphql", "/ws/graphql-legacy"] {
+        let mut s = setup("").await;
+        subscribe_to(&mut s, path, "subscription { broken }", "");
+        let (id, events) = s.connect().await.unwrap();
+        s.drain(id, events).await;
+        let got = s.messages(false);
+        assert_eq!(got[0]["errors"][0]["message"], "no such field", "{path}");
+
+        subscribe_to(&mut s, path, "subscription { a }", r#"{"token": "bad"}"#);
+        let (id, events) = s.connect().await.unwrap();
+        s.drain(id, events).await;
+        match s.log().last().unwrap() {
+            LogKind::Closed(c) => {
+                assert_eq!((c.code, c.reason.as_str()), (Some(4403), "Forbidden"))
+            }
+            LogKind::Failed(e) => assert!(e.contains("bad token"), "{e}"),
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+/// A `ws` URL and an `http` one are the same endpoint to the schema.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_ws_url_has_a_schema() {
+    let mut s = setup("").await;
+    subscribe_to(&mut s, "/graphql", "subscription { a }", "");
+    let http = s.ws.schema_key(s.tab).unwrap().unwrap();
+    let url = format!("{}/graphql", s.server.base_url).replacen("http", "ws", 1);
+    s.edit(|r| {
+        r.method = Method::Get;
+        r.auth = zinne_core::model::Auth::Bearer { token: "t".into() };
+    });
+    s.ws.set_draft_url(s.tab, url);
+    // Typing it doesn't turn a GraphQL request into a raw WebSocket.
+    assert_eq!(s.ws.tab(s.tab).unwrap().draft.method, Method::Get);
+    assert_eq!(s.ws.schema_key(s.tab).unwrap().unwrap(), http);
+    let (_, join) = s.ws.fetch_schema(s.tab, &Handle::current()).unwrap();
+    join.await.unwrap().expect("a schema");
 }

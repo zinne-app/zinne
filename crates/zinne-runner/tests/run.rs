@@ -526,3 +526,82 @@ async fn websocket_handshake_is_checked() {
     let e = r.response.unwrap_err().to_string();
     assert!(e.contains("WS method"), "{e}");
 }
+
+/// Which requests with a GraphQL body go over a WebSocket.
+#[tokio::test]
+async fn subscriptions_open_a_websocket() {
+    let s = zinne_testserver::spawn().await;
+    let ws_base = s.base_url.replacen("http", "ws", 1);
+    let file = |url: &str, query: &str, more: &str| {
+        format!(
+            "name = \"G\"\nmethod = \"POST\"\nurl = \"{url}\"\n{more}\n[body]\ntype = \"graphql\"\nquery = '{query}'\n"
+        )
+    };
+    let sub = "subscription { count }";
+    let files = [
+        ("sub.toml", file("{{baseUrl}}/graphql", sub, "")),
+        (
+            "ws-query.toml",
+            file(&format!("{ws_base}/graphql"), "{ a }", ""),
+        ),
+        ("query.toml", file("{{baseUrl}}/graphql", "{ a }", "")),
+        (
+            "sse.toml",
+            file(
+                "{{baseUrl}}/graphql",
+                sub,
+                "[headers]\nAccept = \"text/event-stream\"",
+            ),
+        ),
+        (
+            "own.toml",
+            file(
+                "{{baseUrl}}/ws/graphql-legacy",
+                sub,
+                "[headers]\nsec-websocket-protocol = \"graphql-ws\"",
+            ),
+        ),
+        (
+            "params.toml",
+            file("{{baseUrl}}/graphql", sub, "") + "connection = \"[1]\"\n",
+        ),
+        (
+            "introspect.toml",
+            file(
+                &format!("{ws_base}/graphql"),
+                "query IntrospectionQuery { __schema { queryType { name } } }",
+                "",
+            ) + "operation = \"IntrospectionQuery\"\n",
+        ),
+    ];
+    let files: Vec<(&str, &str)> = files.iter().map(|(n, t)| (*n, t.as_str())).collect();
+    let (_d, c) = make_collection(&s.base_url, &files);
+    let rt = RuntimeVars::default();
+    for (rel, status, method) in [
+        ("sub.toml", 101, "WS"),
+        ("ws-query.toml", 101, "WS"),
+        ("own.toml", 101, "WS"),
+        ("query.toml", 200, "POST"),
+        ("sse.toml", 200, "POST"),
+        ("introspect.toml", 200, "POST"),
+    ] {
+        let r = run_req(&c, rel, Some("local"), &rt).await;
+        let sent = r.sent.as_ref().unwrap();
+        assert_eq!(sent.method, method, "{rel}");
+        assert_eq!(r.response.as_ref().unwrap().status, status, "{rel}");
+        let offers: Vec<_> = sent
+            .headers
+            .iter()
+            .filter(|(n, _)| n.eq_ignore_ascii_case("sec-websocket-protocol"))
+            .map(|(_, v)| v.as_str())
+            .collect();
+        match rel {
+            "own.toml" => assert_eq!(offers, ["graphql-ws"]),
+            _ if method == "WS" => assert_eq!(offers, ["graphql-ws, graphql-transport-ws"]),
+            _ => assert!(offers.is_empty()),
+        }
+    }
+    let r = run_req(&c, "params.toml", Some("local"), &rt).await;
+    let e = r.response.unwrap_err().to_string();
+    assert!(e.contains("connection params"), "{e}");
+}

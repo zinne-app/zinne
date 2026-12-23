@@ -26,6 +26,7 @@ use gpui_kit::{
 use zinne_core::model::{KeyValue, Method};
 use zinne_core::path_params::{path_param_refs, path_param_rows};
 use zinne_core::vars::VarSource;
+use zinne_runner::subscribes;
 use zinne_workspace::commands::CommandId;
 use zinne_workspace::env_edit::VarChip;
 use zinne_workspace::sent_mask::MASK;
@@ -530,9 +531,11 @@ impl Render for UrlBar {
         let running = tab
             .and_then(|t| ws.tab(t))
             .is_some_and(|t| matches!(t.run, RunState::Running { .. }));
-        let websocket = tab
-            .and_then(|t| ws.tab(t))
-            .is_some_and(|t| t.draft.method == Method::WebSocket);
+        let label = match tab.and_then(|t| ws.tab(t)).map(|t| &t.draft) {
+            Some(r) if r.method == Method::WebSocket => "Connect",
+            Some(r) if subscribes(r) => "Subscribe",
+            _ => "Send",
+        };
         let status = tab.and_then(|t| ws.tab(t)).map(|t| t.ws.status());
         let connected = !running && !matches!(status, None | Some(WsStatus::Closed));
         let has_chips = !self.chips.is_empty() || !self.path_chip_views(cx).is_empty();
@@ -566,7 +569,6 @@ impl Render for UrlBar {
                     }),
             )
         } else {
-            let label = if websocket { "Connect" } else { "Send" };
             div().id("send").test_support().child(
                 Button::new("send-button")
                     .primary()

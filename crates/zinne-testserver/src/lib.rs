@@ -50,7 +50,7 @@ pub fn router() -> Router {
         .route("/digest", any(digest::digest))
         .route("/gzip", get(gzip))
         .merge(ws::routes())
-        .route("/graphql", post(graphql))
+        .route("/graphql", post(graphql).get(ws::graphql))
         .layer(axum::middleware::from_fn(handle_time))
 }
 

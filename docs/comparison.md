@@ -23,7 +23,7 @@ Legend: ✅ supported · ⚠️ partial · ❌ not supported
 |---|---|---|---|
 | HTTP/REST (all methods and custom ones) | ✅ | ✅ | ✅ |
 | Path params (`:id`) | ✅ | ✅ | ✅ |
-| GraphQL | ⚠️ Query, variables, operation name, schema introspection or file, schema browser, autocomplete, hover docs and inline errors; no subscriptions | ✅ | ✅ |
+| GraphQL | ⚠️ Query, variables, operation name, schema introspection or file, schema browser, autocomplete, hover docs, inline errors and subscriptions over WebSocket; not over SSE or multipart | ✅ | ✅ |
 | WebSocket / Socket.IO | ⚠️ WebSocket with saved messages; no Socket.IO, or scripts on messages | ✅ | ⚠️ WebSocket in newer versions |
 | gRPC | ❌ | ✅ | ✅ |
 | MQTT / SSE / SOAP-specific | ❌ | ✅ | ⚠️ |
@@ -71,7 +71,6 @@ Legend: ✅ supported · ⚠️ partial · ❌ not supported
 | Feature | Zinne | Postman | Bruno |
 |---|---|---|---|
 | Paste cURL / copy as cURL | ✅ (rewrites the URL to `{{baseUrl}}`, warns before copying secrets) | ✅ | ✅ |
-| Code generation for other languages | ❌ cURL only | ✅ Many languages | ✅ |
 | Import OpenAPI 3.0/3.1 | ✅ (Swagger 2.0 is refused) | ✅ | ✅ |
 | Re-sync from an updated OpenAPI spec | ✅ Three-way merge, preview, conflict resolution | ⚠️ Spec ↔ collection sync | ❌ |
 | Import Postman collections and environments | ✅ v2.0/2.1, with a secrets review | n/a | ✅ |
@@ -102,15 +101,9 @@ Legend: ✅ supported · ⚠️ partial · ❌ not supported
 ## Where things stand
 
 - **Where Zinne is ahead:** native speed, strong secret handling (masking everywhere, `.local/` kept out of git, no keychain), the OpenAPI three-way sync, asserts and captures you set up without code, and a Postman import that reviews secrets.
-- **Main gaps compared with Bruno:** no gRPC, no GraphQL subscriptions, no code generation, and no embedded HTML/PDF preview.
+- **Main gaps compared with Bruno:** no gRPC, and no embedded HTML/PDF preview.
 - **Compared with Postman,** the gap is mostly its cloud platform (mocks, monitors, docs, team workspaces). Zinne leaves that out on purpose.
 
-## Top features to add
+## Done from the earlier list
 
-Should add: how much the feature matters for Zinne's audience (developers testing their own APIs and sharing collections through git), out of 5. Difficulty: estimated effort given the current crates.
-
-| # | Feature | Should add | Difficulty | Why |
-|---|---|---|---|---|
-| 1 | **Code generation beyond cURL** (JavaScript, Python, Go and others, from the request as sent) | ★★★☆☆ | Low | Both competitors have it, and people paste requests into code all the time. Zinne already builds the request as sent for cURL, so each language is a template over that. Secrets need the same warning cURL copy gives. |
-
-The headless CLI (`zinne-cli`), OAuth 2.0 (client credentials, authorization code and password grants), Digest and AWS SigV4 auth, response preview, the JSON filter, the GraphQL body type with autocomplete and validation, and WebSocket are done.
+The headless CLI (`zinne-cli`), OAuth 2.0 (client credentials, authorization code and password grants), Digest and AWS SigV4 auth, response preview, the JSON filter, the GraphQL body type with autocomplete and validation, WebSocket, and GraphQL subscriptions are done.

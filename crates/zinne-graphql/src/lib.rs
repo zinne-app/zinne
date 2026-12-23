@@ -16,4 +16,5 @@ mod sdl;
 pub use analyze::{Analysis, Problem, Severity, Symbol, analyze};
 pub use browse::{Content, Entry, Line, Page, browse, search};
 pub use complete::{Completions, Item, ItemKind, complete};
+pub use parser::{OperationKind, operation_kind};
 pub use sdl::{SdlError, parse_sdl};

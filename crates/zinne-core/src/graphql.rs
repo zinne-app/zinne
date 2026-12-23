@@ -44,6 +44,7 @@ impl GraphQl {
             query: payload.query,
             variables,
             operation: payload.operation_name.unwrap_or_default(),
+            connection: String::new(),
         })
     }
 }

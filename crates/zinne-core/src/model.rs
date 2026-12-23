@@ -85,6 +85,9 @@ pub struct GraphQl {
     /// Which operation of `query` to run, sent as `operationName`; blank
     /// sends none.
     pub operation: String,
+    /// What a subscription sends to open its connection, often the
+    /// credentials: the text of a JSON object, or blank for nothing.
+    pub connection: String,
 }
 
 /// A saved WebSocket message. `content` may hold `{{var}}`s.

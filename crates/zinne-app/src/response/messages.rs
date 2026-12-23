@@ -37,6 +37,7 @@ fn entry_text(entry: &LogEntry) -> String {
             WsPayload::Text(text) => text.clone(),
             WsPayload::Binary(bytes) => format!("Binary, {}", format_size(bytes.len())),
         },
+        LogKind::Completed => "Completed by the server".into(),
         LogKind::Closed(close) => close_text(close),
         LogKind::Failed(error) => format!("Connection failed: {error}"),
     }
@@ -243,7 +244,9 @@ impl MessagesView {
                     }
                     LogKind::Received(_) => ("↓", received, fg),
                     LogKind::Failed(_) | LogKind::Refused(_) => ("×", danger, danger),
-                    LogKind::Connected | LogKind::Closed(_) => ("·", muted, muted),
+                    LogKind::Connected | LogKind::Completed | LogKind::Closed(_) => {
+                        ("·", muted, muted)
+                    }
                 };
                 let size = entry.payload().map(|p| format_size(p.len()));
                 let on = selected == Some(entry.id);

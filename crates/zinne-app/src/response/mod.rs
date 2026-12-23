@@ -25,14 +25,13 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, Window,
     div, prelude::FluentBuilder as _,
 };
-use zinne_core::model::Method;
 use zinne_runner::{RunResult, TestOutcome, TokenStatus, token_generation};
 use zinne_workspace::body::status_line;
 use zinne_workspace::commands::CommandId;
 use zinne_workspace::history::SessionSend;
 use zinne_workspace::sent_mask::SentMask;
 use zinne_workspace::settings::DockSide;
-use zinne_workspace::websocket::WsStatus;
+use zinne_workspace::websocket::{WsStatus, stays_open};
 use zinne_workspace::workspace::{RunState, TabId};
 
 use crate::actions::ToggleDockSide;
@@ -361,7 +360,7 @@ impl ResponseDock {
             .followed_tab(cx)
             .and_then(|t| ws.tab(t))
             .is_some_and(|t| {
-                let used = t.draft.method == Method::WebSocket || t.ws.is_connected();
+                let used = stays_open(&t.draft) || t.ws.is_connected();
                 used && t.history_entry.is_none()
             });
         if !websocket || self.viewing.is_some() {

@@ -354,6 +354,7 @@ fn graphql_body_survives_a_round_trip() {
         query: "query A($s: String) {\n  a(s: $s, t: \"it's\")\n}".into(),
         variables: "{\n  \"s\": \"x\"\n}".into(),
         operation: "A".into(),
+        connection: String::new(),
     }));
     let back = parse_curl(&to_curl(&r)).unwrap().request;
     assert_eq!(back.body, r.body);

@@ -169,7 +169,7 @@ impl SentMask {
                 f.secret(t, 0);
             }
             Body::GraphQl(g) => {
-                for t in [&g.query, &g.variables, &g.operation] {
+                for t in [&g.query, &g.variables, &g.operation, &g.connection] {
                     f.secret(t, 0);
                 }
             }

@@ -906,6 +906,7 @@ fn bodies_table() {
             query: query.into(),
             variables: variables.into(),
             operation: operation.into(),
+            connection: String::new(),
         }))
     };
     assert_eq!(body("Graphql"), gql("{ a }", "{\"x\": {{x}}}", "A"));

@@ -39,11 +39,12 @@ use zinne_core::inherit::{InheritedHeader, inherited_auth, inherited_headers, in
 use zinne_core::model::{Auth, Body, KeyValue, Method, Request};
 use zinne_core::path_params::{path_param_names, path_param_rows};
 use zinne_runner::{
-    AutoHeader, TokenStatus, automatic_headers, token_generation, websocket_headers,
+    AutoHeader, TokenStatus, automatic_headers, subscribes, subscription_header, token_generation,
+    websocket_headers,
 };
 use zinne_workspace::commands::CommandId;
 use zinne_workspace::env_edit::EnvEdit;
-use zinne_workspace::websocket::WsStatus;
+use zinne_workspace::websocket::{WsStatus, stays_open};
 use zinne_workspace::workspace::{CloseOutcome, Tab, TabId, Workspace, WorkspaceError};
 
 use crate::actions::{CloseTab, CopyAsCurl};
@@ -830,11 +831,20 @@ impl RequestEditor {
             Auth::Inherit => self.inherited_auth.as_ref().unwrap_or(&Auth::None),
             own => own,
         };
-        if d.method != Method::WebSocket {
+        if !stays_open(d) {
             return automatic_headers(&d.headers, &self.inherited, auth, &d.body);
         }
         let mut rows = automatic_headers(&d.headers, &self.inherited, auth, &Body::None);
         rows.extend(websocket_headers());
+        // An own header of the same name replaces it, inherited or not.
+        if subscribes(d) {
+            let offer = subscription_header();
+            let same = |name: &str| name.eq_ignore_ascii_case(&offer.name);
+            let own = d.headers.iter().any(|h| h.enabled && same(&h.name));
+            if !own && !rows.iter().any(|r| same(&r.name)) {
+                rows.push(offer);
+            }
+        }
         rows
     }
 

@@ -333,6 +333,7 @@ fn masked_request(request: &Request, mask: &SentMask) -> Request {
             m(&mut g.query);
             m(&mut g.variables);
             m(&mut g.operation);
+            m(&mut g.connection);
         }
         Body::FormUrlEncoded(fields) => kvs(fields),
         Body::Multipart(parts) => {

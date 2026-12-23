@@ -917,14 +917,15 @@ impl WorkspaceModel {
     }
 
     /// Send the tab's draft on the [`RunnerGlobal`] runtime; with an open
-    /// WebSocket, its selected message instead. The result
+    /// WebSocket, its selected message instead. An open subscription starts
+    /// over. The result
     /// lands in the tab on the UI thread; captured values are then written to
     /// `.local/state.toml` off it. A missing runtime or a run whose task dies
     /// emits [`ModelEvent::RunFailed`], a failed write
     /// [`ModelEvent::RuntimeSaveFailed`], and the first failed history write
     /// of the session [`ModelEvent::HistorySaveFailed`].
     pub fn send(&mut self, tab: TabId, cx: &mut Context<Self>) {
-        if self.ws.tab(tab).is_some_and(|t| t.ws.is_connected()) {
+        if self.ws.tab(tab).is_some_and(|t| t.ws.takes_messages()) {
             return self.send_message(tab, cx);
         }
         let Some(rt) = cx.try_global::<RunnerGlobal>().map(|r| r.0.handle()) else {

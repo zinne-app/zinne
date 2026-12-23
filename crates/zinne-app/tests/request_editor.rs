@@ -523,6 +523,7 @@ fn graphql_body_edits_every_field_then_saves(cx: &mut TestAppContext) {
             query: "query A".into(),
             variables: "7".into(),
             operation: "A".into(),
+            connection: String::new(),
         }))
     );
 
@@ -531,6 +532,7 @@ fn graphql_body_edits_every_field_then_saves(cx: &mut TestAppContext) {
         query: "{ me }".into(),
         variables: "{\"n\": {{n}}}".into(),
         operation: String::new(),
+        connection: String::new(),
     };
     let body_now = Body::GraphQl(Box::new(shown.clone()));
     s.model.update(s.vcx, |m, cx| {

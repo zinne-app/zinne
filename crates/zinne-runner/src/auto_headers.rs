@@ -3,6 +3,7 @@
 //! default `User-Agent`. They mirror what [`crate::prepare`] adds, so the
 //! Headers tab can list them before anything is sent.
 
+use crate::subscription::{PROTOCOL_HEADER, PROTOCOLS};
 use zinne_core::inherit::{InheritLevel, InheritedHeader};
 use zinne_core::model::{ApiKeyLocation, Auth, Body, KeyValue};
 use zinne_http::{DEFAULT_USER_AGENT, sends_payload_hash};
@@ -43,6 +44,17 @@ pub struct AutoHeader {
     /// A header of the request's own (or, for auth, body and default, an
     /// inherited one) takes its place, so it isn't sent.
     pub overridden: bool,
+}
+
+/// The header that offers a server the GraphQL protocols, unless the request
+/// has its own.
+pub fn subscription_header() -> AutoHeader {
+    AutoHeader {
+        name: PROTOCOL_HEADER.into(),
+        value: PROTOCOLS.into(),
+        source: AutoSource::WebSocket,
+        overridden: false,
+    }
 }
 
 /// The headers a WebSocket handshake sets. They replace the request's own.

@@ -412,3 +412,22 @@ content = '{"room": "{{room}}"}'
     let e = parse_request("name = \"x\"\n[[message]]\ntype = \"video\"\n").unwrap_err();
     assert!(e.to_string().contains("video"), "{e}");
 }
+
+#[test]
+fn graphql_connection_params() {
+    let text = "name = \"S\"\nmethod = \"POST\"\nurl = \"u\"\n\n[body]\ntype = \"graphql\"\nquery = \"subscription { a }\"\nconnection = '{\"token\": \"{{token}}\"}'\n";
+    let mut r = parse_request(text).unwrap();
+    let Body::GraphQl(g) = &mut r.body else {
+        panic!()
+    };
+    assert_eq!(g.connection, r#"{"token": "{{token}}"}"#);
+    g.connection.clear();
+    let out = write_request(&r, Some(text));
+    assert!(!out.contains("connection"), "{out}");
+    let Body::GraphQl(g) = &mut r.body else {
+        panic!()
+    };
+    g.connection = r#"{"token": "{{token}}"}"#.into();
+    assert_eq!(write_request(&r, Some(text)), text);
+    assert_eq!(parse_request(&write_request(&r, None)).unwrap(), r);
+}
