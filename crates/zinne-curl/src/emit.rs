@@ -115,7 +115,7 @@ pub fn to_curl(req: &Request) -> String {
     }
 
     let implied_type = match &req.body {
-        Body::Json(_) => Some("application/json"),
+        Body::Json(_) | Body::GraphQl(_) => Some("application/json"),
         Body::Text(_) => Some("text/plain"),
         Body::Xml(_) => Some("application/xml"),
         _ => None,
@@ -130,6 +130,7 @@ pub fn to_curl(req: &Request) -> String {
         Body::Json(s) | Body::Text(s) | Body::Xml(s) => {
             args.push(format!("--data-raw {}", quote(s)))
         }
+        Body::GraphQl(g) => args.push(format!("--data-raw {}", quote(&g.payload()))),
         Body::FormUrlEncoded(fields) => {
             for f in fields.iter().filter(|f| f.enabled) {
                 args.push(format!(

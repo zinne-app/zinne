@@ -109,7 +109,7 @@ pub fn automatic_headers(
     }
     let content_type = match body {
         Body::None => None,
-        Body::Json(_) => Some("application/json".to_string()),
+        Body::Json(_) | Body::GraphQl(_) => Some("application/json".to_string()),
         Body::Xml(_) => Some("application/xml".to_string()),
         Body::Text(_) => Some("text/plain".to_string()),
         Body::FormUrlEncoded(_) => Some("application/x-www-form-urlencoded".to_string()),

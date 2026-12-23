@@ -202,6 +202,7 @@ fn body_display(b: &Body) -> String {
         Body::Json(s) => format!("json: {s}"),
         Body::Text(s) => format!("text: {s}"),
         Body::Xml(s) => format!("xml: {s}"),
+        Body::GraphQl(g) => format!("graphql: {}", g.payload()),
         Body::FormUrlEncoded(f) => format!(
             "form: {}",
             f.iter()

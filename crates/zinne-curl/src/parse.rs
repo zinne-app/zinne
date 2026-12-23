@@ -2,7 +2,7 @@ use std::fmt;
 use std::path::PathBuf;
 
 use url::form_urlencoded;
-use zinne_core::model::{Auth, Body, KeyValue, Method, Part, PartValue, Request};
+use zinne_core::model::{Auth, Body, GraphQl, KeyValue, Method, Part, PartValue, Request};
 
 use crate::{CurlError, split_command};
 
@@ -559,7 +559,10 @@ fn data_body(st: &mut State) -> Body {
     let is_json_container = serde_json::from_str::<serde_json::Value>(&text)
         .is_ok_and(|v| v.is_object() || v.is_array());
     if st.json || ct_has("json") || is_json_container {
-        Body::Json(text)
+        match GraphQl::from_payload(&text) {
+            Some(g) => Body::GraphQl(Box::new(g)),
+            None => Body::Json(text),
+        }
     } else if looks_like_form(&text) && (ct.is_none() || ct_has("x-www-form-urlencoded")) {
         Body::FormUrlEncoded(decode_pairs(&text))
     } else if ct_has("xml") || text.trim_start().starts_with('<') {

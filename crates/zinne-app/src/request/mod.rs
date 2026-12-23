@@ -6,6 +6,7 @@ pub mod asserts;
 pub mod auth;
 pub mod body;
 pub mod choice;
+pub mod graphql;
 pub mod header;
 pub mod kv_table;
 pub mod path_params;

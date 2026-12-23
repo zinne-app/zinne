@@ -6,8 +6,9 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use url::Url;
+use zinne_core::graphql::check_variables;
 use zinne_core::inherit::EffectiveRequest;
-use zinne_core::model::{ApiKeyLocation, Auth, Body, KeyValue, PartValue};
+use zinne_core::model::{ApiKeyLocation, Auth, Body, GraphQl, KeyValue, PartValue};
 use zinne_core::path_params::{path_param_rows, substitute_path_params};
 use zinne_core::vars::VarContext;
 use zinne_http::{
@@ -32,6 +33,9 @@ pub enum PrepareError {
         .0.display()
     )]
     UnsafeFilePath(PathBuf),
+    /// Holds what the JSON parser said, never the text itself.
+    #[error("GraphQL variables must be a JSON object: {0}")]
+    InvalidGraphQlVariables(String),
 }
 
 /// Interpolates while collecting unresolved names (deduplicated, in order).
@@ -174,6 +178,18 @@ pub fn prepare(
             PreparedBody::Bytes(it.text(t).into_bytes()),
             Some("application/json".to_string()),
         ),
+        Body::GraphQl(g) => {
+            let sent = GraphQl {
+                query: it.text(&g.query),
+                variables: it.text(&g.variables),
+                operation: it.text(&g.operation),
+            };
+            check_variables(&sent.variables).map_err(PrepareError::InvalidGraphQlVariables)?;
+            (
+                PreparedBody::Bytes(sent.payload().into_bytes()),
+                Some("application/json".to_string()),
+            )
+        }
         Body::Xml(t) => (
             PreparedBody::Bytes(it.text(t).into_bytes()),
             Some("application/xml".to_string()),

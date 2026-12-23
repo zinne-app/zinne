@@ -50,7 +50,7 @@ mod mac {
     use zinne_app::shell::Shell;
     use zinne_app::theme::{apply_theme_for, load_themes};
     use zinne_core::collection::RelPath;
-    use zinne_core::model::{Auth, KeyValue};
+    use zinne_core::model::{Auth, Body, GraphQl, KeyValue};
     use zinne_history::HistoryHandle;
     use zinne_testserver::TestServer;
     use zinne_workspace::runner::RunnerState;
@@ -77,6 +77,7 @@ mod mac {
                 menu_shortcut_matches_highlighted_row,
             ),
             ("runner", runner),
+            ("graphql_body", graphql_body),
             ("runner_data", runner_data),
             ("timeline_script_requests", timeline_script_requests),
             ("response_body_preview", response_body_preview),
@@ -507,6 +508,60 @@ mod mac {
                 .bounds();
             assert!(first.top() > title.top(), "{title:?} {first:?}");
             shot(&mut s, &format!("empty-actions-{name}"), None);
+        }
+    }
+
+    /// The GraphQL body: a highlighted query, variables with and without a
+    /// mistake, and beside a response.
+    fn graphql_body() {
+        const QUERY: &str = "# Users, one page at a time\nquery Users($limit: Int = 10, $role: Role!) {\n  people: users(limit: $limit, role: $role, by: \"name\") @include(if: true) {\n    ...Row\n    posts(first: 3, kind: NEWS) { title }\n  }\n}\n\nfragment Row on User {\n  id\n  name\n}";
+        for (name, choice, appearance) in THEMES {
+            let mut s = open((choice, appearance), |_| {});
+            let t = open_request(&mut s, "auth/login.toml");
+            let model = s.model.clone();
+            let set = |s: &mut Setup, variables: &str| {
+                s.cx.update(|cx| {
+                    model.update(cx, |m, cx| {
+                        m.ws.update_draft(t, |r| {
+                            r.body = Body::GraphQl(Box::new(GraphQl {
+                                query: QUERY.into(),
+                                variables: variables.into(),
+                                operation: "Users".into(),
+                            }))
+                        });
+                        cx.notify();
+                    })
+                });
+                settle(s);
+                rest(s);
+            };
+            set(&mut s, "{\n  \"limit\": 5,\n  \"role\": \"ADMIN\"\n}");
+            let shell = shell(&mut s);
+            s.cx.update_window(s.window, |_, _, cx| {
+                let editor = shell.read(cx).request_editor().clone();
+                editor.update(cx, |e, cx| e.select(SubTab::Body, cx));
+            })
+            .unwrap();
+            rest(&mut s);
+            let query = find(&mut s, "graphql-query").expect("query").bounds();
+            let variables = find(&mut s, "graphql-variables")
+                .expect("variables")
+                .bounds();
+            let operation = find(&mut s, "graphql-operation")
+                .expect("operation")
+                .bounds();
+            assert!(query.bottom() < variables.top(), "{query:?} {variables:?}");
+            assert!(variables.bottom() < operation.top());
+            assert!(find(&mut s, "graphql-variables-error").is_none());
+            shot(&mut s, &format!("graphql-{name}"), None);
+
+            set(&mut s, "{\n  \"limit\": ,\n}");
+            assert!(find(&mut s, "graphql-variables-error").is_some());
+            shot(&mut s, &format!("graphql-invalid-{name}"), None);
+
+            set(&mut s, "{\"limit\": 5}");
+            send_and_wait(&mut s, t);
+            shot(&mut s, &format!("graphql-sent-{name}"), None);
         }
     }
 

@@ -4,7 +4,7 @@ use std::fs;
 
 use tempfile::TempDir;
 use zinne_core::collection::{Collection, RelPath};
-use zinne_core::model::{ApiKeyLocation, Auth, KeyValue, Request};
+use zinne_core::model::{ApiKeyLocation, Auth, Body, GraphQl, KeyValue, Request};
 use zinne_core::runtime::RuntimeVars;
 use zinne_workspace::sent_mask::{MASK, SentMask};
 
@@ -246,4 +246,32 @@ fn self_overlapping_secret_masks_the_whole_run() {
 #[test]
 fn redacted_equals_mask() {
     assert_eq!(zinne_runner::REDACTED, MASK);
+}
+
+#[test]
+fn secrets_in_every_graphql_field_are_masked() {
+    let (_dir, c) = collection();
+    let field = |n: usize| {
+        let at = |i: usize| if i == n { "{{password}}" } else { "" }.to_string();
+        GraphQl {
+            query: at(0),
+            variables: at(1),
+            operation: at(2),
+        }
+    };
+    for n in 0..3 {
+        let request = Request {
+            body: Body::GraphQl(Box::new(field(n))),
+            ..Request::default()
+        };
+        let mask = SentMask::compute(
+            &c,
+            &RelPath::from("users/x.toml"),
+            &request,
+            Some("local"),
+            &RuntimeVars::default(),
+            None,
+        );
+        assert_eq!(mask.text("a hunter2 b"), format!("a {MASK} b"), "field {n}");
+    }
 }

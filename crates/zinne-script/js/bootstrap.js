@@ -468,6 +468,29 @@
     if (!Array.isArray(items)) throw new TypeError("pm.request.body.urlencoded takes a list");
     req.body = { mode: "urlencoded", urlencoded: items.map((m) => memberOf(m, false)) };
   }
+  // Keys left out become empty; `variables` may be an object, as in Postman.
+  function setGraphql(next) {
+    bodyMutable();
+    if (next === null || typeof next !== "object") {
+      throw new TypeError("pm.request.body.graphql takes an object with a query");
+    }
+    const text = (v) => (v === null ? "" : stored(v));
+    req.body = {
+      mode: "graphql",
+      graphql: { query: text(next.query), variables: text(next.variables), operationName: text(next.operationName) },
+    };
+  }
+  // Setting one field goes through setGraphql too, so it is checked the same.
+  const graphql = {
+    toJSON() {
+      return Object.assign({}, req.body.graphql);
+    },
+  };
+  for (const key of ["query", "variables", "operationName"]) {
+    def(graphql, key, () => (req.body.mode === "graphql" ? req.body.graphql[key] : undefined), (v) =>
+      setGraphql(Object.assign({}, req.body.graphql, { [key]: v }))
+    );
+  }
   const urlencoded = propertyList(() => req.body.urlencoded, { guard: bodyMutable });
   const formdata = propertyList(
     () =>
@@ -488,8 +511,9 @@
         return setRaw(next.raw, language);
       }
       if (mode === "urlencoded") return setUrlencoded(next.urlencoded);
+      if (mode === "graphql") return setGraphql(next.graphql);
       bodyMutable();
-      throw new TypeError("pm.request.body.update takes text, or a raw or urlencoded body");
+      throw new TypeError("pm.request.body.update takes text, or a raw, urlencoded or graphql body");
     },
     toString() {
       return req.body.mode === "raw" ? req.body.raw : "";
@@ -498,6 +522,7 @@
       const out = { mode: body.mode };
       if (req.body.mode === "raw") out.raw = req.body.raw;
       if (req.body.mode === "urlencoded") out.urlencoded = urlencoded.all();
+      if (req.body.mode === "graphql") out.graphql = graphql.toJSON();
       if (req.body.mode === "formdata") out.formdata = req.body.formdata.map((p) => Object.assign({}, p));
       if (req.body.mode === "file") out.file = { src: req.body.file.src };
       return out;
@@ -506,6 +531,7 @@
   def(body, "mode", () => (req.body.mode === null ? undefined : req.body.mode));
   def(body, "raw", () => (req.body.mode === "raw" ? req.body.raw : undefined), (v) => setRaw(v));
   def(body, "urlencoded", () => (req.body.mode === "urlencoded" ? urlencoded : undefined), setUrlencoded);
+  def(body, "graphql", () => (req.body.mode === "graphql" ? graphql : undefined), setGraphql);
   def(body, "formdata", () => (req.body.mode === "formdata" ? formdata : undefined));
   def(body, "file", () => (req.body.mode === "file" ? { src: req.body.file.src } : undefined));
 

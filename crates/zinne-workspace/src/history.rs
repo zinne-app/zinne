@@ -320,6 +320,11 @@ fn masked_request(request: &Request, mask: &SentMask) -> Request {
     match &mut r.body {
         Body::None => {}
         Body::Json(t) | Body::Text(t) | Body::Xml(t) => m(t),
+        Body::GraphQl(g) => {
+            m(&mut g.query);
+            m(&mut g.variables);
+            m(&mut g.operation);
+        }
         Body::FormUrlEncoded(fields) => kvs(fields),
         Body::Multipart(parts) => {
             for part in parts {

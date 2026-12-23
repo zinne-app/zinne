@@ -81,6 +81,11 @@ pub fn resolve_for_copy(
     match &mut r.body {
         Body::None => {}
         Body::Json(s) | Body::Text(s) | Body::Xml(s) => *s = x.text(s),
+        Body::GraphQl(g) => {
+            for t in [&mut g.query, &mut g.variables, &mut g.operation] {
+                *t = x.text(t);
+            }
+        }
         Body::FormUrlEncoded(list) => x.pairs(list),
         Body::Multipart(parts) => {
             for part in parts {

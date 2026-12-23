@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use indexmap::IndexMap;
-use zinne_core::model::{Body, KeyValue, Method, Part, PartValue, Request};
+use zinne_core::model::{Body, GraphQl, KeyValue, Method, Part, PartValue, Request};
 use zinne_script::{
     FailureKind, Iteration, Limits, NextRequest, Phase, PhaseInput, PhaseOutput, Script,
     ScriptResponse, TestOutcome, VarOp, VarTarget, Vars, run_phase,
@@ -663,6 +663,49 @@ fn pm_api_table() {
                 Body::FormUrlEncoded(vec![kv("a", "1", true), kv("b", "2", false)])
             );
         }),
+        Row::new(
+            "a graphql body can be read and changed field by field",
+            "const g = pm.request.body.graphql; console.log(pm.request.body.mode, g.query, g.variables); \
+             g.variables = {x: 2}; g.operationName = 'B'; \
+             console.log(JSON.stringify(pm.request.body.toJSON()))",
+        )
+        .request(Request {
+            body: Body::GraphQl(Box::new(GraphQl {
+                query: "{ a }".into(),
+                variables: "{\"x\": 1}".into(),
+                operation: String::new(),
+            })),
+            ..base_request()
+        })
+        .console(&[
+            "graphql { a } {\"x\": 1}",
+            r#"{"mode":"graphql","graphql":{"query":"{ a }","variables":"{\"x\":2}","operationName":"B"}}"#,
+        ])
+        .check(|out| {
+            assert_eq!(
+                out.request.body,
+                Body::GraphQl(Box::new(GraphQl {
+                    query: "{ a }".into(),
+                    variables: "{\"x\":2}".into(),
+                    operation: "B".into(),
+                }))
+            );
+        }),
+        Row::new(
+            "body.update takes a graphql body",
+            "pm.request.body.update({mode: 'graphql', graphql: {query: '{ b }', variables: null}})",
+        )
+        .check(|out| {
+            assert_eq!(
+                out.request.body,
+                Body::GraphQl(Box::new(GraphQl {
+                    query: "{ b }".into(),
+                    ..GraphQl::default()
+                }))
+            );
+        }),
+        Row::new("a graphql body must be an object", "pm.request.body.graphql = '{ a }'")
+            .fails(&["TypeError: pm.request.body.graphql takes an object"]),
         Row::new("multipart bodies are read-only", "pm.request.body.raw = 'x'")
             .request(Request {
                 body: Body::Multipart(vec![Part {

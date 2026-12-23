@@ -2,8 +2,8 @@
 
 use std::path::PathBuf;
 
-use serde_json::{Map, Value};
-use zinne_core::model::{Body, KeyValue, Part, PartValue};
+use serde_json::Value;
+use zinne_core::model::{Body, GraphQl, KeyValue, Part, PartValue};
 
 use crate::ReportKind;
 use crate::collection::text_of;
@@ -53,29 +53,20 @@ pub(crate) fn map_body(
         }
         Some("graphql") => {
             let gql = field("graphql");
-            let query = gql
-                .and_then(|g| g.get("query"))
-                .map(text_of)
-                .unwrap_or_default();
-            let variables = match gql.and_then(|g| g.get("variables")) {
-                Some(Value::String(s)) => serde_json::from_str::<Value>(s)
-                    .ok()
-                    .filter(Value::is_object),
-                Some(v @ Value::Object(_)) => Some(v.clone()),
-                _ => None,
-            }
-            .unwrap_or_else(|| Value::Object(Map::new()));
-            let mut doc = Map::new();
-            doc.insert("query".into(), Value::String(query));
-            doc.insert("variables".into(), variables);
-            note(
-                ReportKind::GraphQlBody,
-                "GraphQL body imported as JSON; check its Content-Type is application/json"
-                    .to_string(),
-            );
-            Body::Json(
-                serde_json::to_string_pretty(&Value::Object(doc)).expect("JSON always serialises"),
-            )
+            let text = |name: &str| {
+                gql.and_then(|g| g.get(name))
+                    .map(text_of)
+                    .unwrap_or_default()
+            };
+            Body::GraphQl(Box::new(GraphQl {
+                query: text("query"),
+                // Postman keeps the editor's text; other exporters write the object.
+                variables: match gql.and_then(|g| g.get("variables")) {
+                    Some(v @ Value::Object(_)) => format!("{v:#}"),
+                    _ => text("variables"),
+                },
+                operation: text("operationName"),
+            }))
         }
         _ => Body::None,
     }

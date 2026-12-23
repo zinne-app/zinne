@@ -9,7 +9,7 @@ use indexmap::IndexMap;
 use rquickjs::{Ctx, Function};
 use serde_json::{Value as Json, json};
 use zinne_core::data_file::value_text;
-use zinne_core::model::{Body, KeyValue, Method, PartValue, Request};
+use zinne_core::model::{Body, GraphQl, KeyValue, Method, PartValue, Request};
 use zinne_core::path_params::path_param_rows;
 use zinne_core::vars::dynamic_value;
 
@@ -207,6 +207,9 @@ fn request_json(r: &Request) -> Json {
         Body::Json(raw) => json!({"mode": "raw", "raw": raw, "language": "json"}),
         Body::Text(raw) => json!({"mode": "raw", "raw": raw, "language": "text"}),
         Body::Xml(raw) => json!({"mode": "raw", "raw": raw, "language": "xml"}),
+        Body::GraphQl(g) => json!({"mode": "graphql", "graphql": {
+            "query": g.query, "variables": g.variables, "operationName": g.operation
+        }}),
         Body::FormUrlEncoded(list) => json!({"mode": "urlencoded", "urlencoded": list_json(list)}),
         Body::Multipart(parts) => {
             let parts: Vec<Json> = parts
@@ -312,6 +315,14 @@ fn apply_request(original: &Request, v: &Json) -> Request {
             _ => Body::Text(raw()),
         },
         Some("urlencoded") => Body::FormUrlEncoded(list_of(&body["urlencoded"])),
+        Some("graphql") => {
+            let g = &body["graphql"];
+            Body::GraphQl(Box::new(GraphQl {
+                query: str_of(&g["query"]),
+                variables: str_of(&g["variables"]),
+                operation: str_of(&g["operationName"]),
+            }))
+        }
         // Multipart and file bodies are read-only (R9).
         Some(_) => original.body.clone(),
     };

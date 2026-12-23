@@ -3,6 +3,7 @@ pub mod data_file;
 pub mod error;
 pub mod format;
 pub mod fsops;
+pub mod graphql;
 pub mod inherit;
 pub mod model;
 pub mod path_params;

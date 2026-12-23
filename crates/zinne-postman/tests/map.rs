@@ -4,8 +4,8 @@ use pretty_assertions::assert_eq;
 use serde_json::Value;
 use zinne_core::collection::RelPath;
 use zinne_core::model::{
-    ApiKeyLocation, Auth, Body, KeyValue, Method, Part, PartValue, Request, RequestSettings,
-    Scripts,
+    ApiKeyLocation, Auth, Body, GraphQl, KeyValue, Method, Part, PartValue, Request,
+    RequestSettings, Scripts,
 };
 use zinne_postman::{
     FileKind, PmCollection, PmNode, PmRequest, PostmanFile, ReportKind, SchemaVersion,
@@ -871,9 +871,11 @@ fn bodies_table() {
                 "header": [{"key": "Content-Type", "value": "x/y", "disabled": true}],
                 "body": {"mode": "raw", "raw": "1", "options": {"raw": {"language": "javascript"}}}}},
             {"name": "Graphql", "request": {"method": "POST", "url": "https://a.test",
-                "body": {"mode": "graphql", "graphql": {"query": "{ a }", "variables": "{\"x\": 1}"}}}},
+                "body": {"mode": "graphql", "graphql": {"query": "{ a }", "variables": "{\"x\": {{x}}}", "operationName": "A"}}}},
             {"name": "Graphql bad vars", "request": {"method": "POST", "url": "https://a.test",
                 "body": {"mode": "graphql", "graphql": {"query": "{ b }", "variables": "nope"}}}},
+            {"name": "Graphql object vars", "request": {"method": "POST", "url": "https://a.test",
+                "body": {"mode": "graphql", "graphql": {"query": "{ c }", "variables": {"x": 1}}}}},
             {"name": "Form files", "request": {"method": "POST", "url": "https://a.test",
                 "body": {"mode": "formdata", "formdata": [
                     {"key": "one", "type": "file", "src": "a.bin"},
@@ -903,15 +905,20 @@ fn bodies_table() {
             kv("Content-Type", "application/javascript", true)
         ]
     );
+    let gql = |query: &str, variables: &str, operation: &str| {
+        Body::GraphQl(Box::new(GraphQl {
+            query: query.into(),
+            variables: variables.into(),
+            operation: operation.into(),
+        }))
+    };
+    assert_eq!(body("Graphql"), gql("{ a }", "{\"x\": {{x}}}", "A"));
+    assert_eq!(body("Graphql bad vars"), gql("{ b }", "nope", ""));
     assert_eq!(
-        body("Graphql"),
-        Body::Json("{\n  \"query\": \"{ a }\",\n  \"variables\": {\n    \"x\": 1\n  }\n}".into())
+        body("Graphql object vars"),
+        gql("{ c }", "{\n  \"x\": 1\n}", "")
     );
-    assert_eq!(
-        body("Graphql bad vars"),
-        Body::Json("{\n  \"query\": \"{ b }\",\n  \"variables\": {}\n}".into())
-    );
-    assert_eq!(kinds_for(&c, Some("Graphql")), [ReportKind::GraphQlBody]);
+    assert_eq!(kinds_for(&c, Some("Graphql")), []);
     let file = |n: &str, p: &str, enabled| Part {
         name: n.into(),
         value: PartValue::File(PathBuf::from(p)),

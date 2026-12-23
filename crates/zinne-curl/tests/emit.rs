@@ -325,3 +325,24 @@ fn glob_chars_get_dash_g() {
     assert!(to_curl(&req(Method::Get, "{{baseUrl}}/x")).contains("\n  -g"));
     assert!(!to_curl(&req(Method::Get, "http://h/x")).contains("-g"));
 }
+
+#[test]
+fn graphql_body_survives_a_round_trip() {
+    let mut r = req(Method::Post, "https://api.x.com/graphql");
+    r.body = Body::GraphQl(Box::new(GraphQl {
+        query: "query A($s: String) {\n  a(s: $s, t: \"it's\")\n}".into(),
+        variables: "{\n  \"s\": \"x\"\n}".into(),
+        operation: "A".into(),
+    }));
+    let back = parse_curl(&to_curl(&r)).unwrap().request;
+    assert_eq!(back.body, r.body);
+    assert_eq!(back.headers, [kv("Content-Type", "application/json")]);
+    assert_eq!(back.method, Method::Post);
+}
+
+#[test]
+fn a_search_query_stays_json() {
+    let text = r#"{"query":"shoes"}"#;
+    let back = parse_curl(&format!("curl https://h/search --json '{text}'")).unwrap();
+    assert_eq!(back.request.body, Body::Json(text.into()));
+}

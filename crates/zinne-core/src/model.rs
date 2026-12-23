@@ -63,9 +63,23 @@ pub enum Body {
     Json(String),
     Text(String),
     Xml(String),
+    /// Boxed: it would make every request larger otherwise.
+    GraphQl(Box<GraphQl>),
     FormUrlEncoded(Vec<KeyValue>),
     Multipart(Vec<Part>),
     File(PathBuf),
+}
+
+/// A GraphQL operation, sent as JSON. Every field may hold `{{var}}`s.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct GraphQl {
+    pub query: String,
+    /// The text of a JSON object, or blank. Text rather than parsed JSON, so
+    /// an unquoted `{{var}}` can stand for a number.
+    pub variables: String,
+    /// Which operation of `query` to run, sent as `operationName`; blank
+    /// sends none.
+    pub operation: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]

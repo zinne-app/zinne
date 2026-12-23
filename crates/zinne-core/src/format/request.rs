@@ -97,6 +97,12 @@ pub(crate) struct FileBody {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub content: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub variables: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub operation: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
     #[serde(skip_serializing_if = "KvTable::is_empty")]
     pub fields: KvTable,
@@ -341,6 +347,11 @@ impl FileBody {
             "json" => Body::Json(content),
             "text" => Body::Text(content),
             "xml" => Body::Xml(content),
+            "graphql" => Body::GraphQl(Box::new(GraphQl {
+                query: self.query.unwrap_or_default(),
+                variables: self.variables.unwrap_or_default(),
+                operation: self.operation.unwrap_or_default(),
+            })),
             "form-urlencoded" => {
                 Body::FormUrlEncoded(from_tables(self.fields, self.fields_disabled))
             }
@@ -527,6 +538,13 @@ impl FileBody {
             Body::Json(c) => content("json", c),
             Body::Text(c) => content("text", c),
             Body::Xml(c) => content("xml", c),
+            Body::GraphQl(g) => FileBody {
+                query: Some(g.query.clone()),
+                // Optional keys stay out of the file at their defaults.
+                variables: (!g.variables.is_empty()).then(|| g.variables.clone()),
+                operation: (!g.operation.is_empty()).then(|| g.operation.clone()),
+                ..kind("graphql")
+            },
             Body::FormUrlEncoded(fields) => {
                 let (fields, fields_disabled) = to_tables(fields);
                 FileBody {
@@ -647,6 +665,9 @@ fn struct_keys(path: &[&str]) -> Option<&'static [&'static str]> {
         ["body"] => &[
             "type",
             "content",
+            "query",
+            "variables",
+            "operation",
             "path",
             "fields",
             "fields_disabled",
@@ -720,6 +741,7 @@ impl Schema for RequestSchema {
             }
             (["auth"], _) => &[],
             (["body"], "json" | "text" | "xml") => &["content"],
+            (["body"], "graphql") => &["query", "variables", "operation"],
             (["body"], "form-urlencoded") => &["fields", "fields_disabled"],
             (["body"], "multipart") => &["part"],
             (["body"], "file") => &["path"],

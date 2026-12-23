@@ -5,7 +5,8 @@ use std::path::PathBuf;
 
 use tempfile::TempDir;
 use zinne_core::model::{
-    Assert, AssertOp, Auth, Body, Capture, KeyValue, Method, Part, PartValue, Request, Source,
+    Assert, AssertOp, Auth, Body, Capture, GraphQl, KeyValue, Method, Part, PartValue, Request,
+    Source,
 };
 use zinne_curl::CurlNotice;
 use zinne_workspace::settings::Settings;
@@ -327,4 +328,28 @@ fn copy_substitutes_path_params() {
     assert_eq!(r.url, "https://api.example.com/u/a%20b");
     assert!(r.path_params.is_empty());
     assert!(unresolved.is_empty());
+}
+
+#[test]
+fn copy_resolves_graphql_fields() {
+    let (dir, mut ws) = setup();
+    let c = ws.open_collection(dir.path()).unwrap();
+    let t = ws.new_draft(c);
+    ws.update_draft(t, |r| {
+        r.method = Method::Post;
+        r.url = "http://h/graphql".into();
+        r.body = Body::GraphQl(Box::new(GraphQl {
+            query: "{ a(e: \"{{email}}\") }".into(),
+            variables: "{\"e\": \"{{email}}\"}".into(),
+            operation: "{{nope}}".into(),
+        }));
+    });
+    let copy = ws.copy_as_curl(t).unwrap();
+    assert!(!copy.text.contains("{{email}}"), "{}", copy.text);
+    assert!(
+        copy.text.contains("\"variables\":{\"e\": \""),
+        "{}",
+        copy.text
+    );
+    assert_eq!(copy.unresolved, ["nope"]);
 }

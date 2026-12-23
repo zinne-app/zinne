@@ -399,3 +399,48 @@ fn stale_ignored_keys_go_when_their_table_changes() {
     );
     assert_eq!(parse_request(&out).unwrap(), r);
 }
+
+fn graphql_body(query: &str, variables: &str, operation: &str) -> Request {
+    Request {
+        name: "g".into(),
+        method: Method::Post,
+        url: "http://h/graphql".into(),
+        body: Body::GraphQl(Box::new(GraphQl {
+            query: query.into(),
+            variables: variables.into(),
+            operation: operation.into(),
+        })),
+        ..Request::default()
+    }
+}
+
+#[test]
+fn graphql_body_round_trips() {
+    let full = graphql_body(
+        "query A($n: Int) {\n  a(n: $n)\n}",
+        "{\n  \"n\": {{limit}}\n}",
+        "A",
+    );
+    let text = write_request(&full, None);
+    assert!(text.contains("type = \"graphql\""), "{text}");
+    assert!(text.contains("  \"n\": {{limit}}\n"), "{text}");
+    assert!(text.contains("operation = \"A\""), "{text}");
+    assert_eq!(parse_request(&text).unwrap(), full);
+    assert_eq!(write_request(&full, Some(&text)), text);
+
+    let bare = graphql_body("{ a }", "", "");
+    let text = write_request(&bare, None);
+    assert!(!text.contains("variables"), "{text}");
+    assert!(!text.contains("operation"), "{text}");
+    assert_eq!(parse_request(&text).unwrap(), bare);
+}
+
+#[test]
+fn switching_a_file_to_graphql_drops_the_old_content() {
+    let old = "name = \"g\"\nmethod = \"POST\"\nurl = \"http://h/graphql\"\n\n# keep me\n[body]\ntype = \"json\"\ncontent = \"{}\"\n";
+    let new = graphql_body("{ a }", "{}", "");
+    let text = write_request(&new, Some(old));
+    assert!(!text.contains("content"), "{text}");
+    assert!(text.contains("# keep me"), "{text}");
+    assert_eq!(parse_request(&text).unwrap(), new);
+}

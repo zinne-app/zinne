@@ -23,7 +23,7 @@ chrono = { workspace = true }
 dirs = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }
-gpui-kit = { version = "=0.7.3", features = ["tree-sitter", "tree-sitter-javascript", "tree-sitter-toml"] }
+gpui-kit = { version = "=0.7.3", features = ["tree-sitter", "tree-sitter-graphql", "tree-sitter-javascript", "tree-sitter-toml"] }
 
 [build-dependencies]
 embed-resource = "3.0.12"

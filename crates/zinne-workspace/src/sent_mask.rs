@@ -156,6 +156,11 @@ impl SentMask {
             Body::Json(t) | Body::Text(t) | Body::Xml(t) => {
                 f.secret(t, 0);
             }
+            Body::GraphQl(g) => {
+                for t in [&g.query, &g.variables, &g.operation] {
+                    f.secret(t, 0);
+                }
+            }
             Body::FormUrlEncoded(fields) => {
                 for kv in fields.iter().filter(|kv| kv.enabled) {
                     f.secret(&kv.name, 0);

@@ -23,7 +23,7 @@ use zinne_app::shell::Shell;
 use zinne_app::theme::load_themes;
 use zinne_core::collection::RelPath;
 use zinne_core::model::{
-    Assert, AssertOp, Auth, Body, KeyValue, OAuth2Grant, Part, PartValue, Request, Scripts,
+    Assert, AssertOp, Auth, Body, GraphQl, KeyValue, OAuth2Grant, Part, PartValue, Request, Scripts,
 };
 use zinne_runner::TokenStatus;
 use zinne_workspace::commands::{COMMANDS, CommandId};
@@ -480,6 +480,79 @@ fn own_headers_override_automatic_ones_as_typed(cx: &mut TestAppContext) {
 
 const API_KEY_AUTH: &str =
     "type = \"apikey\"\nkey = \"X-Key\"\nvalue = \"k\"\nlocation = \"header\"";
+
+#[gpui_kit::test]
+fn graphql_body_edits_every_field_then_saves(cx: &mut TestAppContext) {
+    let mut s = open(cx, |_| {});
+    let t = open_tab(&mut s, "auth/login.toml");
+    select(&mut s, SubTab::Body);
+    let body = s.vcx.update(|_, cx| s.editor.read(cx).body().clone());
+    body.update_in(s.vcx, |b, window, cx| b.choose_kind("graphql", window, cx));
+    s.vcx.run_until_parked();
+    assert_eq!(draft(&mut s, t).body, Body::GraphQl(Box::default()));
+    assert_eq!(label(&mut s, "body-kind").as_deref(), Some("GraphQL"));
+
+    let g = body.read_with(s.vcx, |b, _| b.graphql().clone());
+    let focus = |s: &mut Setup, n: usize| {
+        s.vcx.update(|window, cx| {
+            let handle = match n {
+                0 => g.read(cx).query().focus_handle(cx),
+                1 => g.read(cx).variables().focus_handle(cx),
+                _ => g.read(cx).operation().focus_handle(cx),
+            };
+            handle.focus(window, cx)
+        });
+        s.vcx.run_until_parked();
+    };
+    focus(&mut s, 0);
+    input(&mut s, "query A");
+    focus(&mut s, 1);
+    input(&mut s, "7");
+    let error = label(&mut s, "graphql-variables-error").expect("an error");
+    assert!(
+        error.starts_with("Variables must be a JSON object"),
+        "{error}"
+    );
+    focus(&mut s, 2);
+    input(&mut s, "A");
+    assert_eq!(
+        draft(&mut s, t).body,
+        Body::GraphQl(Box::new(GraphQl {
+            query: "query A".into(),
+            variables: "7".into(),
+            operation: "A".into(),
+        }))
+    );
+
+    // A change made elsewhere shows in the editors and makes no edit.
+    let shown = GraphQl {
+        query: "{ me }".into(),
+        variables: "{\"n\": {{n}}}".into(),
+        operation: String::new(),
+    };
+    let body_now = Body::GraphQl(Box::new(shown.clone()));
+    s.model.update(s.vcx, |m, cx| {
+        m.ws.update_draft(t, |r| r.body = body_now.clone());
+        cx.notify();
+    });
+    s.vcx.run_until_parked();
+    let texts = g.read_with(s.vcx, |g, cx| {
+        (
+            g.query().read(cx).value().to_string(),
+            g.variables().read(cx).value().to_string(),
+            g.operation().read(cx).value().to_string(),
+        )
+    });
+    assert_eq!(texts, (shown.query, shown.variables, shown.operation));
+    assert_eq!(draft(&mut s, t).body, body_now);
+    // `{{n}}` may be a number, so it is only checked when sent.
+    assert_eq!(label(&mut s, "graphql-variables-error"), None);
+
+    let file = save(&mut s, t, "auth/login.toml");
+    assert!(file.contains("type = \"graphql\""), "{file}");
+    assert!(file.contains("query = \"{ me }\""), "{file}");
+    assert!(!file.contains("operation"), "{file}");
+}
 
 #[gpui_kit::test]
 fn select_shows_labels_not_ids(cx: &mut TestAppContext) {

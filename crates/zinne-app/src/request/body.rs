@@ -14,18 +14,20 @@ use gpui_kit::{
     IntoElement, ParentElement as _, PathPromptOptions, Render, StatefulInteractiveElement as _,
     Styled as _, Subscription, TestSupportExt as _, Window, div, prelude::FluentBuilder as _, px,
 };
-use zinne_core::model::{Body, KeyValue, Part, PartValue};
+use zinne_core::model::{Body, GraphQl, KeyValue, Part, PartValue};
 
 use super::choice::{Choice, label_of};
+use super::graphql::GraphQlEditor;
 use super::kv_table::{BlankRowTable, KvTable, all_empty, enabled_box, on_row_input};
 use crate::ui::buttons::delete_button;
 
 /// The body types: the id the file stores and the name the select shows.
-pub const BODY_KINDS: [Choice; 7] = [
+pub const BODY_KINDS: [Choice; 8] = [
     Choice::new("none", "None"),
     Choice::new("json", "JSON"),
     Choice::new("text", "Text"),
     Choice::new("xml", "XML"),
+    Choice::new("graphql", "GraphQL"),
     Choice::new("form-urlencoded", "Form URL-Encoded"),
     Choice::new("multipart", "Multipart Form"),
     Choice::new("file", "Binary File"),
@@ -38,6 +40,7 @@ pub fn body_kind(body: &Body) -> &'static str {
         Body::Json(_) => "json",
         Body::Text(_) => "text",
         Body::Xml(_) => "xml",
+        Body::GraphQl(_) => "graphql",
         Body::FormUrlEncoded(_) => "form-urlencoded",
         Body::Multipart(_) => "multipart",
         Body::File(_) => "file",
@@ -50,6 +53,7 @@ fn empty_body(kind: &str) -> Body {
         "json" => Body::Json(String::new()),
         "text" => Body::Text(String::new()),
         "xml" => Body::Xml(String::new()),
+        "graphql" => Body::GraphQl(Box::default()),
         "form-urlencoded" => Body::FormUrlEncoded(Vec::new()),
         "multipart" => Body::Multipart(Vec::new()),
         "file" => Body::File(PathBuf::new()),
@@ -119,6 +123,7 @@ pub struct BodyEditor {
     kind: Entity<SelectState<Vec<Choice>>>,
     /// json, text and xml.
     editor: Entity<EditorState>,
+    graphql: Entity<GraphQlEditor>,
     form: Entity<KvTable>,
     parts: Entity<PartsTable>,
     file: Entity<InputState>,
@@ -137,6 +142,7 @@ impl BodyEditor {
             SelectState::new(BODY_KINDS.to_vec(), Some(IndexPath::default()), window, cx)
         });
         let editor = cx.new(|cx| EditorState::new(window, cx).soft_wrap(true));
+        let graphql = cx.new(|cx| GraphQlEditor::new(window, cx));
         let form = cx.new(|cx| KvTable::new("form-table", ("Name", "Value"), window, cx));
         let parts = cx.new(|cx| PartsTable::new(window, cx));
         let file = cx.new(|cx| InputState::new(window, cx).placeholder("Path to a file"));
@@ -158,6 +164,9 @@ impl BodyEditor {
                     this.emit(body, cx);
                 }
             }),
+            cx.subscribe(&graphql, |this, _, value: &GraphQl, cx| {
+                this.emit(Body::GraphQl(Box::new(value.clone())), cx)
+            }),
             cx.subscribe(&form, |this, _, fields: &Vec<KeyValue>, cx| {
                 this.emit(Body::FormUrlEncoded(fields.clone()), cx)
             }),
@@ -174,6 +183,7 @@ impl BodyEditor {
         BodyEditor {
             kind,
             editor,
+            graphql,
             form,
             parts,
             file,
@@ -196,6 +206,10 @@ impl BodyEditor {
     /// The text of the json, text or xml editor.
     pub fn text(&self, cx: &App) -> String {
         self.editor.read(cx).value().to_string()
+    }
+
+    pub fn graphql(&self) -> &Entity<GraphQlEditor> {
+        &self.graphql
     }
 
     pub fn form(&self) -> &Entity<KvTable> {
@@ -224,6 +238,9 @@ impl BodyEditor {
                     s.set_value(text.clone(), window, cx);
                 });
             }
+            Body::GraphQl(value) => self
+                .graphql
+                .update(cx, |e, cx| e.set_value(value, window, cx)),
             Body::FormUrlEncoded(fields) => self
                 .form
                 .update(cx, |t, cx| t.set_entries(fields, window, cx)),
@@ -278,6 +295,7 @@ impl BodyEditor {
                 .h(px(320.))
                 .child(Editor::new(&self.editor).h_full())
                 .into_any_element(),
+            Body::GraphQl(_) => self.graphql.clone().into_any_element(),
             Body::FormUrlEncoded(_) => self.form.clone().into_any_element(),
             Body::Multipart(_) => self.parts.clone().into_any_element(),
             Body::File(_) => h_flex()

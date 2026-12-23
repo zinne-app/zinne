@@ -698,3 +698,65 @@ fn automatic_headers_match_prepared_request() {
         }
     }
 }
+
+fn graphql(query: &str, variables: &str, operation: &str) -> Request {
+    let mut r = req("http://h/graphql");
+    r.method = Method::Post;
+    r.body = Body::GraphQl(Box::new(GraphQl {
+        query: query.into(),
+        variables: variables.into(),
+        operation: operation.into(),
+    }));
+    r
+}
+
+#[test]
+fn graphql_body_is_sent_as_json_with_vars_resolved() {
+    let vars = [("n", "10"), ("name", "say \"hi\""), ("op", "A")];
+    let r = graphql(
+        "query A($n: Int) { a(n: $n, by: \"{{who}}\") # {{name}}\n}",
+        "{\"n\": {{n}}}",
+        "{{op}}",
+    );
+    let p = run_in(r, &vars, std::path::Path::new("")).unwrap();
+    let PreparedBody::Bytes(bytes) = p.request.body else {
+        panic!("not bytes");
+    };
+    let sent: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        sent,
+        serde_json::json!({
+            "query": "query A($n: Int) { a(n: $n, by: \"{{who}}\") # say \"hi\"\n}",
+            "variables": {"n": 10},
+            "operationName": "A",
+        })
+    );
+    assert_eq!(p.unresolved, ["who"]);
+    assert!(
+        p.request
+            .headers
+            .contains(&("Content-Type".into(), "application/json".into()))
+    );
+}
+
+#[test]
+fn graphql_variables_that_are_not_an_object_are_not_sent() {
+    for (variables, vars) in [
+        ("{\"n\": {{n}}}", vec![("n", "s3cret")]),
+        ("{\"n\": {{unknown}}}", vec![]),
+        ("[1]", vec![]),
+    ] {
+        let e = run_in(
+            graphql("{ a }", variables, ""),
+            &vars,
+            std::path::Path::new(""),
+        )
+        .err()
+        .expect(variables);
+        assert!(
+            matches!(e, PrepareError::InvalidGraphQlVariables(_)),
+            "{e:?}"
+        );
+        assert!(!e.to_string().contains("s3cret"), "{e}");
+    }
+}

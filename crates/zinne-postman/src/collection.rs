@@ -475,6 +475,7 @@ fn request_texts(request: &Request) -> Vec<&str> {
     texts.extend(pairs(&request.headers));
     match &request.body {
         Body::Json(t) | Body::Text(t) | Body::Xml(t) => texts.push(t),
+        Body::GraphQl(g) => texts.extend([g.query.as_str(), &g.variables, &g.operation]),
         Body::FormUrlEncoded(kvs) => texts.extend(pairs(kvs)),
         Body::Multipart(parts) => {
             for p in parts {

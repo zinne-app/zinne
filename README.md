@@ -155,6 +155,25 @@ Under the fields, a status line shows the state for the active environment: "No 
 
 **Vendored fixture.** The large-spec performance test uses GitHub's `api.github.com.yaml` (MIT, Copyright (c) 2020 GitHub), stored gzip'd in `crates/zinne-openapi/tests/fixtures/large/` with its `LICENSE` and a `SOURCE.md`. Tests never use the network.
 
+## GraphQL
+
+Pick **GraphQL** as the body type to get a query editor, a JSON variables editor and an operation name. The request is sent as `{"query", "variables", "operationName"}` with `Content-Type: application/json`; blank variables and a blank operation name are left out. Use the POST method: Zinne doesn't change it for you.
+
+```toml
+[body]
+type = "graphql"
+query = '''
+query Users($limit: Int) {
+  users(limit: $limit) { id name }
+}'''
+variables = '{"limit": {{limit}}}'   # optional
+operation = "Users"                  # optional
+```
+
+`{{var}}` works in all three fields. Variables are kept as text, so an unquoted `{{limit}}` can stand for a number. Once resolved they must be a JSON object, or the request isn't sent. Postman imports, pasted cURL commands and scripts (`pm.request.body.graphql`) use the same body type. Versions of Zinne without GraphQL support can't open a request saved with it.
+
+There is no schema introspection or autocomplete yet, and no subscriptions.
+
 ## Path params
 
 **Path params.** A `:name` that starts a URL path segment is a path param: `{{baseUrl}}/users/:id`. The name is `[A-Za-z_][A-Za-z0-9_]*`, so `/x:batchGet` has no param, and neither do ports, the query or the fragment. To send a literal `:name` segment, write `%3Aname`. The **Params** tab shows a **Path** section above **Query** with one row per name in the URL. The name is read-only and the value is saved in the request's `[path_params]` table. Values may use `{{var}}`. A value is always percent-encoded as one segment (`/` becomes `%2F`, a space `%20`, and a typed `%20` is sent as `%2520`). An empty value is sent as an empty segment and flagged, but the send is not blocked. Renaming `:id` by typing over it keeps its value; deleting the whole name first drops it. OpenAPI import writes `:name` and fills in each parameter's example; collections imported earlier keep their `{{name}}` URLs.
