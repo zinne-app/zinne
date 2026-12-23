@@ -333,7 +333,7 @@ impl Workspace {
         if let Some(cell) = &cell {
             self.register_inflight(run_id, Arc::clone(cell));
         }
-        let live = self.tab_mut(tab)?.ws.watch(run_id);
+        let (live, outbox) = self.tab_mut(tab)?.ws.watch(run_id);
         let join = rt.spawn(async move {
             let started = Instant::now();
             let input = RunInput {
@@ -350,6 +350,7 @@ impl Workspace {
             let to = Interactive {
                 socket: &mut socket,
                 live: &live,
+                outbox: &outbox,
             };
             let result = run_interactive(input, &runtime, &engine, &defaults, token, to).await;
             // Whoever takes the events waits for the last one.

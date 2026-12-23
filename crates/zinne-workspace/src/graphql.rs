@@ -132,7 +132,8 @@ pub struct FetchedSchema {
     pub save_error: Option<String>,
 }
 
-/// Why a request has no endpoint to fetch a schema from.
+/// Why a request has no endpoint to fetch a schema from, or no files to read
+/// one from.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum EndpointError {
     #[error("Enter a URL to fetch its schema")]
@@ -141,6 +142,9 @@ pub enum EndpointError {
     Unresolved(Vec<String>),
     #[error("The URL isn't valid")]
     Invalid,
+    /// In a path of a `.proto` file or import folder.
+    #[error("The paths have unresolved variables: {}", .0.join(", "))]
+    UnresolvedPath(Vec<String>),
 }
 
 impl Workspace {
@@ -300,7 +304,7 @@ fn introspection_request(draft: &Request) -> Request {
 
 /// What an endpoint's file is named after: a hash of the URL without its
 /// query, fragment and credentials.
-fn endpoint(url: &str) -> Option<String> {
+pub(crate) fn endpoint(url: &str) -> Option<String> {
     let mut url = Url::parse(url).ok()?;
     url.host_str()?;
     // The same endpoint, however it is reached.

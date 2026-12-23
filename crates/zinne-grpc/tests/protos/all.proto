@@ -1,0 +1,58 @@
+syntax = "proto3";
+
+package demo.v1;
+
+import "google/protobuf/any.proto";
+import "google/protobuf/duration.proto";
+import "google/protobuf/empty.proto";
+import "google/protobuf/field_mask.proto";
+import "google/protobuf/struct.proto";
+import "google/protobuf/timestamp.proto";
+import "google/protobuf/wrappers.proto";
+import "shared/money.proto";
+
+service Shop {
+  rpc Get(Everything) returns (Everything);
+  rpc List(google.protobuf.Empty) returns (stream Everything);
+  rpc Add(stream Everything) returns (google.protobuf.Empty);
+  rpc Chat(stream Everything) returns (stream Everything);
+}
+
+enum Color {
+  COLOR_NONE = 0;
+  COLOR_RED = 1;
+}
+
+message Everything {
+  string first_name = 20;
+  double d = 1;
+  float f = 2;
+  int32 i32 = 3;
+  int64 i64 = 4;
+  uint64 u64 = 5;
+  bool yes = 6;
+  bytes raw = 7;
+  Color color = 8;
+  repeated string tags = 9;
+  map<string, shared.Money> prices = 10;
+  map<int32, bool> flags = 11;
+  oneof choice {
+    string text = 12;
+    Everything inner = 13;
+  }
+  google.protobuf.Timestamp at = 14;
+  google.protobuf.Duration lasts = 15;
+  google.protobuf.Struct free = 16;
+  google.protobuf.Value any_json = 17;
+  google.protobuf.FieldMask mask = 18;
+  google.protobuf.Int64Value maybe = 19;
+  google.protobuf.Any packed = 21;
+  repeated Everything children = 22;
+  optional int32 set = 23;
+  google.protobuf.BoolValue maybe_yes = 24;
+  google.protobuf.StringValue maybe_text = 25;
+  google.protobuf.BytesValue maybe_raw = 26;
+  google.protobuf.ListValue items = 27;
+  google.protobuf.NullValue nothing = 28;
+  google.protobuf.Empty empty = 29;
+}

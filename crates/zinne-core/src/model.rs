@@ -13,12 +13,14 @@ pub enum Method {
     /// Not an HTTP method: the request opens a WebSocket (its handshake is a
     /// `GET`).
     WebSocket,
+    /// Not one either: the request calls a gRPC method (as a `POST`).
+    Grpc,
     Custom(String),
 }
 
 impl Method {
     /// The methods with their own variant, in menu order.
-    pub const KNOWN: [Method; 8] = [
+    pub const KNOWN: [Method; 9] = [
         Method::Get,
         Method::Post,
         Method::Put,
@@ -27,6 +29,7 @@ impl Method {
         Method::Head,
         Method::Options,
         Method::WebSocket,
+        Method::Grpc,
     ];
 
     /// The method for a wire name: a known name gets its variant, anything
@@ -38,7 +41,8 @@ impl Method {
             .unwrap_or_else(|| Method::Custom(name.to_string()))
     }
 
-    /// The wire form of the method, e.g. `GET`; `WS` for a WebSocket.
+    /// The wire form of the method, e.g. `GET`; `WS` for a WebSocket and
+    /// `GRPC` for a gRPC call.
     pub fn as_str(&self) -> &str {
         match self {
             Method::Get => "GET",
@@ -49,6 +53,7 @@ impl Method {
             Method::Head => "HEAD",
             Method::Options => "OPTIONS",
             Method::WebSocket => "WS",
+            Method::Grpc => "GRPC",
             Method::Custom(s) => s,
         }
     }
@@ -90,7 +95,21 @@ pub struct GraphQl {
     pub connection: String,
 }
 
-/// A saved WebSocket message. `content` may hold `{{var}}`s.
+/// The gRPC method to call and where its description comes from. Every field
+/// may hold `{{var}}`s.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct Grpc {
+    /// `package.Service/Method`.
+    pub method: String,
+    /// The `.proto` files that describe it, relative to the collection. With
+    /// none, the server is asked (server reflection).
+    pub protos: Vec<String>,
+    /// Folders to look for the files' imports in, relative to the collection.
+    pub import_paths: Vec<String>,
+}
+
+/// A saved WebSocket or gRPC message. `content` may hold `{{var}}`s. A gRPC
+/// one is JSON, whatever its kind.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Message {
     /// What the message list shows; blank shows its number.
@@ -367,8 +386,11 @@ pub struct Request {
     pub headers: Vec<KeyValue>,
     pub auth: Auth,
     pub body: Body,
-    /// Messages to send over a WebSocket. Only used with
-    /// [`Method::WebSocket`].
+    /// Only used with [`Method::Grpc`].
+    pub grpc: Grpc,
+    /// Messages to send over a WebSocket or in a gRPC call. Only used with
+    /// [`Method::WebSocket`] and [`Method::Grpc`]. A gRPC method that takes
+    /// one message gets the first.
     pub messages: Vec<Message>,
     pub asserts: Vec<Assert>,
     pub captures: Vec<Capture>,

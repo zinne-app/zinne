@@ -25,12 +25,17 @@ percent-encoding = { workspace = true }
 sha2 = { workspace = true }
 # `Stream`, to read a multipart form's bytes before signing it.
 futures-core = "0.3"
+# gRPC: the status comes after the body.
+flate2 = { workspace = true }
+http = "1"
+http-body-util = { workspace = true }
 # WebSockets, over a connection reqwest upgraded.
 tokio-tungstenite = { workspace = true }
 futures-util = { workspace = true }
 sha1 = { workspace = true }
 
 [dev-dependencies]
+prost = { workspace = true }
 zinne-testserver = { workspace = true }
 serde_json = { workspace = true }
 tempfile = { workspace = true }

@@ -215,6 +215,7 @@ pub(crate) fn mask_error(e: RunError, mask: &SentMask) -> RunError {
         RunError::Prepare(PrepareError::InvalidUrl(s)) => PrepareError::InvalidUrl(t(s)).into(),
         RunError::Prepare(other) => other.into(),
         RunError::Auth(s) => RunError::Auth(t(s)),
+        RunError::Grpc(s) => RunError::Grpc(t(s)),
         RunError::NoWebSocket { status, reason } => RunError::NoWebSocket {
             status,
             reason: t(reason),
@@ -346,6 +347,10 @@ fn masked_request(request: &Request, mask: &SentMask) -> Request {
             }
         }
         Body::File(p) => *p = mask_outside_refs(mask, &p.to_string_lossy()).into(),
+    }
+    m(&mut r.grpc.method);
+    for path in r.grpc.protos.iter_mut().chain(&mut r.grpc.import_paths) {
+        m(path);
     }
     for message in &mut r.messages {
         m(&mut message.name);

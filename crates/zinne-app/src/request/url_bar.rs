@@ -531,9 +531,14 @@ impl Render for UrlBar {
         let running = tab
             .and_then(|t| ws.tab(t))
             .is_some_and(|t| matches!(t.run, RunState::Running { .. }));
+        let by_hand = tab
+            .and_then(|t| ws.tab(t)?.ws.call)
+            .is_some_and(|kind| kind.client_streams());
         let label = match tab.and_then(|t| ws.tab(t)).map(|t| &t.draft) {
             Some(r) if r.method == Method::WebSocket => "Connect",
             Some(r) if subscribes(r) => "Subscribe",
+            // Its messages are sent once it has begun.
+            Some(r) if r.method == Method::Grpc && by_hand => "Start",
             _ => "Send",
         };
         let status = tab.and_then(|t| ws.tab(t)).map(|t| t.ws.status());

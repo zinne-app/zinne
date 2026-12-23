@@ -898,6 +898,12 @@ impl WorkspaceModel {
         cx.notify();
     }
 
+    /// Tell the server of the tab's gRPC call that there are no more messages.
+    pub fn finish_messages(&mut self, tab: TabId, cx: &mut Context<Self>) {
+        self.ws.ws_finish(tab);
+        cx.notify();
+    }
+
     /// Empty the tab's message log.
     pub fn clear_messages(&mut self, tab: TabId, cx: &mut Context<Self>) {
         self.ws.ws_clear_log(tab);

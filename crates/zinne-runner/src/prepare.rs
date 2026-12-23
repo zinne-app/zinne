@@ -9,7 +9,9 @@ use url::Url;
 use zinne_core::graphql::check_variables;
 use zinne_core::graphql_schema::INTROSPECTION_OPERATION;
 use zinne_core::inherit::EffectiveRequest;
-use zinne_core::model::{ApiKeyLocation, Auth, Body, GraphQl, KeyValue, Method, PartValue};
+use zinne_core::model::{
+    ApiKeyLocation, Auth, Body, GraphQl, KeyValue, Method, PartValue, Request,
+};
 use zinne_core::path_params::{path_param_rows, substitute_path_params};
 use zinne_core::vars::VarContext;
 use zinne_http::{
@@ -17,6 +19,7 @@ use zinne_http::{
     PreparedRequest, SendAuth, SigV4,
 };
 
+use crate::grpc::GrpcCall;
 use crate::subscription::{
     PROTOCOL_HEADER, PROTOCOLS, Subscription, runs_over_websocket, ws_to_http,
 };
@@ -31,6 +34,15 @@ pub struct Prepared {
     pub unresolved: Vec<String>,
     /// The GraphQL operation to run over the WebSocket `request` opens.
     pub(crate) subscription: Option<Subscription>,
+    /// The gRPC method to call at `request`'s URL.
+    pub(crate) grpc: Option<GrpcCall>,
+}
+
+impl Prepared {
+    /// The URL of a gRPC request's server: `request`'s without the method.
+    pub fn grpc_base(&self) -> Option<&str> {
+        Some(&self.grpc.as_ref()?.base)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error, serde::Serialize, serde::Deserialize)]
@@ -55,6 +67,16 @@ pub enum PrepareError {
     MissingAwsField(String),
     #[error("a ws:// or wss:// URL needs the WS method")]
     WebSocketUrl,
+    #[error("a grpc:// or grpcs:// URL needs the GRPC method")]
+    GrpcUrl,
+    #[error("choose the gRPC method to call")]
+    NoGrpcMethod,
+    /// The method as written.
+    #[error("{0:?} isn't a gRPC method; one looks like package.Service/Method")]
+    InvalidGrpcMethod(String),
+    /// What the auth is called.
+    #[error("a gRPC call can't have {0}")]
+    GrpcAuth(String),
 }
 
 /// Interpolates while collecting unresolved names (deduplicated, in order).
@@ -85,13 +107,23 @@ impl Interp<'_, '_> {
     /// variable changed must stay inside the collection: an imported
     /// collection or environment must not make Send upload a local file.
     fn path(&mut self, path: &Path, root: &Path) -> Result<PathBuf, PrepareError> {
+        self.path_to(path, root, Path::is_file)
+    }
+
+    /// As [`Interp::path`], for whatever `is_there` accepts.
+    fn path_to(
+        &mut self,
+        path: &Path,
+        root: &Path,
+        is_there: fn(&Path) -> bool,
+    ) -> Result<PathBuf, PrepareError> {
         let written = path.to_string_lossy();
         let text = self.text(&written);
         let templated = text != written;
         let resolved = root.join(&text);
         if templated && escapes_root(Path::new(&text)) {
             Err(PrepareError::UnsafeFilePath(resolved))
-        } else if resolved.is_file() {
+        } else if is_there(&resolved) {
             Ok(resolved)
         } else {
             Err(PrepareError::FileNotFound(resolved))
@@ -223,6 +255,9 @@ pub fn prepare(
         }
     }
 
+    if req.method == Method::Grpc {
+        url_text = grpc_to_http(&url_text);
+    }
     if !url_text.contains("://") {
         let scheme = if req.method == Method::WebSocket {
             "ws"
@@ -236,6 +271,8 @@ pub fn prepare(
     let (body, default_type) = match &req.body {
         // A handshake has no body.
         _ if websocket => (PreparedBody::None, None),
+        // A call's body is its messages.
+        _ if req.method == Method::Grpc => (PreparedBody::None, None),
         Body::None => (PreparedBody::None, None),
         Body::Json(t) => (
             PreparedBody::Bytes(it.text(t).into_bytes()),
@@ -328,9 +365,27 @@ pub fn prepare(
         (true, "http") => url.set_scheme("ws").expect("both are special schemes"),
         (true, "https") => url.set_scheme("wss").expect("both are special schemes"),
         (false, "ws" | "wss") => return Err(PrepareError::WebSocketUrl),
+        (_, "grpc" | "grpcs") => return Err(PrepareError::GrpcUrl),
         _ => {}
     }
+    let s = &req.settings;
+    let timeout = s.timeout_ms.map(Duration::from_millis);
+    let mut grpc = None;
     let mut all_params = params;
+    if req.method == Method::Grpc {
+        let not_for_it = match &send_auth {
+            Some(SendAuth::Digest { .. }) => Some("Digest auth"),
+            Some(SendAuth::AwsSigV4(_)) => Some("an AWS Signature"),
+            None => query_extra.as_ref().map(|_| "an API key in the query"),
+        };
+        if let Some(auth) = not_for_it {
+            return Err(PrepareError::GrpcAuth(auth.into()));
+        }
+        let call = grpc_call(req, &mut it, &mut url, collection_root)?;
+        set_grpc_headers(&mut headers, timeout);
+        grpc = Some(call);
+        all_params.clear();
+    }
     all_params.extend(query_extra);
     if !all_params.is_empty() {
         let mut q = url.query_pairs_mut();
@@ -339,7 +394,6 @@ pub fn prepare(
         }
     }
 
-    let s = &req.settings;
     Ok(Prepared {
         request: PreparedRequest {
             method: if websocket {
@@ -351,12 +405,119 @@ pub fn prepare(
             url: url.into(),
             headers,
             body,
-            timeout: s.timeout_ms.map(Duration::from_millis),
+            timeout,
             follow_redirects: s.follow_redirects.unwrap_or(true),
             skip_tls_verify: s.skip_tls_verify.unwrap_or(defaults.skip_tls_verify),
         },
         auth: send_auth,
         unresolved: it.unresolved,
         subscription,
+        grpc,
     })
+}
+
+/// `grpc://` is without TLS, `grpcs://` with it.
+fn grpc_to_http(url: &str) -> String {
+    match url.trim().split_once("://") {
+        Some((s, rest)) if s.eq_ignore_ascii_case("grpc") => format!("http://{rest}"),
+        Some((s, rest)) if s.eq_ignore_ascii_case("grpcs") => format!("https://{rest}"),
+        _ => url.to_owned(),
+    }
+}
+
+/// The call `req` asks for; its method becomes the end of `url`, whose query
+/// goes.
+fn grpc_call(
+    req: &Request,
+    it: &mut Interp,
+    url: &mut Url,
+    root: &Path,
+) -> Result<GrpcCall, PrepareError> {
+    let written = it.text(&req.grpc.method);
+    if written.trim().is_empty() {
+        return Err(PrepareError::NoGrpcMethod);
+    }
+    let (service, method) = zinne_grpc::split_method(&written)
+        .ok_or_else(|| PrepareError::InvalidGrpcMethod(written.clone()))?;
+    let method = format!("{service}/{method}");
+    let mut paths = |list: &[String], is_there: fn(&Path) -> bool| {
+        list.iter()
+            .map(|p| it.path_to(Path::new(p), root, is_there))
+            .collect::<Result<Vec<_>, _>>()
+    };
+    let protos = paths(&req.grpc.protos, Path::is_file)?;
+    let import_paths = paths(&req.grpc.import_paths, Path::is_dir)?;
+    let messages = req.messages.iter().map(|m| it.text(&m.content)).collect();
+    url.set_query(None);
+    url.set_fragment(None);
+    let base = url.as_str().trim_end_matches('/').to_owned();
+    let path = format!("{}/{method}", url.path().trim_end_matches('/'));
+    url.set_path(&path);
+    Ok(GrpcCall {
+        method,
+        base,
+        messages,
+        protos,
+        import_paths,
+        root: root.to_owned(),
+    })
+}
+
+/// The headers every call has. A `Content-Type` for something else, which a
+/// collection may set for all its requests, makes way.
+fn set_grpc_headers(headers: &mut Vec<(String, String)>, timeout: Option<Duration>) {
+    headers.retain(|(n, v)| {
+        !n.eq_ignore_ascii_case("te")
+            && (!n.eq_ignore_ascii_case("content-type") || v.starts_with(GRPC_TYPE))
+    });
+    for (name, value) in GRPC_HEADERS {
+        if !has_name(headers, name) {
+            headers.push((name.into(), value.into()));
+        }
+    }
+    if let Some(timeout) = timeout
+        && !has_name(headers, GRPC_TIMEOUT)
+    {
+        headers.push((GRPC_TIMEOUT.into(), grpc_timeout(timeout)));
+    }
+}
+
+const GRPC_TYPE: &str = "application/grpc";
+pub(crate) const GRPC_TIMEOUT: &str = "grpc-timeout";
+pub(crate) const GRPC_HEADERS: [(&str, &str); 3] = [
+    ("Content-Type", GRPC_TYPE),
+    ("TE", "trailers"),
+    ("grpc-accept-encoding", "gzip"),
+];
+
+/// A time as `grpc-timeout` has it: at most eight digits and a unit.
+pub(crate) fn grpc_timeout(timeout: Duration) -> String {
+    match timeout.as_millis() {
+        ms @ 0..=99_999_999 => format!("{ms}m"),
+        _ => format!("{}S", timeout.as_secs().min(99_999_999)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grpc_timeouts() {
+        for (ms, want) in [
+            (1, "1m"),
+            (99_999_999, "99999999m"),
+            (100_000_000, "100000S"),
+        ] {
+            assert_eq!(grpc_timeout(Duration::from_millis(ms)), want);
+        }
+    }
+
+    #[test]
+    fn grpc_urls() {
+        assert_eq!(grpc_to_http("grpc://h:1/a"), "http://h:1/a");
+        assert_eq!(grpc_to_http(" GRPCS://h"), "https://h");
+        assert_eq!(grpc_to_http("h:1"), "h:1");
+        assert_eq!(grpc_to_http("https://h"), "https://h");
+    }
 }

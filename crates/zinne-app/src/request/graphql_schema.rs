@@ -280,7 +280,7 @@ fn file_name(path: &Path) -> String {
 }
 
 /// How long ago, e.g. `5 min ago`.
-fn age_text(seconds: u64) -> String {
+pub(super) fn age_text(seconds: u64) -> String {
     match seconds {
         0..60 => "just now".into(),
         60..3600 => format!("{} min ago", seconds / 60),

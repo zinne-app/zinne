@@ -11,6 +11,9 @@ pub enum MessageError {
     /// Holds what the decoder said, never the text itself.
     #[error("the binary message isn't valid Base64: {0}")]
     Base64(String),
+    /// It isn't the message the gRPC method takes.
+    #[error(transparent)]
+    Grpc(zinne_grpc::SchemaError),
 }
 
 /// `message` with its variables filled in, and the names that didn't

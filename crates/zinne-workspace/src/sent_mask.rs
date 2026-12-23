@@ -193,6 +193,12 @@ impl SentMask {
             }
         }
 
+        for text in std::iter::once(&req.grpc.method)
+            .chain(&req.grpc.protos)
+            .chain(&req.grpc.import_paths)
+        {
+            f.secret(text, 0);
+        }
         for m in &req.messages {
             f.secret(&m.content, 0);
         }

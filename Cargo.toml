@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/zinne-core", "crates/zinne-graphql", "crates/zinne-http", "crates/zinne-runner", "crates/zinne-curl", "crates/zinne-openapi", "crates/zinne-script", "crates/zinne-postman", "crates/zinne-workspace", "crates/zinne-history", "crates/zinne-testserver", "crates/zinne-app", "crates/zinne-cli"]
+members = ["crates/zinne-core", "crates/zinne-graphql", "crates/zinne-grpc", "crates/zinne-http", "crates/zinne-runner", "crates/zinne-curl", "crates/zinne-openapi", "crates/zinne-script", "crates/zinne-postman", "crates/zinne-workspace", "crates/zinne-history", "crates/zinne-testserver", "crates/zinne-app", "crates/zinne-cli"]
 
 [workspace.package]
 edition = "2024"
@@ -11,6 +11,7 @@ version = "0.8.0"
 [workspace.dependencies]
 zinne-core = { path = "crates/zinne-core" }
 zinne-graphql = { path = "crates/zinne-graphql" }
+zinne-grpc = { path = "crates/zinne-grpc" }
 zinne-http = { path = "crates/zinne-http" }
 zinne-runner = { path = "crates/zinne-runner" }
 zinne-curl = { path = "crates/zinne-curl" }
@@ -31,9 +32,13 @@ uuid = { version = "1.28.0", features = ["v4"] }
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
 tokio = { version = "1.53.3", features = ["rt-multi-thread", "macros", "time", "sync", "fs"] }
 tokio-util = "0.7.20"
-reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "cookies", "multipart", "stream", "gzip", "deflate"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "cookies", "multipart", "stream", "gzip", "deflate", "http2"] }
 reqwest_cookie_store = "0.10.0"
 tokio-tungstenite = { version = "0.29.0", default-features = false }
+http-body-util = "0.1.5"
+prost = "0.14.6"
+prost-reflect = { version = "0.16.5", features = ["serde"] }
+protox = "0.10.0"
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
 rustls = { version = "0.23.46", default-features = false }
 url = "2.5.8"
@@ -55,7 +60,11 @@ serde-saphyr = { version = "=1.3.0", default-features = false, features = ["dese
 rusqlite = { version = "=0.40.2", default-features = false, features = ["bundled"] }
 
 # dev-dependencies
-axum = "0.8.9"
+axum = { version = "0.8.9", features = ["http2"] }
+tonic = { version = "0.14.11", default-features = false, features = ["router", "codegen", "gzip"] }
+tonic-prost = "0.14.11"
+tonic-reflection = "0.14.11"
+tower = { version = "0.5.3", features = ["util"] }
 axum-server = { version = "0.8.0", features = ["tls-rustls"] }
 rcgen = "0.14.10"
 tempfile = "3.27.0"

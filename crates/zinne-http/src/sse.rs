@@ -24,13 +24,19 @@ pub struct SseEvent {
     pub id: Option<String>,
 }
 
-/// What [`crate::HttpEngine::send_live`] tells while it runs.
+/// What [`crate::HttpEngine::send_live`] and a gRPC call tell while they
+/// run.
 #[derive(Clone, Debug, PartialEq)]
 pub enum LiveEvent {
     /// The response is an event stream: its status and headers, with an
-    /// empty body.
+    /// empty body. Or a gRPC call that streams has begun: status 0, and
+    /// nothing else yet.
     Opened(Box<HttpResponse>),
     Event(SseEvent),
+    /// The headers of a gRPC call, which opens before the server answers.
+    Headers(Vec<(String, String)>),
+    /// A gRPC message, as JSON.
+    Message(String),
     /// The stream is over, without an error. `by_server` is false when
     /// [`Live::stop`] ended it.
     Ended {
@@ -38,7 +44,7 @@ pub enum LiveEvent {
     },
 }
 
-/// Follows an event stream while it is read.
+/// Follows an event stream or a gRPC call while it is read.
 pub struct Live {
     /// The stream is held back while this is full, and read on without
     /// telling once the receiver is gone.

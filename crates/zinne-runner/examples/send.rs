@@ -119,6 +119,7 @@ async fn main() -> ExitCode {
                 RunError::Http(e) => eprintln!("http error: {e}"),
                 RunError::Auth(e) => eprintln!("auth error: {e}"),
                 RunError::NoWebSocket { .. } => eprintln!("websocket error: {e}"),
+                RunError::Grpc(e) => eprintln!("grpc error: {e}"),
             }
         }
     }

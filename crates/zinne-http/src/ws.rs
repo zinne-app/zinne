@@ -21,7 +21,7 @@ use tokio_tungstenite::tungstenite::protocol::{CloseFrame, Role, WebSocketConfig
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 use tokio_util::sync::CancellationToken;
 
-use crate::engine::{error_text, read_response, respond};
+use crate::engine::{ClientKind, error_text, read_response, respond};
 use crate::{AuthSent, HttpEngine, HttpError, HttpResponse, PreparedRequest, SendAuth};
 
 /// The largest message taken; a larger one ends the connection.
@@ -175,7 +175,7 @@ impl HttpEngine {
         auth: Option<SendAuth>,
         cancel: CancellationToken,
     ) -> Result<WsSent, HttpError> {
-        let client = self.client(req.skip_tls_verify, true)?;
+        let client = self.client(req.skip_tls_verify, ClientKind::Http)?;
         let timeout = self.timeout(&req);
         let start = Instant::now();
         req.method = "GET".into();

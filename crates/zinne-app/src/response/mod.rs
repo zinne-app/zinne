@@ -674,7 +674,11 @@ impl ResponseDock {
                 .headers
                 .iter()
                 .find(|(n, _)| n.eq_ignore_ascii_case("content-type"))
-                .map(|(_, v)| v.clone());
+                // A gRPC message shows as JSON.
+                .map(|(_, v)| match v.starts_with("application/grpc") {
+                    true => "application/json".into(),
+                    false => v.clone(),
+                });
             (resp.body.clone(), content_type)
         });
         self.body.update(cx, |view, cx| match body {
@@ -697,15 +701,20 @@ impl ResponseDock {
         if let Some(head) = tab.and_then(|t| ws.tab(t)?.ws.stream_head())
             && let Some(state) = self.socket_text(tab, cx)
         {
-            let status = format!("{} {}", head.status, head.reason);
+            // A gRPC call has its status at the end.
+            let status = (head.status != 0).then(|| format!("{} {}", head.status, head.reason));
+            let label = match &status {
+                Some(status) => format!("{status} · {state}"),
+                None => state.clone(),
+            };
             return row
                 .child(
                     h_flex()
                         .id("response-status")
-                        .aria_label(SharedString::from(format!("{status} · {state}")))
+                        .aria_label(SharedString::from(label))
                         .test_support()
                         .gap_2()
-                        .child(status_badge(head.status, status, cx))
+                        .children(status.map(|s| status_badge(head.status, s, cx)))
                         .child(div().text_color(theme.muted_foreground).child(state)),
                 )
                 .into_any_element();

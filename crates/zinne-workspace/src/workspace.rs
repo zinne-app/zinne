@@ -22,6 +22,7 @@ use zinne_runner::RunResult;
 use uuid::Uuid;
 use zinne_history::{HistoryHandle, Owner, StoredSend};
 
+use crate::grpc::is_grpc_url;
 use crate::history::{HistoryKey, SessionHistory};
 use crate::runner::{RunOptions, RunnerState, RunnerTab};
 use crate::runs::RuntimeSave;
@@ -894,7 +895,7 @@ impl Workspace {
                 return;
             }
             t.draft.path_params = sync_path_params(&t.draft.url, &url, &t.draft.path_params);
-            // Typing `ws://` says what the request is. Only the moment it is
+            // Typing `ws://`, or `grpc://` below, says what the request is. Only the moment it is
             // typed: another method picked after that stays.
             // GraphQL goes over one with any method.
             if t.draft.method == Method::Get
@@ -903,6 +904,9 @@ impl Workspace {
                 && !is_ws_url(&t.draft.url)
             {
                 t.draft.method = Method::WebSocket;
+            }
+            if t.draft.method == Method::Get && is_grpc_url(&url) && !is_grpc_url(&t.draft.url) {
+                t.draft.method = Method::Grpc;
             }
             t.draft.url = url;
         }

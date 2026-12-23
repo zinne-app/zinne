@@ -9,6 +9,7 @@ pub mod choice;
 pub mod graphql;
 pub mod graphql_assist;
 pub mod graphql_schema;
+pub mod grpc;
 pub mod header;
 pub mod kv_table;
 pub mod messages;
@@ -39,8 +40,8 @@ use zinne_core::inherit::{InheritedHeader, inherited_auth, inherited_headers, in
 use zinne_core::model::{Auth, Body, KeyValue, Method, Request};
 use zinne_core::path_params::{path_param_names, path_param_rows};
 use zinne_runner::{
-    AutoHeader, TokenStatus, automatic_headers, subscribes, subscription_header, token_generation,
-    websocket_headers,
+    AutoHeader, TokenStatus, automatic_headers, grpc_headers, subscribes, subscription_header,
+    token_generation, websocket_headers,
 };
 use zinne_workspace::commands::CommandId;
 use zinne_workspace::env_edit::EnvEdit;
@@ -58,8 +59,9 @@ use crate::ui::header::section_header;
 use asserts::{AssertsEditor, AssertsEvent};
 use auth::{AuthEditor, TokenAction, token_status_text};
 use body::BodyEditor;
+use grpc::{GrpcEditor, GrpcEvent};
 use kv_table::KvTable;
-use messages::{MessagesEditor, MessagesEvent};
+use messages::{MessageUse, MessagesEditor, MessagesEvent};
 use path_params::PathParamsTable;
 use scripts::ScriptsEditor;
 
@@ -456,7 +458,7 @@ impl SubTab {
                 enabled(&request.params) + path_param_names(&request.url).len(),
             ),
             SubTab::Headers => ("Headers", enabled(&request.headers)),
-            SubTab::Body if request.method == Method::WebSocket => {
+            SubTab::Body if matches!(request.method, Method::WebSocket | Method::Grpc) => {
                 ("Messages", request.messages.len())
             }
             SubTab::Body => ("Body", 0),
@@ -537,8 +539,10 @@ pub struct RequestEditor {
     path_params: Entity<PathParamsTable>,
     headers: Entity<KvTable>,
     body: Entity<BodyEditor>,
-    /// In place of the body for a WebSocket.
+    /// In place of the body for a WebSocket or a gRPC call.
     messages: Entity<MessagesEditor>,
+    /// Above the messages of a gRPC call.
+    grpc: Entity<GrpcEditor>,
     auth: Entity<AuthEditor>,
     scripts: Entity<ScriptsEditor>,
     asserts: Entity<AssertsEditor>,
@@ -559,6 +563,7 @@ impl RequestEditor {
         let headers = cx.new(|cx| KvTable::new("headers-table", ("Name", "Value"), window, cx));
         let body = cx.new(|cx| BodyEditor::new(model.clone(), window, cx));
         let messages = cx.new(|cx| MessagesEditor::new(window, cx));
+        let grpc = cx.new(|cx| GrpcEditor::new(model.clone(), window, cx));
         let auth = cx.new(|cx| AuthEditor::new(window, cx));
         let scripts = cx.new(|cx| ScriptsEditor::new(window, cx));
         let asserts = cx.new(|cx| AssertsEditor::new(window, cx));
@@ -595,6 +600,23 @@ impl RequestEditor {
                         cx.notify();
                     }),
                     MessagesEvent::Send => this.model.update(cx, |m, cx| m.send_message(tab, cx)),
+                    MessagesEvent::Finish => {
+                        this.model.update(cx, |m, cx| m.finish_messages(tab, cx))
+                    }
+                }
+            }),
+            cx.subscribe_in(&grpc, window, |this, _, event, window, cx| match event {
+                GrpcEvent::Changed(grpc) => {
+                    let grpc = grpc.clone();
+                    this.edit(cx, |r| r.grpc = grpc)
+                }
+                GrpcEvent::Example {
+                    json,
+                    only_untouched,
+                } => {
+                    let (json, only) = (json.clone(), *only_untouched);
+                    this.messages
+                        .update(cx, |m, cx| m.use_example(json, only, window, cx))
                 }
             }),
             cx.subscribe(&auth, |this, _, a: &Auth, cx| {
@@ -632,6 +654,7 @@ impl RequestEditor {
             headers,
             body,
             messages,
+            grpc,
             auth,
             scripts,
             asserts,
@@ -784,6 +807,10 @@ impl RequestEditor {
         &self.messages
     }
 
+    pub fn grpc(&self) -> &Entity<GrpcEditor> {
+        &self.grpc
+    }
+
     pub fn auth(&self) -> &Entity<AuthEditor> {
         &self.auth
     }
@@ -831,6 +858,13 @@ impl RequestEditor {
             Auth::Inherit => self.inherited_auth.as_ref().unwrap_or(&Auth::None),
             own => own,
         };
+        if d.method == Method::Grpc {
+            let mut rows = automatic_headers(&d.headers, &self.inherited, auth, &Body::None);
+            let timeout = d.settings.timeout_ms.map(Duration::from_millis);
+            let own = grpc_headers(&d.headers, &mut rows, timeout);
+            rows.extend(own);
+            return rows;
+        }
         if !stays_open(d) {
             return automatic_headers(&d.headers, &self.inherited, auth, &d.body);
         }
@@ -893,7 +927,13 @@ impl RequestEditor {
         let messages = differs(shown.messages() == d.messages && shown.selected() == at)
             .map(|_| (d.messages.clone(), at));
         let moved = (at != tab.ws.selected).then_some((tab.id, at));
-        let connected = matches!(tab.ws.status(), WsStatus::Open { .. });
+        let open = matches!(tab.ws.status(), WsStatus::Open { .. });
+        let connected = open && tab.ws.takes_messages();
+        let used = match d.method {
+            Method::Grpc => MessageUse::Grpc(tab.ws.call),
+            _ => MessageUse::WebSocket,
+        };
+        let grpc = differs(*self.grpc.read(cx).grpc() == d.grpc).map(|_| d.grpc.clone());
         let auth = differs(*self.auth.read(cx).auth() == d.auth).map(|_| d.auth.clone());
         let scripts =
             differs(*self.scripts.read(cx).scripts() == d.scripts).map(|_| d.scripts.clone());
@@ -933,7 +973,11 @@ impl RequestEditor {
         if let Some(v) = body {
             self.body.update(cx, |e, cx| e.set_body(&v, window, cx));
         }
+        if let Some(v) = grpc {
+            self.grpc.update(cx, |e, cx| e.set(&v, window, cx));
+        }
         self.messages.update(cx, |e, cx| {
+            e.set_use(used, cx);
             if let Some((messages, at)) = messages {
                 e.set(&messages, at, window, cx);
             }
@@ -1029,6 +1073,23 @@ impl RequestEditor {
 
     /// The query table, below a Path section when the URL has path params.
     fn render_params(&self, cx: &App) -> AnyElement {
+        if self.method(cx) == Some(&Method::Grpc) {
+            let note = "A gRPC call has no query, so these aren't sent";
+            return v_flex()
+                .gap_2()
+                .child(
+                    div()
+                        .id("params-note")
+                        .aria_label(note)
+                        .test_support()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(note),
+                )
+                .child(self.path_params.clone())
+                .child(self.params.clone())
+                .into_any_element();
+        }
         if self.path_params.read(cx).rows().is_empty() {
             return self.params.clone().into_any_element();
         }
@@ -1046,12 +1107,10 @@ impl RequestEditor {
             .into_any_element()
     }
 
-    /// Whether the shown request opens a WebSocket.
-    fn is_websocket(&self, cx: &App) -> bool {
-        let ws = &self.model.read(cx).ws;
-        self.shown
-            .and_then(|t| ws.tab(t))
-            .is_some_and(|t| t.draft.method == Method::WebSocket)
+    /// The shown request's method.
+    fn method<'a>(&self, cx: &'a App) -> Option<&'a Method> {
+        let tab = self.model.read(cx).ws.tab(self.shown?)?;
+        Some(&tab.draft.method)
     }
 
     fn render_content(&self, cx: &App) -> AnyElement {
@@ -1062,7 +1121,14 @@ impl RequestEditor {
                 .child(self.headers.clone())
                 .child(self.render_automatic(cx))
                 .into_any_element(),
-            SubTab::Body if self.is_websocket(cx) => self.messages.clone().into_any_element(),
+            SubTab::Body if self.method(cx) == Some(&Method::WebSocket) => {
+                self.messages.clone().into_any_element()
+            }
+            SubTab::Body if self.method(cx) == Some(&Method::Grpc) => v_flex()
+                .gap_3()
+                .child(self.grpc.clone())
+                .child(self.messages.clone())
+                .into_any_element(),
             SubTab::Body => self.body.clone().into_any_element(),
             SubTab::Auth => self.auth.clone().into_any_element(),
             SubTab::Script => self.scripts.clone().into_any_element(),

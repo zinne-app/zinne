@@ -87,6 +87,7 @@ mod mac {
             ("headers_auth_types", headers_auth_types),
             ("websocket", websocket),
             ("graphql_subscription", graphql_subscription),
+            ("grpc", grpc),
             ("response_body_events", response_body_events),
             ("response_body_selection", response_body_selection),
             ("response_body_wrap", response_body_wrap),
@@ -314,6 +315,10 @@ mod mac {
         axum::Router::new()
             .merge(zinne_testserver::websocket_routes())
             .merge(zinne_testserver::event_stream_routes())
+            .merge(
+                zinne_testserver::grpc::routes(zinne_testserver::grpc::Reflection::Both)
+                    .reset_fallback(),
+            )
             .fallback(|uri: axum::http::Uri| async move {
                 let path = uri.path_and_query().map_or("/", |p| p.as_str()).to_string();
                 let json = (axum::http::header::CONTENT_TYPE, "application/json");
@@ -1486,6 +1491,95 @@ mod mac {
             wait_until(&mut s, "server close", closed);
             rest(&mut s);
             shot(&mut s, &format!("websocket-closed-{name}"), None);
+        }
+    }
+
+    /// A gRPC request before anyone asked the server, after a call, with an
+    /// error, and in the middle of a conversation.
+    fn grpc() {
+        for (name, choice, appearance) in THEMES {
+            let mut s = open((choice, appearance), |_| {});
+            let t = open_request(&mut s, "auth/login.toml");
+            let model = s.model.clone();
+            let edit = |s: &mut Setup, f: &dyn Fn(&mut zinne_core::model::Request)| {
+                s.cx.update(|cx| {
+                    model.update(cx, |m, cx| {
+                        m.ws.update_draft(t, f);
+                        cx.notify();
+                    })
+                });
+                settle(s);
+            };
+            let word = |text: &str| Message {
+                kind: MessageKind::Json,
+                content: format!("{{\n  \"text\": \"{text}\",\n  \"count\": 3\n}}"),
+                ..Message::default()
+            };
+            edit(&mut s, &|r| {
+                r.method = Method::Grpc;
+                r.url = "{{baseUrl}}".into();
+                r.grpc.method = "zinne.test.Echo/Say".into();
+                r.messages = vec![word("hello")];
+            });
+            let shell = shell(&mut s);
+            let editor =
+                s.cx.update_window(s.window, |_, _, cx| {
+                    let editor = shell.read(cx).request_editor().clone();
+                    editor.update(cx, |e, cx| e.select(SubTab::Body, cx));
+                    editor.read(cx).grpc().clone()
+                })
+                .unwrap();
+            rest(&mut s);
+            shot(&mut s, &format!("grpc-unknown-{name}"), None);
+
+            // The call asks the server, which makes the services known.
+            send_and_wait(&mut s, t);
+            wait_until(&mut s, "services", |s| {
+                s.cx.update(|cx| editor.read(cx).chosen().is_some())
+            });
+            rest(&mut s);
+            shot(&mut s, &format!("grpc-unary-{name}"), None);
+            click(&mut s, "grpc-method-menu");
+            rest(&mut s);
+            shot(&mut s, &format!("grpc-methods-{name}"), None);
+            click(&mut s, "grpc-method-menu");
+            edit(&mut s, &|r| r.messages = vec![word("fail")]);
+            send_and_wait(&mut s, t);
+            rest(&mut s);
+            shot(&mut s, &format!("grpc-error-{name}"), None);
+
+            edit(&mut s, &|r| {
+                r.grpc.method = "zinne.test.Echo/Chat".into();
+                r.messages = vec![word("hello"), word("again")];
+            });
+            s.cx.update(|cx| model.update(cx, |m, cx| m.send(t, cx)));
+            wait_until(&mut s, "call", |s| {
+                s.cx.update(|cx| model.read(cx).ws.tab(t).unwrap().ws.is_calling())
+            });
+            for ix in [0, 1] {
+                s.cx.update(|cx| {
+                    model.update(cx, |m, cx| {
+                        m.ws.ws_select(t, ix);
+                        m.send_message(t, cx);
+                    })
+                });
+                settle(&mut s);
+            }
+            wait_until(&mut s, "replies", |s| {
+                s.cx.update(|cx| model.read(cx).ws.tab(t).unwrap().ws.log.messages()) == 4
+            });
+            rest(&mut s);
+            shot(&mut s, &format!("grpc-chat-{name}"), None);
+            s.cx.update(|cx| model.update(cx, |m, cx| m.finish_messages(t, cx)));
+            wait_until(&mut s, "end", |s| {
+                s.cx.update(|cx| matches!(model.read(cx).ws.tab(t).unwrap().run, RunState::Done(_)))
+            });
+            edit(&mut s, &|r| {
+                r.grpc.protos = vec!["protos/shop/orders.proto".into()];
+                r.grpc.import_paths = vec!["protos".into()];
+            });
+            rest(&mut s);
+            shot(&mut s, &format!("grpc-files-{name}"), None);
         }
     }
 

@@ -49,9 +49,17 @@ pub struct AuthSent {
 pub struct HttpEngine {
     settings: HttpSettings,
     cookies: Arc<CookieStoreMutex>,
-    /// Lazily built clients, keyed by `skip_tls_verify` and whether they
-    /// open WebSockets, which need HTTP/1.1.
-    clients: Mutex<HashMap<(bool, bool), Client>>,
+    /// Lazily built clients, keyed by `skip_tls_verify` and what they are for.
+    clients: Mutex<HashMap<(bool, ClientKind), Client>>,
+}
+
+/// What a client is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum ClientKind {
+    /// HTTP/1.1, WebSockets included, which need it.
+    Http,
+    /// HTTP/2; `plain` is without TLS.
+    Grpc { plain: bool },
 }
 
 impl HttpEngine {
@@ -62,38 +70,44 @@ impl HttpEngine {
             clients: Mutex::new(HashMap::new()),
         };
         // Build the verifying client eagerly so bad settings surface at construction.
-        engine.client(false, false)?;
+        engine.client(false, ClientKind::Http)?;
         Ok(engine)
     }
 
     pub(crate) fn client(
         &self,
         skip_tls_verify: bool,
-        websocket: bool,
+        kind: ClientKind,
     ) -> Result<Client, HttpError> {
         let mut clients = self.clients.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(c) = clients.get(&(skip_tls_verify, websocket)) {
+        if let Some(c) = clients.get(&(skip_tls_verify, kind)) {
             return Ok(c.clone());
         }
-        let client = self.build_client(skip_tls_verify, websocket)?;
-        clients.insert((skip_tls_verify, websocket), client.clone());
+        let client = self.build_client(skip_tls_verify, kind)?;
+        clients.insert((skip_tls_verify, kind), client.clone());
         Ok(client)
     }
 
-    fn build_client(&self, skip_tls_verify: bool, websocket: bool) -> Result<Client, HttpError> {
+    fn build_client(&self, skip_tls_verify: bool, kind: ClientKind) -> Result<Client, HttpError> {
         // Redirects are followed by hand in `exchange` so every hop is recorded.
         let builder = Client::builder()
             .redirect(reqwest::redirect::Policy::none())
-            .cookie_provider(self.cookies.clone())
             // A request's own `User-Agent` header replaces this.
             .user_agent(crate::DEFAULT_USER_AGENT);
-        let builder = if websocket {
-            builder.http1_only()
-        } else {
-            builder
+        let builder = match kind {
+            ClientKind::Http => builder.cookie_provider(self.cookies.clone()).http1_only(),
+            // gRPC compresses its messages itself.
+            ClientKind::Grpc { .. } => builder
+                .http2_prior_knowledge()
+                .http2_adaptive_window(true)
+                .no_gzip()
+                .no_deflate(),
         };
         let builder = tls::apply_tls(builder, &self.settings, skip_tls_verify)?;
-        let builder = tls::apply_proxy(builder, &self.settings.proxy)?;
+        let builder = match kind {
+            ClientKind::Grpc { plain: true } => builder.no_proxy(),
+            _ => tls::apply_proxy(builder, &self.settings.proxy)?,
+        };
         builder.build().map_err(|e| map_error(&e))
     }
 
@@ -123,7 +137,8 @@ impl HttpEngine {
             .clear();
     }
 
-    pub(crate) fn timeout(&self, req: &PreparedRequest) -> std::time::Duration {
+    /// How long `req` may take: its own limit, or the settings'.
+    pub fn timeout(&self, req: &PreparedRequest) -> std::time::Duration {
         req.timeout.unwrap_or(self.settings.default_timeout)
     }
 
@@ -159,7 +174,7 @@ impl HttpEngine {
         cancel: CancellationToken,
         live: Option<&Live>,
     ) -> Result<Sent, HttpError> {
-        let client = self.client(req.skip_tls_verify, false)?;
+        let client = self.client(req.skip_tls_verify, ClientKind::Http)?;
         let timeout = self.timeout(&req);
         let start = Instant::now();
         tokio::select! {
@@ -376,7 +391,7 @@ impl SendBody {
     }
 }
 
-fn text(v: &HeaderValue) -> String {
+pub(crate) fn text(v: &HeaderValue) -> String {
     String::from_utf8_lossy(v.as_bytes()).into_owned()
 }
 
@@ -535,7 +550,7 @@ pub(crate) fn error_text(err: &reqwest::Error) -> String {
 
 /// Map a reqwest error. The TLS check comes first: a certificate failure
 /// also reports `is_connect()`.
-fn map_error(err: &reqwest::Error) -> HttpError {
+pub(crate) fn map_error(err: &reqwest::Error) -> HttpError {
     if has_rustls_error(err) {
         HttpError::Tls(error_text(err))
     } else if err.is_timeout() {

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use zinne_core::collection::{Collection, RelPath};
 use zinne_core::inherit::resolve_effective;
-use zinne_core::model::{Auth, Body, KeyValue, PartValue, Request};
+use zinne_core::model::{Auth, Body, KeyValue, Method, PartValue, Request};
 use zinne_core::path_params::{path_param_rows, substitute_path_params};
 use zinne_core::runtime::RuntimeVars;
 use zinne_core::vars::VarContext;
@@ -83,8 +83,18 @@ pub fn resolve_for_copy(
             }
         }
     }
-    // cURL has no way to send them.
-    r.messages.clear();
+    r.grpc.method = x.text(&r.grpc.method);
+    for path in r.grpc.protos.iter_mut().chain(&mut r.grpc.import_paths) {
+        *path = x.path(Path::new(path)).to_string_lossy().into_owned();
+    }
+    if r.method == Method::Grpc {
+        for m in &mut r.messages {
+            m.content = x.text(&m.content);
+        }
+    } else {
+        // cURL has no way to send them.
+        r.messages.clear();
+    }
     match &mut r.body {
         Body::None => {}
         Body::Json(s) | Body::Text(s) | Body::Xml(s) => *s = x.text(s),
@@ -224,13 +234,13 @@ impl Workspace {
     }
 
     /// The tab's effective request as a cURL command with every variable
-    /// resolved. `None` for a missing tab or collection.
+    /// resolved; a gRPC request as a `grpcurl` one. `None` for a missing tab or collection.
     pub fn copy_as_curl(&self, tab: TabId) -> Option<CurlCopy> {
         let t = self.tab(tab)?;
         let open = self.collection(t.collection)?;
         let location = t.effective_location();
         let env = open.active_env.as_deref();
-        let (request, unresolved) = resolve_for_copy(
+        let (mut request, unresolved) = resolve_for_copy(
             &open.collection,
             &location,
             &t.draft,
@@ -238,6 +248,10 @@ impl Workspace {
             &open.runtime,
             &self.settings().http_settings(),
         );
+        // The others wouldn't be sent either.
+        if !t.ws.call.is_some_and(|kind| kind.client_streams()) {
+            request.messages.truncate(1);
+        }
         let has_secret = !SentMask::compute(
             &open.collection,
             &location,

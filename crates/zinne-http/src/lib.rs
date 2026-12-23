@@ -2,6 +2,7 @@
 
 mod digest;
 mod engine;
+mod grpc;
 mod redirect;
 pub mod serde_b64;
 mod sigv4;
@@ -11,6 +12,7 @@ mod types;
 mod ws;
 
 pub use engine::{AuthSent, HttpEngine, SendAuth, Sent};
+pub use grpc::{GrpcAnswer, GrpcBody, GrpcSender, GrpcStatus};
 pub use sigv4::{SigV4, sends_payload_hash};
 pub use sse::{Live, LiveEvent, MAX_STREAM_BODY, SseEvent};
 pub use types::*;

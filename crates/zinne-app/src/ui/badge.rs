@@ -23,7 +23,7 @@ pub fn method_color(method: &str, cx: &App) -> Hsla {
             "PATCH" => c.method_patch,
             "DELETE" => c.method_delete,
             // The colour of a switched connection, which no method has.
-            "WS" => c.status_3xx,
+            "WS" | "GRPC" => c.status_3xx,
             _ => c.method_other,
         };
     }
@@ -34,17 +34,18 @@ pub fn method_color(method: &str, cx: &App) -> Hsla {
         "PUT" => theme.info,
         "PATCH" => theme.primary,
         "DELETE" => theme.danger,
-        "WS" => theme.info,
+        "WS" | "GRPC" => theme.info,
         _ => theme.muted_foreground,
     }
 }
 
 /// The colour of a status class: 1xx and 2xx green, 3xx teal, 4xx yellow, 5xx red
-/// from the theme's `zinne` block, or the semantic colours without it.
+/// from the theme's `zinne` block, or the semantic colours without it. Below
+/// 100 it is a gRPC status: 0 is green, any other red.
 pub fn status_color(status: u16, cx: &App) -> Hsla {
     if let Some(c) = zinne_colors(cx) {
         return match status {
-            100..=299 => c.status_2xx,
+            0 | 100..=299 => c.status_2xx,
             300..=399 => c.status_3xx,
             400..=499 => c.status_4xx,
             _ => c.status_5xx,
@@ -52,7 +53,7 @@ pub fn status_color(status: u16, cx: &App) -> Hsla {
     }
     let theme = cx.theme();
     match status {
-        100..=299 => theme.success,
+        0 | 100..=299 => theme.success,
         300..=399 => theme.accent,
         400..=499 => theme.warning,
         _ => theme.danger,

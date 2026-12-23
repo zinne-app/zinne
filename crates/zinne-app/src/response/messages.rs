@@ -1,4 +1,4 @@
-//! The Messages tab of a WebSocket or an event stream: what went over it as a
+//! The Messages tab of a WebSocket, an event stream or a gRPC call: what went over it as a
 //! filtered virtual list, newest last, and the selected message in full.
 
 use std::collections::VecDeque;
@@ -42,6 +42,7 @@ fn entry_text(entry: &LogEntry) -> String {
             ..
         } => text.clone(),
         LogKind::Event { name, .. } => name.clone(),
+        LogKind::Finished => "No more messages to send".into(),
         LogKind::Completed => "Completed by the server".into(),
         LogKind::Closed(close) => close_text(close),
         LogKind::Failed(error) => format!("Connection failed: {error}"),
@@ -265,9 +266,10 @@ impl MessagesView {
                     }
                     LogKind::Received(_) | LogKind::Event { .. } => ("↓", received, fg),
                     LogKind::Failed(_) | LogKind::Refused(_) => ("×", danger, danger),
-                    LogKind::Connected | LogKind::Completed | LogKind::Closed(_) => {
-                        ("·", muted, muted)
-                    }
+                    LogKind::Connected
+                    | LogKind::Finished
+                    | LogKind::Completed
+                    | LogKind::Closed(_) => ("·", muted, muted),
                 };
                 let size = entry.payload().map(|p| format_size(p.len()));
                 let on = selected == Some(entry.id);

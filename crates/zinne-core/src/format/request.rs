@@ -40,6 +40,8 @@ pub(crate) struct FileRequest {
     pub auth: Option<FileAuth>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub body: Option<FileBody>,
+    #[serde(skip_serializing_if = "FileGrpc::is_empty")]
+    pub grpc: FileGrpc,
     #[serde(rename = "message", skip_serializing_if = "Vec::is_empty")]
     pub messages: Vec<FileMessage>,
     #[serde(rename = "assert", skip_serializing_if = "Vec::is_empty")]
@@ -135,6 +137,22 @@ pub(crate) struct FilePart {
     pub file: Option<String>,
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub enabled: bool,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct FileGrpc {
+    pub method: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub protos: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub import_paths: Vec<String>,
+}
+
+impl FileGrpc {
+    fn is_empty(&self) -> bool {
+        self.method.is_empty() && self.protos.is_empty() && self.import_paths.is_empty()
+    }
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -266,6 +284,11 @@ impl FileRequest {
                 .map(FileBody::into_model)
                 .transpose()?
                 .unwrap_or_default(),
+            grpc: Grpc {
+                method: self.grpc.method,
+                protos: self.grpc.protos,
+                import_paths: self.grpc.import_paths,
+            },
             messages: self
                 .messages
                 .into_iter()
@@ -482,6 +505,11 @@ impl FileRequest {
             headers_disabled,
             auth: FileAuth::from_model(&r.auth),
             body: FileBody::from_model(&r.body),
+            grpc: FileGrpc {
+                method: r.grpc.method.clone(),
+                protos: r.grpc.protos.clone(),
+                import_paths: r.grpc.import_paths.clone(),
+            },
             messages: r
                 .messages
                 .iter()
@@ -712,6 +740,7 @@ const OWNED_ROOT: &[&str] = &[
     "headers_disabled",
     "auth",
     "body",
+    "grpc",
     "message",
     "assert",
     "capture",
@@ -761,6 +790,7 @@ fn struct_keys(path: &[&str]) -> Option<&'static [&'static str]> {
             "part",
         ],
         ["body", "part"] => &["name", "value", "file", "enabled"],
+        ["grpc"] => &["method", "protos", "import_paths"],
         ["message"] => &["name", "type", "content"],
         ["assert"] => &["expr", "op", "value", "enabled"],
         ["capture"] => &["var", "from", "enabled"],

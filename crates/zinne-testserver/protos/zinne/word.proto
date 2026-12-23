@@ -1,0 +1,14 @@
+syntax = "proto3";
+
+package zinne.test;
+
+message Word {
+  string text = 1;
+  int32 count = 2;
+}
+
+message Reply {
+  string text = 1;
+  int32 number = 2;
+  map<string, string> metadata = 3;
+}

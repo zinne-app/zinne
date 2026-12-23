@@ -431,3 +431,45 @@ fn graphql_connection_params() {
     assert_eq!(write_request(&r, Some(text)), text);
     assert_eq!(parse_request(&write_request(&r, None)).unwrap(), r);
 }
+
+#[test]
+fn grpc() {
+    let text = r#"name = "Say hello"
+method = "GRPC"
+url = "{{host}}"
+
+# Reflection is off in production.
+[grpc]
+method = "demo.Greeter/SayHello"
+protos = ["protos/greeter.proto"] # the only one
+
+[[message]]
+type = "json"
+content = '{"name": "{{name}}"}'
+"#;
+    let mut r = parse_request(text).unwrap();
+    assert_eq!(r.method, Method::Grpc);
+    assert_eq!(r.grpc.method, "demo.Greeter/SayHello");
+    assert_eq!(r.grpc.protos, ["protos/greeter.proto"]);
+    assert!(r.grpc.import_paths.is_empty());
+    assert_eq!(write_request(&r, Some(text)), text);
+    assert_eq!(parse_request(&write_request(&r, None)).unwrap(), r);
+
+    r.grpc.method = "demo.Greeter/SayBye".into();
+    let out = write_request(&r, Some(text));
+    assert_eq!(out, text.replace("SayHello", "SayBye"));
+
+    // Back to reflection: the list goes, the comment above the table stays.
+    r.grpc.protos.clear();
+    r.grpc.import_paths = vec!["x".into()];
+    let out = write_request(&r, Some(text));
+    assert!(!out.contains("protos ="), "{out}");
+    assert!(out.contains("import_paths = [\"x\"]"), "{out}");
+    assert!(out.contains("# Reflection is off"), "{out}");
+    assert_eq!(parse_request(&out).unwrap(), r);
+
+    r.grpc = Grpc::default();
+    let out = write_request(&r, Some(text));
+    assert_eq!(parse_request(&out).unwrap(), r);
+    assert!(!write_request(&r, None).contains("[grpc]"));
+}

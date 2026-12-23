@@ -1,0 +1,18 @@
+syntax = "proto3";
+
+package zinne.test;
+
+import "zinne/word.proto";
+
+// Says back what it hears. A word "fail" ends any call with an error, and
+// "slow" makes it wait for good.
+service Echo {
+  // One reply, with the metadata the call came with.
+  rpc Say(Word) returns (Reply);
+  // The word `count` times; -1 goes on, -2 stops after two and keeps quiet.
+  rpc Repeat(Word) returns (stream Reply);
+  // All words in one reply.
+  rpc Collect(stream Word) returns (Reply);
+  // Each word as it comes, until "bye".
+  rpc Chat(stream Word) returns (stream Reply);
+}

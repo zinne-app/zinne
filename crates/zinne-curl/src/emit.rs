@@ -1,3 +1,7 @@
+use std::path::Path;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use url::form_urlencoded;
 use zinne_core::model::{ApiKeyLocation, Auth, Body, KeyValue, Method, PartValue, Request};
 
@@ -65,8 +69,98 @@ fn seconds(ms: u64) -> String {
     }
 }
 
-/// Renders the request as a multi-line cURL command that `parse_curl` reads back.
+/// Renders a gRPC request as a `grpcurl` command. Its messages all go into
+/// it: leave only the first for a method that takes one.
+fn to_grpcurl(req: &Request) -> String {
+    let url = req.url.trim();
+    let (scheme, rest) = url.split_once("://").unwrap_or(("http", url));
+    let scheme = scheme.to_ascii_lowercase();
+    let mut host = rest
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or(rest)
+        .to_owned();
+    let tls = matches!(scheme.as_str(), "https" | "grpcs");
+    // The port HTTP has by itself; grpcurl wants one.
+    if !host.rsplit(']').next().is_some_and(|end| end.contains(':')) {
+        host.push_str(if tls { ":443" } else { ":80" });
+    }
+    let mut args = Vec::new();
+    if !tls {
+        args.push("-plaintext".to_string());
+    } else if req.settings.skip_tls_verify == Some(true) {
+        args.push("-insecure".into());
+    }
+    if let Some(ms) = req.settings.timeout_ms {
+        args.push(format!("-max-time {}", seconds(ms)));
+    }
+    // A file is named from an import folder, its own if there is no other.
+    let mut folders = req.grpc.import_paths.clone();
+    let mut names = Vec::new();
+    for proto in &req.grpc.protos {
+        let path = Path::new(proto);
+        let inside = folders.iter().find_map(|f| path.strip_prefix(f).ok());
+        let name = match (inside, path.parent(), path.file_name()) {
+            (None, Some(folder), Some(name)) => {
+                folders.push(folder.to_string_lossy().into_owned());
+                Path::new(name)
+            }
+            (inside, ..) => inside.unwrap_or(path),
+        };
+        names.push(name.to_string_lossy().into_owned());
+    }
+    if !names.is_empty() {
+        args.extend(folders.iter().map(|f| format!("-import-path {}", quote(f))));
+        args.extend(names.iter().map(|n| format!("-proto {}", quote(n))));
+    }
+    let own_auth = has_header(&req.headers, "authorization");
+    let mut header = |name: &str, value: &str| {
+        args.push(format!("-H {}", quote(&format!("{name}: {value}"))));
+    };
+    for h in req.headers.iter().filter(|h| h.enabled) {
+        // grpcurl has its own.
+        if !h.name.eq_ignore_ascii_case("content-type") {
+            header(&h.name, &h.value);
+        }
+    }
+    match &req.auth {
+        Auth::Bearer { token } if !own_auth => header("Authorization", &format!("Bearer {token}")),
+        Auth::Basic { username, password } if !own_auth => {
+            let credentials = STANDARD.encode(format!("{username}:{password}"));
+            header("Authorization", &format!("Basic {credentials}"));
+        }
+        Auth::ApiKey {
+            key,
+            value,
+            location: ApiKeyLocation::Header,
+        } if !has_header(&req.headers, key) => header(key, value),
+        _ => {}
+    }
+    let messages: Vec<&str> = req.messages.iter().map(|m| m.content.as_str()).collect();
+    if !messages.is_empty() {
+        args.push(format!("-d {}", quote(&messages.join("\n"))));
+    }
+    args.push(quote(&host));
+    args.push(quote(&req.grpc.method));
+    lines("grpcurl", args)
+}
+
+/// A command with each of `args` on a line of its own.
+fn lines(command: &str, args: Vec<String>) -> String {
+    let mut out = String::from(command);
+    for a in args {
+        out.push_str(" \\\n  ");
+        out.push_str(&a);
+    }
+    out
+}
+
+/// Renders the request as a multi-line cURL command that `parse_curl` reads
+/// back; a gRPC request, which cURL can't send, as a `grpcurl` one.
 pub fn to_curl(req: &Request) -> String {
+    if req.method == Method::Grpc {
+        return to_grpcurl(req);
+    }
     let url = full_url(req);
     let websocket = req.method == Method::WebSocket;
     let url = match url.strip_prefix("http") {
@@ -184,12 +278,7 @@ pub fn to_curl(req: &Request) -> String {
         )),
     }
 
-    let mut out = String::from("curl");
-    for a in args {
-        out.push_str(" \\\n  ");
-        out.push_str(&a);
-    }
-    out
+    lines("curl", args)
 }
 
 /// Replaces a leading `base_url` with `{{baseUrl}}` (trailing `/` of the base is ignored).

@@ -3,6 +3,9 @@
 //! default `User-Agent`. They mirror what [`crate::prepare`] adds, so the
 //! Headers tab can list them before anything is sent.
 
+use std::time::Duration;
+
+use crate::prepare::{GRPC_HEADERS, GRPC_TIMEOUT, grpc_timeout};
 use crate::subscription::{PROTOCOL_HEADER, PROTOCOLS};
 use zinne_core::inherit::{InheritLevel, InheritedHeader};
 use zinne_core::model::{ApiKeyLocation, Auth, Body, KeyValue};
@@ -17,6 +20,8 @@ pub enum AutoSource {
     Default,
     /// Part of a WebSocket handshake.
     WebSocket,
+    /// Every gRPC call has it.
+    Grpc,
 }
 
 impl AutoSource {
@@ -28,6 +33,7 @@ impl AutoSource {
             AutoSource::Body => "From Body".into(),
             AutoSource::Default => "Zinne default".into(),
             AutoSource::WebSocket => "WebSocket handshake".into(),
+            AutoSource::Grpc => "gRPC".into(),
         }
     }
 }
@@ -72,6 +78,38 @@ pub fn websocket_headers() -> Vec<AutoHeader> {
         overridden: false,
     })
     .to_vec()
+}
+
+/// The headers a gRPC call sets, next to the `rows` it has anyway and its own
+/// `headers`: a `Content-Type` for something else makes way.
+pub fn grpc_headers(
+    headers: &[KeyValue],
+    rows: &mut [AutoHeader],
+    timeout: Option<Duration>,
+) -> Vec<AutoHeader> {
+    let is = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+    let content_type = GRPC_HEADERS[0];
+    for row in rows {
+        let other = is(&row.name, content_type.0) && !row.value.starts_with(content_type.1);
+        row.overridden |= other || is(&row.name, "te");
+    }
+    let limit = timeout.map(|t| (GRPC_TIMEOUT, grpc_timeout(t)));
+    GRPC_HEADERS
+        .map(|(n, v)| (n, v.to_owned()))
+        .into_iter()
+        .chain(limit)
+        .map(|(name, value)| AutoHeader {
+            overridden: headers.iter().any(|h| {
+                h.enabled
+                    && is(&h.name, name)
+                    && !is(name, "te")
+                    && (!is(name, content_type.0) || h.value.starts_with(content_type.1))
+            }),
+            name: name.into(),
+            value,
+            source: AutoSource::Grpc,
+        })
+        .collect()
 }
 
 /// The automatic headers of a request with these own `headers`, the

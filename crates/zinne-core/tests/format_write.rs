@@ -120,6 +120,11 @@ fn full_request() -> Request {
         ],
         auth: Auth::Inherit,
         body: Body::None,
+        grpc: Grpc {
+            method: "demo.Greeter/SayHello".into(),
+            protos: vec!["protos/greeter.proto".into(), "b.proto".into()],
+            import_paths: vec!["protos".into()],
+        },
         messages: vec![
             Message {
                 name: "Subscribe".into(),

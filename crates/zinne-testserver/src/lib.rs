@@ -1,6 +1,7 @@
 //! Local axum servers used by integration tests. No external network access.
 
 mod digest;
+pub mod grpc;
 mod oauth;
 mod sse;
 mod ws;
@@ -53,6 +54,7 @@ pub fn router() -> Router {
         .route("/gzip", get(gzip))
         .merge(ws::routes())
         .merge(sse::routes())
+        .merge(grpc::routes(grpc::Reflection::Both).reset_fallback())
         .route("/graphql", post(sse::graphql).get(ws::graphql))
         .layer(axum::middleware::from_fn(handle_time))
 }

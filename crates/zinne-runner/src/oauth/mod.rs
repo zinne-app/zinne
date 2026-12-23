@@ -466,6 +466,7 @@ pub(crate) fn mask_error(e: RunError, secrets: &[String]) -> RunError {
         RunError::Prepare(PrepareError::InvalidUrl(s)) => PrepareError::InvalidUrl(t(s)).into(),
         RunError::Prepare(other) => other.into(),
         RunError::Auth(s) => RunError::Auth(t(s)),
+        RunError::Grpc(s) => RunError::Grpc(t(s)),
         RunError::NoWebSocket { status, reason } => RunError::NoWebSocket {
             status,
             reason: t(reason),

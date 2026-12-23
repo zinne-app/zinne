@@ -34,6 +34,7 @@ pub(super) fn error_kind(e: &RunError) -> &'static str {
             "Connect"
         }
         RunError::NoWebSocket { .. } => "Refused",
+        RunError::Grpc(_) => "gRPC",
     }
 }
 

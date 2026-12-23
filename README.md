@@ -248,6 +248,36 @@ A collection run and `zinne-cli` don't follow a stream. They read it to its end,
 
 Zinne doesn't reconnect by itself: `retry` is ignored, and to resume, set a `Last-Event-ID` header yourself. As the standard has it, an event the stream ends in the middle of isn't shown, but its text is in the body.
 
+## gRPC
+
+Pick `GRPC` as the method, or type a `grpc://` or `grpcs://` URL. A URL without a scheme (`localhost:50051`), `http://` and `grpc://` are plaintext; `https://` and `grpcs://` use TLS. Unary, server streaming, client streaming and bidirectional methods all work.
+
+```toml
+method = "GRPC"
+url = "localhost:50051"
+
+[grpc]
+method = "shop.v1.Orders/GetOrder"
+protos = ["protos/shop/v1/orders.proto"]   # optional
+import_paths = ["protos"]                  # optional
+
+[[message]]
+type = "json"
+content = '{"id": "{{orderId}}"}'
+```
+
+**Services.** By default Zinne asks the server for its services by reflection (`v1`, then `v1alpha`), when you press **Fetch Services** or send a call. The question goes out with the request's headers, auth and pre-request scripts. The answer is kept in `.local/grpc/`, which is never committed; **Refresh Services** asks again. For a server without reflection, choose **Add .proto Files…** in the `…` menu, and **Add Import Folders…** if they import files from elsewhere. Paths inside the collection are saved relative to it, so they work for your teammates.
+
+**Method and messages.** Choose the method from the menu, or type it. Messages are JSON with the field names of the `.proto` file, or their camelCase form, and `{{vars}}`; **Replace with Example** fills in every field the message can have. A method that takes one message gets the first. Headers are sent as metadata; a name ending in `-bin` takes Base64. Bearer, Basic, OAuth 2.0 and API key in a header work as they do elsewhere.
+
+**Response.** The status is gRPC's own: `0 OK`, `5 NOT_FOUND` and so on, and `res.status` is that number in scripts and asserts. The body is the reply as JSON, or an array of the replies when the server streams. 64-bit numbers are strings, as JSON has it for Protobuf. A call that fails before any reply has its `code`, `status`, `message` and `details` as the body. **Headers** lists the metadata from both the start and the end of the call.
+
+**Streaming.** Replies show in the response pane's **Messages** tab as they arrive. When the method takes a stream, **Send** becomes **Start**: once started, **Send** next to a message sends that one, and **Finish** tells the server there are no more. The call runs until the server ends it or you press **Disconnect**, which gives `1 CANCELLED`. Then scripts, asserts and captures run once, over all the replies. A collection run and `zinne-cli` send every saved message and read the answer to its end.
+
+**Timeout.** One set on the request is a deadline for the whole call and is told to the server. The default one covers a stream only until it begins, except in a collection run.
+
+*Copy as cURL* gives a `grpcurl` command instead, as cURL can't make the call. Not supported: Digest and AWS Signature auth, an API key in the query, gRPC-Web, and sending compressed messages (compressed replies are read, with gzip). Plaintext calls don't go through the proxy; calls over TLS do.
+
 ## Path params
 
 **Path params.** A `:name` that starts a URL path segment is a path param: `{{baseUrl}}/users/:id`. The name is `[A-Za-z_][A-Za-z0-9_]*`, so `/x:batchGet` has no param, and neither do ports, the query or the fragment. To send a literal `:name` segment, write `%3Aname`. The **Params** tab shows a **Path** section above **Query** with one row per name in the URL. The name is read-only and the value is saved in the request's `[path_params]` table. Values may use `{{var}}`. A value is always percent-encoded as one segment (`/` becomes `%2F`, a space `%20`, and a typed `%20` is sent as `%2520`). An empty value is sent as an empty segment and flagged, but the send is not blocked. Renaming `:id` by typing over it keeps its value; deleting the whole name first drops it. OpenAPI import writes `:name` and fills in each parameter's example; collections imported earlier keep their `{{name}}` URLs.

@@ -12,6 +12,7 @@ use zinne_core::inherit::{inherited_scripts, resolve_effective};
 use zinne_core::model::{Auth, Method, Request, Scripts};
 use zinne_core::runtime::{RuntimeOp, RuntimeScope, RuntimeVars};
 use zinne_core::vars::VarContext;
+use zinne_grpc::Schema;
 use zinne_http::{
     AuthSent, HttpEngine, HttpError, HttpResponse, HttpSettings, Live, PreparedRequest,
 };
@@ -23,11 +24,15 @@ use zinne_script::{
 
 use crate::assert::{AssertResult, check};
 use crate::capture::{CaptureResult, capture};
+use crate::grpc::{self, GrpcOutbox, Watch};
 use crate::oauth;
 use crate::prepare::{PrepareError, prepare};
 use crate::response_view::ResponseView;
 use crate::script_send::run_phase_serving;
 use crate::subscription::OpenSocket;
+
+/// gRPC's status for what HTTP calls 401.
+const UNAUTHENTICATED: u16 = 16;
 
 pub struct RunInput<'a> {
     pub collection: &'a Collection,
@@ -99,6 +104,9 @@ pub enum RunError {
     /// A WebSocket request got an ordinary response.
     #[error("the server didn't open a WebSocket: {status} {reason}")]
     NoWebSocket { status: u16, reason: String },
+    /// A gRPC call wasn't made, or its answer couldn't be read.
+    #[error("{0}")]
+    Grpc(String),
 }
 
 /// What the scripts of a run have done so far.
@@ -271,15 +279,17 @@ pub async fn run(
     defaults: &HttpSettings,
     cancel: CancellationToken,
 ) -> RunResult {
-    run_phases(input, runtime, engine, defaults, cancel, true, None).await
+    run_phases(input, runtime, engine, defaults, cancel, Goal::Run(None)).await
 }
 
 /// Where a run someone watches puts what outlasts an ordinary response.
 pub struct Interactive<'a> {
     /// Gets the WebSocket the request opened.
     pub socket: &'a mut Option<OpenSocket>,
-    /// Told of server-sent events as they arrive.
+    /// Told of server-sent events and streamed gRPC messages as they arrive.
     pub live: &'a Live,
+    /// Takes the messages of a gRPC call whose caller streams.
+    pub outbox: &'a GrpcOutbox,
 }
 
 /// As [`run`], for a request that may open a WebSocket or an event stream.
@@ -289,6 +299,10 @@ pub struct Interactive<'a> {
 /// An event stream runs until it ends or is stopped, without a time limit;
 /// then the post scripts, asserts and captures see all of it. The other ways
 /// of running read it as any body, in the time a request has.
+///
+/// A streaming gRPC call is watched the same way, though a time limit of the
+/// request's own ends it. If the caller streams, its messages are those put
+/// in [`Interactive::outbox`]; the other ways of running send the request's.
 pub async fn run_interactive(
     input: RunInput<'_>,
     runtime: &RuntimeVars,
@@ -297,7 +311,8 @@ pub async fn run_interactive(
     cancel: CancellationToken,
     to: Interactive<'_>,
 ) -> RunResult {
-    run_phases(input, runtime, engine, defaults, cancel, true, Some(to)).await
+    let goal = Goal::Run(Some(to));
+    run_phases(input, runtime, engine, defaults, cancel, goal).await
 }
 
 /// As [`run`], but no post-response script runs, inherited ones included:
@@ -309,7 +324,33 @@ pub async fn run_without_post(
     defaults: &HttpSettings,
     cancel: CancellationToken,
 ) -> RunResult {
-    run_phases(input, runtime, engine, defaults, cancel, false, None).await
+    run_phases(input, runtime, engine, defaults, cancel, Goal::NoPost).await
+}
+
+/// Ask the server of a gRPC request for its services, or compile its
+/// `.proto` files, whichever it uses. Its headers, auth and pre scripts
+/// apply, but the call isn't made and no post script runs. The result's
+/// response is an empty one.
+pub async fn fetch_grpc_schema(
+    input: RunInput<'_>,
+    runtime: &RuntimeVars,
+    engine: &HttpEngine,
+    defaults: &HttpSettings,
+    cancel: CancellationToken,
+) -> (RunResult, Option<Arc<Schema>>) {
+    let mut schema = None;
+    let goal = Goal::Schema(&mut schema);
+    let result = run_phases(input, runtime, engine, defaults, cancel, goal).await;
+    (result, schema)
+}
+
+/// What a run is for.
+enum Goal<'a> {
+    /// All of it, for someone who watches or not.
+    Run(Option<Interactive<'a>>),
+    NoPost,
+    /// Only the schema of a gRPC request.
+    Schema(&'a mut Option<Arc<Schema>>),
 }
 
 async fn run_phases(
@@ -318,9 +359,17 @@ async fn run_phases(
     engine: &HttpEngine,
     defaults: &HttpSettings,
     cancel: CancellationToken,
-    with_post: bool,
-    to: Option<Interactive<'_>>,
+    goal: Goal<'_>,
 ) -> RunResult {
+    let (with_post, to, schema) = match goal {
+        Goal::Run(to) => (true, to, None),
+        Goal::NoPost => (false, None, None),
+        Goal::Schema(schema) => (false, None, Some(schema)),
+    };
+    let watch = to.as_ref().map(|t| Watch {
+        live: t.live,
+        outbox: t.outbox,
+    });
     let (keep, live) = to.map(|t| (t.socket, t.live)).unzip();
     let c = input.collection;
     let env = input.env;
@@ -460,16 +509,40 @@ async fn run_phases(
     let mut sent = Some(request.clone());
 
     let websocket = request.method == Method::WebSocket.as_str();
-    let done = if websocket {
+    let done = if let Some(call) = &prepared.grpc {
+        if let Some(schema) = schema {
+            let fetched = grpc::fetch_schema(engine, &request, call, &cancel).await;
+            let response = fetched.map(|got| {
+                *schema = Some(got);
+                HttpResponse {
+                    status: 0,
+                    reason: String::new(),
+                    headers: Vec::new(),
+                    body: Default::default(),
+                    elapsed: Default::default(),
+                    final_url: request.url,
+                    redirects: Vec::new(),
+                }
+            });
+            return st.finish(unresolved, sent, response, Vec::new(), Vec::new());
+        }
+        let (response, body) = grpc::call(engine, &request, call, watch, &cancel).await;
+        if let Some(sent) = &mut sent {
+            sent.body = body;
+        }
+        response.map(|r| (r, None, Vec::new(), None))
+    } else if websocket {
         engine
             .open_websocket(request, prepared.auth, cancel.clone())
             .await
             .map(|w| (w.response, w.auth, w.headers, w.socket))
+            .map_err(RunError::Http)
     } else {
         engine
             .send_live(request, prepared.auth, cancel.clone(), live)
             .await
             .map(|s| (s.response, s.auth, Vec::new(), None))
+            .map_err(RunError::Http)
     };
     let resp = match done {
         Ok((response, auth, handshake, socket)) => {
@@ -501,17 +574,16 @@ async fn run_phases(
             }
             response
         }
-        Err(e) => {
-            let err = Err(RunError::Http(e));
-            return st.finish(unresolved, sent, err, Vec::new(), Vec::new());
-        }
+        Err(e) => return st.finish(unresolved, sent, Err(e), Vec::new(), Vec::new()),
     };
 
     // A refused access token is dropped, so the next send refreshes it or
     // fetches a fresh one.
-    if resp.status == 401
-        && let Some(key) = &oauth_key
-    {
+    let refused = match &prepared.grpc {
+        Some(_) => resp.status == UNAUTHENTICATED || resp.status == 401,
+        None => resp.status == 401,
+    };
+    if refused && let Some(key) = &oauth_key {
         oauth::forget(key);
     }
 

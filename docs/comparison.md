@@ -25,7 +25,7 @@ Legend: ✅ supported · ⚠️ partial · ❌ not supported
 | Path params (`:id`) | ✅ | ✅ | ✅ |
 | GraphQL | ⚠️ Query, variables, operation name, schema introspection or file, schema browser, autocomplete, hover docs, inline errors and subscriptions over WebSocket or SSE; not over multipart | ✅ | ✅ |
 | WebSocket / Socket.IO | ⚠️ WebSocket with saved messages; no Socket.IO, or scripts on messages | ✅ | ⚠️ WebSocket in newer versions |
-| gRPC | ❌ | ✅ | ✅ |
+| gRPC | ✅ All four call kinds, by server reflection or `.proto` files; no gRPC-Web | ✅ | ✅ |
 | Server-sent events | ✅ Shown live, with scripts and asserts on the whole stream | ✅ | ⚠️ |
 | MQTT / SOAP-specific | ❌ | ✅ | ⚠️ |
 | Bodies: JSON, text, XML, form-urlencoded, multipart, file | ✅ | ✅ | ✅ |
@@ -102,9 +102,9 @@ Legend: ✅ supported · ⚠️ partial · ❌ not supported
 ## Where things stand
 
 - **Where Zinne is ahead:** native speed, strong secret handling (masking everywhere, `.local/` kept out of git, no keychain), the OpenAPI three-way sync, asserts and captures you set up without code, and a Postman import that reviews secrets.
-- **Main gaps compared with Bruno:** no gRPC, and no embedded HTML/PDF preview.
+- **Main gaps compared with Bruno:** no embedded HTML/PDF preview.
 - **Compared with Postman,** the gap is mostly its cloud platform (mocks, monitors, docs, team workspaces). Zinne leaves that out on purpose.
 
 ## Done from the earlier list
 
-The headless CLI (`zinne-cli`), OAuth 2.0 (client credentials, authorization code and password grants), Digest and AWS SigV4 auth, response preview, the JSON filter, the GraphQL body type with autocomplete and validation, WebSocket, GraphQL subscriptions, and server-sent events are done.
+The headless CLI (`zinne-cli`), OAuth 2.0 (client credentials, authorization code and password grants), Digest and AWS SigV4 auth, response preview, the JSON filter, the GraphQL body type with autocomplete and validation, WebSocket, GraphQL subscriptions, server-sent events, and gRPC are done.

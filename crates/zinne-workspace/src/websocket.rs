@@ -1,5 +1,5 @@
-//! A tab's live connection: its WebSocket or event stream, the messages that
-//! went over it, and sending the draft's messages.
+//! A tab's live connection: its WebSocket, event stream or streaming gRPC
+//! call, the messages that went over it, and sending the draft's messages.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -13,10 +13,14 @@ use zinne_http::{
     HttpError, HttpResponse, Live, LiveEvent, WsClose, WsCommand, WsEvent, WsPayload,
     close_code_name,
 };
-use zinne_runner::{MessageError, OpenSocket, RunError, RunResult, message_payload, subscribes};
+use zinne_runner::{
+    CallKind, GrpcOutbox, MessageError, OpenSocket, RunError, RunResult, message_payload,
+    status_text, subscribes,
+};
 
 pub use zinne_runner::is_ws_url;
 
+use crate::history::collection_secrets;
 use crate::sent_mask::{MASK, SentMask};
 use crate::workspace::{TabId, Workspace};
 
@@ -74,7 +78,9 @@ pub enum LogKind {
         id: Option<String>,
         data: WsPayload,
     },
-    /// The server ended the GraphQL operation or the event stream.
+    /// The caller has no more messages for a gRPC call; the server may.
+    Finished,
+    /// The server ended the GraphQL operation, the event stream or the call.
     Completed,
     Closed(WsClose),
     Failed(String),
@@ -190,11 +196,13 @@ struct Conn {
     subscription: bool,
 }
 
-/// The event stream a run may turn out to be.
+/// The event stream or streaming gRPC call a run may turn out to be.
 #[derive(Debug)]
 struct Stream {
     run_id: u64,
     stop: CancellationToken,
+    /// Takes the messages of a gRPC call whose caller streams.
+    outbox: Arc<GrpcOutbox>,
     /// Taken by whoever pumps them into the workspace.
     events: Option<mpsc::Receiver<LiveEvent>>,
     phase: StreamPhase,
@@ -239,6 +247,8 @@ pub struct WsState {
     pub log: MessageLog,
     /// The index of the draft message the editor shows and Send sends.
     pub selected: usize,
+    /// What the draft's gRPC method is, as far as anyone looked it up.
+    pub call: Option<CallKind>,
 }
 
 impl WsState {
@@ -274,17 +284,19 @@ impl WsState {
         }
     }
 
-    /// Watch run `run_id` for an event stream.
-    pub(crate) fn watch(&mut self, run_id: u64) -> Live {
+    /// Watch run `run_id` for an event stream or a streaming gRPC call.
+    pub(crate) fn watch(&mut self, run_id: u64) -> (Live, Arc<GrpcOutbox>) {
         let (events, rx) = mpsc::channel(EVENT_BUFFER);
         let stop = CancellationToken::new();
+        let outbox = Arc::new(GrpcOutbox::default());
         self.stream = Some(Stream {
             run_id,
             stop: stop.clone(),
+            outbox: Arc::clone(&outbox),
             events: Some(rx),
             phase: StreamPhase::Unknown,
         });
-        Live { events, stop }
+        (Live { events, stop }, outbox)
     }
 
     /// Run `run_id` is over; if its stream is still open here, log how that
@@ -301,7 +313,10 @@ impl WsState {
         };
         if matches!(stream.phase, StreamPhase::Open { .. }) {
             stream.phase = StreamPhase::Ended;
+            let sent = result.sent.as_ref();
+            let grpc = sent.is_some_and(|s| s.method == Method::Grpc.as_str());
             let kind = match &result.response {
+                Ok(r) if grpc => call_ended(r, mask),
                 Ok(_) => LogKind::Completed,
                 Err(RunError::Http(HttpError::Cancelled)) => LogKind::Closed(NOT_BY_SERVER),
                 Err(e) => LogKind::Failed(mask.text(&e.to_string())),
@@ -312,7 +327,20 @@ impl WsState {
 
     /// Whether there is a connection that messages can be sent over.
     pub fn takes_messages(&self) -> bool {
-        self.conn.as_ref().is_some_and(|c| !c.subscription)
+        self.conn.as_ref().is_some_and(|c| !c.subscription) || self.open_call().is_some()
+    }
+
+    /// The gRPC call that takes messages now.
+    fn open_call(&self) -> Option<&Arc<GrpcOutbox>> {
+        let stream = self.stream.as_ref()?;
+        let open = matches!(stream.phase, StreamPhase::Open { closing: false, .. });
+        Some(&stream.outbox).filter(|o| open && o.is_open())
+    }
+
+    /// Whether it is a gRPC call that takes them, which the caller ends with
+    /// [`Workspace::ws_finish`].
+    pub fn is_calling(&self) -> bool {
+        self.open_call().is_some()
     }
 
     /// Take over what run `run_id` opened, and log how it went.
@@ -362,6 +390,9 @@ pub enum SendError {
     NoMessage,
     #[error(transparent)]
     Message(#[from] MessageError),
+    /// It isn't the message the gRPC method takes; secrets masked.
+    #[error("{0}")]
+    Call(String),
 }
 
 impl Workspace {
@@ -423,6 +454,13 @@ impl Workspace {
         };
         let at = SystemTime::now();
         let kind = match event {
+            LiveEvent::Headers(headers) => {
+                if let StreamPhase::Open { head, .. } = &mut stream.phase {
+                    head.headers = headers;
+                }
+                return true;
+            }
+            LiveEvent::Message(json) => LogKind::Received(WsPayload::Text(json)),
             LiveEvent::Opened(head) => {
                 stream.phase = StreamPhase::Open {
                     since: at,
@@ -453,9 +491,13 @@ impl Workspace {
     /// environment active now.
     pub fn ws_send(&mut self, tab: TabId) -> Result<(), SendError> {
         let t = self.tab(tab).ok_or(SendError::NotConnected)?;
-        let Some(conn) = t.ws.conn.as_ref().filter(|c| !c.closing && !c.subscription) else {
+        let socket = t.ws.conn.as_ref();
+        let socket = socket.filter(|c| !c.closing && !c.subscription);
+        let socket = socket.map(|c| c.commands.clone());
+        let call = t.ws.open_call().cloned();
+        if socket.is_none() && call.is_none() {
             return Err(SendError::NotConnected);
-        };
+        }
         let message = t.draft.messages.get(t.ws.selected);
         let message = message.ok_or(SendError::NoMessage)?;
         let open = self
@@ -465,7 +507,14 @@ impl Workspace {
         let vars = VarContext::new(&open.collection, env, &open.runtime);
         // The message goes through this once; the log must show what was
         // sent, and `{{$guid}}` differs each time.
-        let (payload, unresolved) = message_payload(message, &vars)?;
+        let (payload, unresolved) = match &call {
+            // JSON, whatever its kind.
+            Some(_) => {
+                let done = vars.interpolate(&message.content);
+                (WsPayload::Text(done.text), done.unresolved)
+            }
+            None => message_payload(message, &vars)?,
+        };
         let only = Request {
             messages: vec![message.clone()],
             ..Request::default()
@@ -478,8 +527,19 @@ impl Workspace {
             &open.runtime,
             None,
         );
+        // The mask of the call itself comes with its end.
+        let mask = match &call {
+            Some(_) => mask.with_values(&collection_secrets(&open.collection, env, &open.runtime)),
+            None => mask,
+        };
         let shown = masked(&payload, message, &vars, &mask, &t.sent_mask);
-        if conn.commands.send(WsCommand::Send(payload)).is_err() {
+        let sent = match (&call, &payload) {
+            (Some(call), WsPayload::Text(json)) => call
+                .send(json)
+                .map_err(|e| SendError::Call(mask.text(&e.to_string())))?,
+            _ => socket.is_some_and(|s| s.send(WsCommand::Send(payload)).is_ok()),
+        };
+        if !sent {
             // It just ended; its last event is on the way.
             return Err(SendError::NotConnected);
         }
@@ -492,9 +552,26 @@ impl Workspace {
         Ok(())
     }
 
+    /// Tell the server of the tab's gRPC call that there are no more messages.
+    /// The call goes on until the server ends it.
+    pub fn ws_finish(&mut self, tab: TabId) {
+        if let Some(t) = self.tab_mut(tab)
+            && t.ws.open_call().is_some_and(|call| call.finish())
+        {
+            t.ws.log.push(LogKind::Finished, SystemTime::now());
+        }
+    }
+
     pub fn ws_clear_log(&mut self, tab: TabId) {
         if let Some(t) = self.tab_mut(tab) {
             t.ws.log.clear();
+        }
+    }
+
+    /// Note what the draft's gRPC method is.
+    pub fn ws_set_call(&mut self, tab: TabId, call: Option<CallKind>) {
+        if let Some(t) = self.tab_mut(tab) {
+            t.ws.call = call;
         }
     }
 
@@ -558,6 +635,25 @@ fn masked(
             }
         }
     }
+}
+
+/// How a gRPC call that streamed ended, going by its response.
+fn call_ended(response: &HttpResponse, mask: &SentMask) -> LogKind {
+    let status = response.status;
+    if status == 0 {
+        return LogKind::Completed;
+    }
+    // Not gRPC at all.
+    if status >= 100 {
+        let status = format!("{status} {}", response.reason);
+        return LogKind::Failed(format!("the server didn't answer in gRPC: {status}"));
+    }
+    let message = response
+        .headers
+        .iter()
+        .find(|(name, _)| name == "grpc-message")
+        .map_or("", |(_, message)| message);
+    LogKind::Failed(mask.text(&status_text(status, message)))
 }
 
 #[cfg(test)]
