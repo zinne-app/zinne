@@ -32,13 +32,13 @@ use zinne_workspace::workspace::{CollectionId, Conflict, RunState, TabId, Worksp
 
 use crate::actions::{
     BackToLatest, Cancel, ClearAllHistory, ClearCookies, ClearRequestHistory, ClearRuntimeValues,
-    CloseTab, CommandPalette, CopyAsCurl, DeleteEnvironment, DuplicateEnvironment, EditEnvironment,
-    FindRequest, FocusUrl, ImportOpenApi, ImportPostmanCollection, ImportPostmanEnvironment,
-    NewCollection, NewEnvironment, NewRequest, NewRequestFromCurl, NextTab, OpenAsDraft,
-    OpenCollection, PrevTab, Quit, ReloadFromDisk, RenameEnvironment, RevealInSidebar,
-    RunCollection, RunFolder, Save, SaveAs, Send, ShowConsole, ShowCookies, ShowRequestHistory,
-    SwitchEnvironment, ThemeFrappe, ThemeLatte, ThemeMacchiato, ThemeMocha, ThemeSystem,
-    ToggleDockSide, ToggleHistory, ToggleSidebar, ToggleWordWrap, UpdateFromOpenApi,
+    CloseTab, CommandPalette, CopyAsCurl, DeleteEnvironment, Disconnect, DuplicateEnvironment,
+    EditEnvironment, FindRequest, FocusUrl, ImportOpenApi, ImportPostmanCollection,
+    ImportPostmanEnvironment, NewCollection, NewEnvironment, NewRequest, NewRequestFromCurl,
+    NextTab, OpenAsDraft, OpenCollection, PrevTab, Quit, ReloadFromDisk, RenameEnvironment,
+    RevealInSidebar, RunCollection, RunFolder, Save, SaveAs, Send, ShowConsole, ShowCookies,
+    ShowRequestHistory, SwitchEnvironment, ThemeFrappe, ThemeLatte, ThemeMacchiato, ThemeMocha,
+    ThemeSystem, ToggleDockSide, ToggleHistory, ToggleSidebar, ToggleWordWrap, UpdateFromOpenApi,
 };
 use crate::cookies::{CookiesView, clear_cookies};
 use crate::curl::{CurlDialog, copy_as_curl};
@@ -1064,6 +1064,14 @@ impl Shell {
         }
     }
 
+    /// Closes the active tab's WebSocket.
+    fn disconnect(&mut self, _: &Disconnect, _: &mut Window, cx: &mut Context<Self>) {
+        match self.active_tab(cx) {
+            Some(tab) => self.model.update(cx, |m, cx| m.disconnect(tab, cx)),
+            None => cx.propagate(),
+        }
+    }
+
     /// Cancels the active tab's run (a runner tab's collection run, else a
     /// request's); with nothing running, Escape goes on.
     fn cancel(&mut self, _: &Cancel, _: &mut Window, cx: &mut Context<Self>) {
@@ -1588,6 +1596,7 @@ impl Render for Shell {
             .on_action(cx.listener(Self::toggle_dock_side))
             .on_action(cx.listener(Self::send))
             .on_action(cx.listener(Self::cancel))
+            .on_action(cx.listener(Self::disconnect))
             .on_action(cx.listener(Self::run_collection))
             .on_action(cx.listener(Self::run_folder))
             .on_action(cx.listener(Self::close_tab))

@@ -8,7 +8,7 @@ use base64::engine::general_purpose::STANDARD;
 use url::Url;
 use zinne_core::graphql::check_variables;
 use zinne_core::inherit::EffectiveRequest;
-use zinne_core::model::{ApiKeyLocation, Auth, Body, GraphQl, KeyValue, PartValue};
+use zinne_core::model::{ApiKeyLocation, Auth, Body, GraphQl, KeyValue, Method, PartValue};
 use zinne_core::path_params::{path_param_rows, substitute_path_params};
 use zinne_core::vars::VarContext;
 use zinne_http::{
@@ -43,6 +43,8 @@ pub enum PrepareError {
     /// A field the signature can't be made without. Names the field.
     #[error("AWS Signature: the {0} is empty")]
     MissingAwsField(String),
+    #[error("a ws:// or wss:// URL needs the WS method")]
+    WebSocketUrl,
 }
 
 /// Interpolates while collecting unresolved names (deduplicated, in order).
@@ -211,7 +213,10 @@ pub fn prepare(
         }
     }
 
+    let websocket = req.method == Method::WebSocket;
     let (body, default_type) = match &req.body {
+        // A handshake has no body.
+        _ if websocket => (PreparedBody::None, None),
         Body::None => (PreparedBody::None, None),
         Body::Json(t) => (
             PreparedBody::Bytes(it.text(t).into_bytes()),
@@ -283,9 +288,17 @@ pub fn prepare(
     }
 
     if !url_text.contains("://") {
-        url_text = format!("http://{url_text}");
+        let scheme = if websocket { "ws" } else { "http" };
+        url_text = format!("{scheme}://{url_text}");
     }
     let mut url = Url::parse(&url_text).map_err(|_| PrepareError::InvalidUrl(url_text.clone()))?;
+    // `{{baseUrl}}` usually is an HTTP one, so a WebSocket takes it too.
+    match (websocket, url.scheme()) {
+        (true, "http") => url.set_scheme("ws").expect("both are special schemes"),
+        (true, "https") => url.set_scheme("wss").expect("both are special schemes"),
+        (false, "ws" | "wss") => return Err(PrepareError::WebSocketUrl),
+        _ => {}
+    }
     let mut all_params = params;
     all_params.extend(query_extra);
     if !all_params.is_empty() {

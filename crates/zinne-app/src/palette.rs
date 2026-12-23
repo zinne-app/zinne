@@ -62,6 +62,8 @@ pub struct Situation {
     pub runner_tab: bool,
     /// Focus was in the History panel's list when the palette opened.
     pub history_row: bool,
+    /// The active tab has an open WebSocket.
+    pub connected: bool,
     /// The active read-only history tab's collection folder was found gone
     /// (the once-made check its Open as draft button uses).
     pub folder_gone: bool,
@@ -109,6 +111,7 @@ impl Situation {
             read_only: active.is_some_and(|t| t.history_entry.is_some()),
             runner_tab: active.is_some_and(|t| t.runner.is_some()),
             history_row: false,
+            connected: active.is_some_and(|t| t.ws.is_connected()),
             folder_gone: false,
             env_target: env_target(ws, editor),
         }
@@ -132,6 +135,7 @@ pub fn applies(id: CommandId, s: &Situation) -> bool {
         OpenAsDraft => s.has_tab && s.read_only && !s.folder_gone,
         BackToLatest => s.has_tab && s.viewing_send,
         Cancel => s.running,
+        Disconnect => s.connected,
         SwitchEnvironment
         | EditEnvironment
         | NewEnvironment

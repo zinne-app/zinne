@@ -33,6 +33,7 @@ pub(super) fn error_kind(e: &RunError) -> &'static str {
         RunError::Http(HttpError::Connect(_) | HttpError::Io(_) | HttpError::TooManyRedirects) => {
             "Connect"
         }
+        RunError::NoWebSocket { .. } => "Refused",
     }
 }
 

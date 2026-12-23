@@ -40,6 +40,8 @@ pub(crate) struct FileRequest {
     pub auth: Option<FileAuth>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub body: Option<FileBody>,
+    #[serde(rename = "message", skip_serializing_if = "Vec::is_empty")]
+    pub messages: Vec<FileMessage>,
     #[serde(rename = "assert", skip_serializing_if = "Vec::is_empty")]
     pub asserts: Vec<FileAssert>,
     #[serde(rename = "capture", skip_serializing_if = "Vec::is_empty")]
@@ -131,6 +133,16 @@ pub(crate) struct FilePart {
     pub file: Option<String>,
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub enabled: bool,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct FileMessage {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub content: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -252,6 +264,11 @@ impl FileRequest {
                 .map(FileBody::into_model)
                 .transpose()?
                 .unwrap_or_default(),
+            messages: self
+                .messages
+                .into_iter()
+                .map(FileMessage::into_model)
+                .collect::<Result<_, _>>()?,
             asserts: self
                 .asserts
                 .into_iter()
@@ -395,6 +412,21 @@ impl FileBody {
     }
 }
 
+impl FileMessage {
+    fn into_model(self) -> Result<Message, FormatError> {
+        let kind = match self.kind.as_str() {
+            "" => MessageKind::Text,
+            id => MessageKind::from_id(id)
+                .ok_or_else(|| FormatError::new(format!("unknown message type `{id}`")))?,
+        };
+        Ok(Message {
+            name: self.name,
+            kind,
+            content: self.content,
+        })
+    }
+}
+
 impl FileAssert {
     fn into_model(self) -> Assert {
         Assert {
@@ -447,6 +479,15 @@ impl FileRequest {
             headers_disabled,
             auth: FileAuth::from_model(&r.auth),
             body: FileBody::from_model(&r.body),
+            messages: r
+                .messages
+                .iter()
+                .map(|m| FileMessage {
+                    name: m.name.clone(),
+                    kind: m.kind.id().to_string(),
+                    content: m.content.clone(),
+                })
+                .collect(),
             asserts: r.asserts.iter().map(FileAssert::from_model).collect(),
             captures: r
                 .captures
@@ -667,6 +708,7 @@ const OWNED_ROOT: &[&str] = &[
     "headers_disabled",
     "auth",
     "body",
+    "message",
     "assert",
     "capture",
     "script",
@@ -714,6 +756,7 @@ fn struct_keys(path: &[&str]) -> Option<&'static [&'static str]> {
             "part",
         ],
         ["body", "part"] => &["name", "value", "file", "enabled"],
+        ["message"] => &["name", "type", "content"],
         ["assert"] => &["expr", "op", "value", "enabled"],
         ["capture"] => &["var", "from", "enabled"],
         ["script"] => &["pre", "post"],
@@ -811,6 +854,7 @@ impl Schema for RequestSchema {
             (["auth"], "client_auth") => str_is(&["basic"]),
             (["auth"], "pkce") => item.as_bool() == Some(true),
             (["body"], "type") => str_is(&["", "none"]),
+            (["message"], "type") => str_is(&["", "text"]),
             (["body", "part"] | ["assert"] | ["capture"], "enabled") => {
                 item.as_bool() == Some(true)
             }

@@ -13,15 +13,18 @@ use tokio::runtime::{Handle, Runtime};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use zinne_core::collection::{Collection, RelPath};
-use zinne_core::model::Request;
+use zinne_core::model::{Method, Request};
 use zinne_core::runtime::RuntimeVars;
 use zinne_core::vars::VarContext;
-use zinne_runner::{Iteration, REDACTED, RunInput, RunResult, TestOutcome, apply_captures, run};
+use zinne_runner::{
+    Iteration, REDACTED, RunInput, RunResult, TestOutcome, apply_captures, run_keeping_socket,
+};
 
 use zinne_history::{Owner, SendMeta};
 
 use crate::history::{HistoryKey, SessionSend, collection_secrets, stored_send};
 use crate::sent_mask::SentMask;
+use crate::websocket::{WsLink, link};
 use crate::workspace::{OwnerCell, RunOwner, RunState, TabId, Workspace};
 
 /// Owns the multi-thread tokio runtime that HTTP runs on.
@@ -65,6 +68,10 @@ pub struct FinishedRun {
     pub mask: Arc<SentMask>,
     /// When the run finished.
     pub at: SystemTime,
+    /// The WebSocket the run opened. Dropping it closes the connection.
+    pub socket: Option<WsLink>,
+    /// It was to open one.
+    pub websocket: bool,
 }
 
 /// What a run's task needs to record its send.
@@ -106,6 +113,7 @@ pub(crate) fn finish_send(
     sent: SendSnapshot,
     mut result: RunResult,
     record: Option<Recording>,
+    socket: Option<WsLink>,
 ) -> FinishedRun {
     let SendSnapshot {
         collection,
@@ -116,6 +124,7 @@ pub(crate) fn finish_send(
         started,
         data,
     } = sent;
+    let websocket = request.method == Method::WebSocket;
     let mut ctx = VarContext::new(&collection, env.as_deref(), &runtime);
     if let Some(data) = &data {
         ctx = ctx.with_data(data);
@@ -179,7 +188,13 @@ pub(crate) fn finish_send(
             Some(stored_send(meta, &request, &result, &mask, &secrets))
         });
     }
-    FinishedRun { result, mask, at }
+    FinishedRun {
+        result,
+        mask,
+        at,
+        socket,
+        websocket,
+    }
 }
 
 /// Mask in place everything a script or assert reports: console texts,
@@ -287,6 +302,7 @@ impl Workspace {
         let browser = self.browser.clone();
 
         self.cancel_run(tab);
+        self.ws_drop(tab);
         let run_id = self.next_run_id();
         let cancel = CancellationToken::new();
         let token = cancel.clone();
@@ -324,7 +340,10 @@ impl Workspace {
                 iteration: Iteration::default(),
                 browser,
             };
-            let result = run(input, &runtime, &engine, &defaults, token).await;
+            let mut socket = None;
+            let result =
+                run_keeping_socket(input, &runtime, &engine, &defaults, token, &mut socket).await;
+            let socket = socket.map(link);
             let sent = SendSnapshot {
                 collection,
                 location,
@@ -334,7 +353,7 @@ impl Workspace {
                 started,
                 data: None,
             };
-            finish_send(sent, result, record)
+            finish_send(sent, result, record, socket)
         });
         self.tab_mut(tab).expect("checked above").run = RunState::Running { run_id, cancel };
         Some(RunTicket {
@@ -386,7 +405,13 @@ impl Workspace {
         key: Option<HistoryKey>,
         finished: FinishedRun,
     ) -> (FinishEffect, Option<RuntimeSave>) {
-        let FinishedRun { result, mask, at } = finished;
+        let FinishedRun {
+            result,
+            mask,
+            at,
+            socket,
+            websocket,
+        } = finished;
         // The run's owner as the workspace has kept it up to date while the
         // run was out; `key` is only the fallback for a run it doesn't know.
         let owner = self.take_inflight(run_id);
@@ -419,6 +444,11 @@ impl Workspace {
             runtime: open.runtime.clone(),
         });
         let t = self.tab_mut(tab).expect("checked above");
+        let cancelled = matches!(&t.run, RunState::Running { cancel, .. } if cancel.is_cancelled());
+        if websocket {
+            let link = socket.filter(|_| !cancelled);
+            t.ws.landed(run_id, &result, &mask, link, at);
+        }
         t.run = RunState::Done(result);
         t.sent_mask = mask;
         (FinishEffect::Applied, save)

@@ -117,6 +117,8 @@ pub struct Folder {
     pub children: Vec<Node>,
 }
 
+// A tree holds few enough nodes that boxing requests gains nothing.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug)]
 pub enum Node {
     Folder(Folder),

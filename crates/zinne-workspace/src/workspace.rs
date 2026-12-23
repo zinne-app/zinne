@@ -13,7 +13,7 @@ use zinne_core::collection::{
 };
 use zinne_core::format::parse_request;
 use zinne_core::fsops::slugify;
-use zinne_core::model::Request;
+use zinne_core::model::{Method, Request};
 use zinne_core::path_params::sync_path_params;
 use zinne_core::runtime::{ActiveEnvPref, RuntimeVars};
 use zinne_http::{HttpEngine, HttpError, HttpSettings};
@@ -27,6 +27,7 @@ use crate::runner::{RunOptions, RunnerState, RunnerTab};
 use crate::runs::RuntimeSave;
 use crate::sent_mask::SentMask;
 use crate::settings::Settings;
+use crate::websocket::{WsState, is_ws_url};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct CollectionId(pub u32);
@@ -84,6 +85,8 @@ pub struct Tab {
     pub run: RunState,
     /// What to mask in the request as sent by the tab's latest run.
     pub sent_mask: Arc<SentMask>,
+    /// The connection and messages of a WebSocket request.
+    pub ws: WsState,
     /// The identity of a tab created without a location, kept for its life so
     /// its sends stay together (and follow it when it is saved).
     pub draft_id: Option<Uuid>,
@@ -708,6 +711,7 @@ impl Workspace {
             conflict: None,
             run: RunState::Idle,
             sent_mask: Arc::default(),
+            ws: WsState::default(),
         });
         self.active_tab = Some(id);
         id
@@ -890,6 +894,11 @@ impl Workspace {
                 return;
             }
             t.draft.path_params = sync_path_params(&t.draft.url, &url, &t.draft.path_params);
+            // Typing `ws://` says what the request is. Only the moment it is
+            // typed: another method picked after that stays.
+            if t.draft.method == Method::Get && is_ws_url(&url) && !is_ws_url(&t.draft.url) {
+                t.draft.method = Method::WebSocket;
+            }
             t.draft.url = url;
         }
     }

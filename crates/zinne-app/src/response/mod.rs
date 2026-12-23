@@ -5,6 +5,7 @@ pub mod body_view;
 pub mod console;
 pub mod headers;
 pub mod history_tab;
+pub mod messages;
 pub mod selection;
 pub mod tests_tab;
 pub mod timeline;
@@ -24,12 +25,14 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, Window,
     div, prelude::FluentBuilder as _,
 };
+use zinne_core::model::Method;
 use zinne_runner::{RunResult, TestOutcome, TokenStatus, token_generation};
 use zinne_workspace::body::status_line;
 use zinne_workspace::commands::CommandId;
 use zinne_workspace::history::SessionSend;
 use zinne_workspace::sent_mask::SentMask;
 use zinne_workspace::settings::DockSide;
+use zinne_workspace::websocket::WsStatus;
 use zinne_workspace::workspace::{RunState, TabId};
 
 use crate::actions::ToggleDockSide;
@@ -41,6 +44,7 @@ use crate::ui::empty::{EmptyHint, empty_state};
 use body_view::BodyView;
 use console::ConsoleView;
 use history_tab::{HistoryList, format_time};
+use messages::MessagesView;
 
 /// How often the elapsed time of a running request is redrawn.
 const TICK: Duration = Duration::from_millis(100);
@@ -62,6 +66,8 @@ enum DockMode {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DockTab {
+    /// What went over a WebSocket.
+    Messages,
     Body,
     Headers,
     Tests,
@@ -72,6 +78,27 @@ pub enum DockTab {
 
 impl DockTab {
     pub const ALL: [DockTab; 6] = [
+        DockTab::Body,
+        DockTab::Headers,
+        DockTab::Tests,
+        DockTab::Timeline,
+        DockTab::Console,
+        DockTab::History,
+    ];
+
+    /// The tabs of a WebSocket request that connected.
+    pub const WEBSOCKET: [DockTab; 6] = [
+        DockTab::Messages,
+        DockTab::Headers,
+        DockTab::Tests,
+        DockTab::Timeline,
+        DockTab::Console,
+        DockTab::History,
+    ];
+
+    /// The tabs of one the server refused, whose answer may have a body.
+    pub const REFUSED: [DockTab; 7] = [
+        DockTab::Messages,
         DockTab::Body,
         DockTab::Headers,
         DockTab::Tests,
@@ -91,9 +118,10 @@ impl DockTab {
 
     /// The tab's name and count. Tests counts passed of its checks (asserts
     /// and script tests), red when any failed; Console its lines; History
-    /// the request's session sends (`history`).
+    /// the request's session sends (`history`). The dock counts Messages.
     pub fn title(self, result: Option<&RunResult>, history: usize) -> TabTitle {
         match self {
+            DockTab::Messages => TabTitle::counted("Messages", 0),
             DockTab::Body => TabTitle::counted("Body", 0),
             DockTab::Headers => TabTitle::counted("Headers", 0),
             DockTab::Tests => result.map_or(TabTitle::counted("Tests", 0), tests_title),
@@ -212,6 +240,7 @@ pub struct ResponseDock {
     focus: FocusHandle,
     body: Entity<BodyView>,
     console: Entity<ConsoleView>,
+    messages: Entity<MessagesView>,
     active: DockTab,
     /// The result whose body the body view and console hold.
     shown: Option<Shown>,
@@ -257,12 +286,16 @@ impl ResponseDock {
         let focus = cx.focus_handle();
         let leave_to = focus.clone();
         let console = cx.new(|cx| ConsoleView::new(leave_to, window, cx));
+        let messages = cx.new(|cx| MessagesView::new(model.clone(), focus.clone(), window, cx));
+        let detail = messages.read(cx).detail().clone();
         // The body wraps as the settings say, in either mode.
         let wrap = model.read(cx).ws.settings().wrap_response;
         body.update(cx, |b, cx| b.set_wrap(wrap, cx));
-        let follow_wrap = cx.observe(&model, |this: &mut Self, model, cx| {
+        detail.update(cx, |b, cx| b.set_wrap(wrap, cx));
+        let follow_wrap = cx.observe(&model, move |this: &mut Self, model, cx| {
             let wrap = model.read(cx).ws.settings().wrap_response;
             this.body.update(cx, |b, cx| b.set_wrap(wrap, cx));
+            detail.update(cx, |b, cx| b.set_wrap(wrap, cx));
         });
         let subscriptions = match mode {
             DockMode::Docked => vec![follow_wrap, cx.observe(&model, |this, _, cx| this.sync(cx))],
@@ -274,6 +307,7 @@ impl ResponseDock {
             focus,
             body,
             console,
+            messages,
             active: DockTab::Body,
             shown: None,
             history: HistoryList::new(cx),
@@ -316,11 +350,32 @@ impl ResponseDock {
     }
 
     /// The tabs this dock has.
-    fn dock_tabs(&self) -> &'static [DockTab] {
-        match self.mode {
-            DockMode::Docked => &DockTab::ALL,
-            DockMode::Detached => &DockTab::DETACHED,
+    fn dock_tabs(&self, cx: &App) -> &'static [DockTab] {
+        if self.mode == DockMode::Detached {
+            return &DockTab::DETACHED;
         }
+        // A saved or older send shows as any response: its messages aren't
+        // kept.
+        let ws = &self.model.read(cx).ws;
+        let websocket = self
+            .followed_tab(cx)
+            .and_then(|t| ws.tab(t))
+            .is_some_and(|t| {
+                let used = t.draft.method == Method::WebSocket || t.ws.is_connected();
+                used && t.history_entry.is_none()
+            });
+        if !websocket || self.viewing.is_some() {
+            return &DockTab::ALL;
+        }
+        let answer = self.shown.as_ref().map(|s| &s.result.response);
+        match answer {
+            Some(Ok(r)) if r.status != 101 => &DockTab::REFUSED,
+            _ => &DockTab::WEBSOCKET,
+        }
+    }
+
+    pub fn messages(&self) -> &Entity<MessagesView> {
+        &self.messages
     }
 
     /// The request tab the docked dock follows: the active tab unless it is
@@ -341,12 +396,19 @@ impl ResponseDock {
         &self.console
     }
 
-    pub fn active(&self) -> DockTab {
-        self.active
+    /// The tab shown: the one last picked, or the first when this dock
+    /// doesn't have that one now.
+    pub fn active(&self, cx: &App) -> DockTab {
+        let tabs = self.dock_tabs(cx);
+        if tabs.contains(&self.active) {
+            self.active
+        } else {
+            tabs[0]
+        }
     }
 
     pub fn select(&mut self, tab: DockTab, cx: &mut Context<Self>) {
-        if !self.dock_tabs().contains(&tab) {
+        if !self.dock_tabs(cx).contains(&tab) {
             return;
         }
         self.active = tab;
@@ -436,13 +498,31 @@ impl ResponseDock {
         }
     }
 
-    pub fn tab_labels(&self, _: &App) -> Vec<String> {
+    pub fn tab_labels(&self, cx: &App) -> Vec<String> {
         let result = self.shown.as_ref().map(|s| s.result.as_ref());
         let history = self.history.len();
-        self.dock_tabs()
+        self.dock_tabs(cx)
             .iter()
-            .map(|t| t.label(result, history))
+            .map(|t| self.title(*t, result, history, cx).aria())
             .collect()
+    }
+
+    fn title(
+        &self,
+        tab: DockTab,
+        result: Option<&RunResult>,
+        history: usize,
+        cx: &App,
+    ) -> TabTitle {
+        if tab != DockTab::Messages {
+            return tab.title(result, history);
+        }
+        let ws = &self.model.read(cx).ws;
+        let count = self
+            .followed_tab(cx)
+            .and_then(|t| ws.tab(t))
+            .map_or(0, |t| t.ws.log.messages());
+        TabTitle::counted("Messages", count)
     }
 
     /// The colour of the status line of the shown result.
@@ -513,6 +593,8 @@ impl ResponseDock {
             (None, None) => None,
         };
         self.history.refresh(key, sends);
+
+        self.messages.update(cx, |m, cx| m.sync(active_id, cx));
 
         self.read_signing_in(cx);
         if !running {
@@ -617,7 +699,14 @@ impl ResponseDock {
             return row.into_any_element();
         };
         let result = &shown.result;
-        let (text, color) = status_view(shown, cx);
+        let (mut text, color) = status_view(shown, cx);
+        // The size of a handshake says nothing; whether it still holds does.
+        if let (Ok(r), Some(state)) = (&result.response, self.socket_text(tab, cx))
+            && r.status == 101
+            && let Some((start, _size)) = text.rsplit_once(" · ")
+        {
+            text = format!("{start} · {state}");
+        }
         let unresolved = (!result.unresolved.is_empty())
             .then(|| format!("Unresolved: {}", result.unresolved.join(", ")));
         let warning = cx.theme().warning;
@@ -682,7 +771,31 @@ impl ResponseDock {
             .into_any_element()
     }
 
+    /// Whether the WebSocket behind the shown handshake is open; `None` for
+    /// an older send.
+    fn socket_text(&self, tab: Option<TabId>, cx: &App) -> Option<String> {
+        if self.viewing.is_some() {
+            return None;
+        }
+        let tab = self.model.read(cx).ws.tab(tab?)?;
+        if tab.history_entry.is_some() {
+            return None;
+        }
+        Some(match tab.ws.status() {
+            WsStatus::Open { since } => format!("Connected since {}", format_time(since)),
+            WsStatus::Closing => "Disconnecting…".into(),
+            WsStatus::Closed => "Disconnected".into(),
+        })
+    }
+
     fn render_content(&self, cx: &mut Context<Self>) -> AnyElement {
+        let active = self.active(cx);
+        if active == DockTab::Messages {
+            return div()
+                .size_full()
+                .child(self.messages.clone())
+                .into_any_element();
+        }
         let console = || {
             div()
                 .size_full()
@@ -691,7 +804,7 @@ impl ResponseDock {
         };
         let Some(shown) = &self.shown else {
             // Running or never sent: only the Console has something to show.
-            return match self.active {
+            return match active {
                 DockTab::Console => console(),
                 DockTab::History if self.mode == DockMode::Docked => self.history.render(cx),
                 _ => div().into_any_element(),
@@ -707,7 +820,8 @@ impl ResponseDock {
                 .child(content)
                 .into_any_element()
         };
-        match self.active {
+        match active {
+            DockTab::Messages => unreachable!("shown above"),
             DockTab::Body if shown.body_dropped => empty_state(
                 "response-body-dropped",
                 IconName::Inbox,
@@ -741,10 +855,11 @@ impl Render for ResponseDock {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // With the Console selected ("Show Console"), its filter and empty
         // state show even before the first send.
-        let console = self.active == DockTab::Console;
+        let active = self.active(cx);
+        let console = active == DockTab::Console;
         // The same for History, which lists sends of a request not yet
         // sent in this tab.
-        let history = self.active == DockTab::History;
+        let history = active == DockTab::History;
         let detached = self.mode == DockMode::Detached;
         let tab = if detached {
             self.shown.as_ref().map(|_| None)
@@ -755,6 +870,12 @@ impl Render for ResponseDock {
                 .filter(|t| console || history || !matches!(t.run, RunState::Idle))
                 .map(|t| Some(t.id))
         };
+        let websocket = self.dock_tabs(cx)[0] == DockTab::Messages;
+        let (title, after) = if websocket {
+            ("Not connected", " to connect")
+        } else {
+            ("No response yet", " to send")
+        };
         let Some(tab) = tab else {
             return div()
                 .size_full()
@@ -762,21 +883,18 @@ impl Render for ResponseDock {
                 .child(empty_state(
                     "response-empty",
                     IconName::Inbox,
-                    "No response yet",
+                    title,
                     (!detached).then_some(EmptyHint::Key {
                         before: "Press",
                         command: CommandId::Send,
-                        after: " to send",
+                        after,
                     }),
                     cx,
                 ))
                 .into_any_element();
         };
-        let dock_tabs = self.dock_tabs();
-        let selected = dock_tabs
-            .iter()
-            .position(|t| *t == self.active)
-            .unwrap_or(0);
+        let dock_tabs = self.dock_tabs(cx);
+        let selected = dock_tabs.iter().position(|t| *t == active).unwrap_or(0);
         let result = self.shown.as_ref().map(|s| s.result.as_ref());
         let history_len = self.history.len();
         // The runner's detached dock has no side to move to.
@@ -785,7 +903,7 @@ impl Render for ResponseDock {
             .iter()
             .enumerate()
             .map(|(ix, t)| {
-                let title = t.title(result, history_len);
+                let title = self.title(*t, result, history_len, cx);
                 DockTabItem::new()
                     .label(title.name)
                     .aria_label(title.aria())
@@ -799,20 +917,23 @@ impl Render for ResponseDock {
             .track_focus(&self.focus)
             .size_full()
             .child(self.render_status(tab, cx))
-            .when(self.shown.is_some() || console || history, |el| {
-                el.child(
-                    DockTabBar::new("dock-tabs")
-                        .underline()
-                        .px_2()
-                        .when_some(side, |bar, button| bar.suffix(button))
-                        .selected_index(selected)
-                        .on_click(
-                            cx.listener(|this, ix: &usize, _, cx| this.select(dock_tabs[*ix], cx)),
-                        )
-                        .children(tabs),
-                )
-                .child(div().flex_1().min_h_0().child(self.render_content(cx)))
-            })
+            .when(
+                self.shown.is_some() || console || history || websocket,
+                |el| {
+                    el.child(
+                        DockTabBar::new("dock-tabs")
+                            .underline()
+                            .px_2()
+                            .when_some(side, |bar, button| bar.suffix(button))
+                            .selected_index(selected)
+                            .on_click(cx.listener(|this, ix: &usize, _, cx| {
+                                this.select(dock_tabs[*ix], cx)
+                            }))
+                            .children(tabs),
+                    )
+                    .child(div().flex_1().min_h_0().child(self.render_content(cx)))
+                },
+            )
             .into_any_element()
     }
 }

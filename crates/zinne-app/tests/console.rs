@@ -362,7 +362,10 @@ fn palette_dispatches_show_console(cx: &mut TestAppContext) {
     // Dispatch selects the Console tab.
     run_post_script(&mut s, HELLO_CAREFUL);
     run_from_palette(&mut s, "Show Console", CommandId::ShowConsole);
-    assert_eq!(s.dock.read_with(s.vcx, |d, _| d.active()), DockTab::Console);
+    assert_eq!(
+        s.dock.read_with(s.vcx, |d, cx| d.active(cx)),
+        DockTab::Console
+    );
 }
 
 /// R25: the filter runs on the UI thread at each keystroke, so over R8's
@@ -420,7 +423,10 @@ fn console_escape_leaves_filter(cx: &mut TestAppContext) {
     // Focus moves to the dock; the filter keeps its text and matches.
     assert_eq!(filter_state(&mut s), (false, true, "care".to_string()));
     assert_eq!(console_rows(&mut s), ["careful"]);
-    assert_eq!(s.dock.read_with(s.vcx, |d, _| d.active()), DockTab::Console);
+    assert_eq!(
+        s.dock.read_with(s.vcx, |d, cx| d.active(cx)),
+        DockTab::Console
+    );
 }
 
 #[gpui_kit::test]

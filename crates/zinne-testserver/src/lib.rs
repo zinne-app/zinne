@@ -2,6 +2,9 @@
 
 mod digest;
 mod oauth;
+mod ws;
+
+pub use ws::routes as websocket_routes;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -46,6 +49,7 @@ pub fn router() -> Router {
         .route("/authorize", get(oauth::authorize))
         .route("/digest", any(digest::digest))
         .route("/gzip", get(gzip))
+        .merge(ws::routes())
         .route("/graphql", post(graphql))
         .layer(axum::middleware::from_fn(handle_time))
 }

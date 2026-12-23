@@ -155,6 +155,10 @@ fn round_trip_rows() -> Vec<(&'static str, Request)> {
         part("t", PartValue::Text("{{v}}".into())),
     ]);
     rows.push(("multipart vars", r));
+
+    let mut r = req(Method::WebSocket, "wss://chat.x.com/v1");
+    r.headers = vec![kv("Sec-WebSocket-Protocol", "chat")];
+    rows.push(("websocket", r));
     rows
 }
 
@@ -362,4 +366,23 @@ fn a_search_query_stays_json() {
     let text = r#"{"query":"shoes"}"#;
     let back = parse_curl(&format!("curl https://h/search --json '{text}'")).unwrap();
     assert_eq!(back.request.body, Body::Json(text.into()));
+}
+
+/// cURL opens a WebSocket for a `ws` URL and can't send the messages.
+#[test]
+fn websocket_command() {
+    let mut r = req(Method::WebSocket, "https://chat.x.com");
+    r.body = Body::Json("{}".into());
+    r.messages = vec![Message::default()];
+    let cmd = to_curl(&r);
+    assert!(cmd.contains("wss://chat.x.com"), "{cmd}");
+    assert!(!cmd.contains("data") && !cmd.contains("-X"), "{cmd}");
+
+    // As a browser copies it.
+    let copied = parse_curl(
+        "curl 'wss://chat.x.com/' -H 'Upgrade: websocket' -H 'Connection: Upgrade' \\\n  -H 'Sec-WebSocket-Key: abc==' -H 'Sec-WebSocket-Version: 13' -H 'Origin: https://x.com'",
+    )
+    .unwrap();
+    assert_eq!(copied.request.method, Method::WebSocket);
+    assert_eq!(copied.request.headers, [kv("Origin", "https://x.com")]);
 }

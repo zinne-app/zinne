@@ -482,3 +482,47 @@ async fn aws_signature_is_sent_and_shown() {
     assert_eq!(got["headers"]["authorization"], "mine");
     assert_eq!(got["headers"]["x-amz-date"], Value::Null);
 }
+
+/// Without anyone to hold the connection (a collection run) a WebSocket is
+/// opened, checked and closed; an HTTP answer is a failure.
+#[tokio::test]
+async fn websocket_handshake_is_checked() {
+    let s = zinne_testserver::spawn().await;
+    let (_d, c) = make_collection(
+        &s.base_url,
+        &[
+            (
+                "ok.toml",
+                "name = \"Ok\"\nmethod = \"WS\"\nurl = \"{{baseUrl}}/ws/echo\"\n[headers]\nSec-WebSocket-Protocol = \"chat\"\n[body]\ntype = \"text\"\ncontent = \"unused\"\n[[assert]]\nexpr = \"res.status\"\nop = \"eq\"\nvalue = 101\n[[capture]]\nvar = \"proto\"\nfrom = \"res.headers.sec-websocket-protocol\"\n",
+            ),
+            (
+                "refused.toml",
+                "name = \"No\"\nmethod = \"WS\"\nurl = \"{{baseUrl}}/status/403\"\n",
+            ),
+            (
+                "wrong.toml",
+                "name = \"Wrong\"\nurl = \"ws://127.0.0.1:1/\"\n",
+            ),
+        ],
+    );
+    let rt = RuntimeVars::default();
+    let r = run_req(&c, "ok.toml", Some("local"), &rt).await;
+    assert!(zinne_runner::step_passed(&r), "{r:?}");
+    assert_eq!(r.captures[0].value.as_ref().unwrap(), "chat");
+    let sent = r.sent.unwrap();
+    assert!(sent.url.starts_with("ws://"), "{}", sent.url);
+    assert!(sent.headers.iter().any(|(n, _)| n == "Sec-WebSocket-Key"));
+    assert!(!sent.headers.iter().any(|(n, _)| n == "Content-Type"));
+
+    let r = run_req(&c, "refused.toml", Some("local"), &rt).await;
+    let e = r.response.unwrap_err();
+    assert!(
+        matches!(e, RunError::NoWebSocket { status: 403, .. }),
+        "{e:?}"
+    );
+    assert!(r.sent.is_some());
+
+    let r = run_req(&c, "wrong.toml", Some("local"), &rt).await;
+    let e = r.response.unwrap_err().to_string();
+    assert!(e.contains("WS method"), "{e}");
+}

@@ -118,6 +118,7 @@ async fn main() -> ExitCode {
                 RunError::Prepare(e) => eprintln!("prepare error: {e}"),
                 RunError::Http(e) => eprintln!("http error: {e}"),
                 RunError::Auth(e) => eprintln!("auth error: {e}"),
+                RunError::NoWebSocket { .. } => eprintln!("websocket error: {e}"),
             }
         }
     }

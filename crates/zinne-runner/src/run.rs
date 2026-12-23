@@ -9,10 +9,12 @@ use tokio_util::sync::CancellationToken;
 use zinne_core::collection::{Collection, RelPath};
 use zinne_core::data_file::DataRow;
 use zinne_core::inherit::{inherited_scripts, resolve_effective};
-use zinne_core::model::{Auth, Request, Scripts};
+use zinne_core::model::{Auth, Method, Request, Scripts};
 use zinne_core::runtime::{RuntimeOp, RuntimeScope, RuntimeVars};
 use zinne_core::vars::VarContext;
-use zinne_http::{HttpEngine, HttpError, HttpResponse, HttpSettings, PreparedRequest};
+use zinne_http::{
+    AuthSent, HttpEngine, HttpError, HttpResponse, HttpSettings, PreparedRequest, WebSocket,
+};
 use zinne_script::{
     CancelCheck, FailureKind, Iteration, Limits, NextRequest, Phase, PhaseInput, PhaseOutput,
     Script, ScriptFailure, ScriptReport, ScriptResponse, TestOutcome, VarOp, VarTarget, Vars,
@@ -93,6 +95,9 @@ pub enum RunError {
     /// 2.0 token request failed, say).
     #[error("{0}")]
     Auth(String),
+    /// A WebSocket request got an ordinary response.
+    #[error("the server didn't open a WebSocket: {status} {reason}")]
+    NoWebSocket { status: u16, reason: String },
 }
 
 /// What the scripts of a run have done so far.
@@ -265,7 +270,22 @@ pub async fn run(
     defaults: &HttpSettings,
     cancel: CancellationToken,
 ) -> RunResult {
-    run_phases(input, runtime, engine, defaults, cancel, true).await
+    run_phases(input, runtime, engine, defaults, cancel, true, None).await
+}
+
+/// As [`run`], for a request that may open a WebSocket: the open connection
+/// is left in `socket`, and a response that refuses to open one is a
+/// response like any other. The other ways of running close the connection
+/// as soon as it opened, and take a refusal as a [`RunError::NoWebSocket`].
+pub async fn run_keeping_socket(
+    input: RunInput<'_>,
+    runtime: &RuntimeVars,
+    engine: &HttpEngine,
+    defaults: &HttpSettings,
+    cancel: CancellationToken,
+    socket: &mut Option<WebSocket>,
+) -> RunResult {
+    run_phases(input, runtime, engine, defaults, cancel, true, Some(socket)).await
 }
 
 /// As [`run`], but no post-response script runs, inherited ones included:
@@ -277,7 +297,7 @@ pub async fn run_without_post(
     defaults: &HttpSettings,
     cancel: CancellationToken,
 ) -> RunResult {
-    run_phases(input, runtime, engine, defaults, cancel, false).await
+    run_phases(input, runtime, engine, defaults, cancel, false, None).await
 }
 
 async fn run_phases(
@@ -287,6 +307,7 @@ async fn run_phases(
     defaults: &HttpSettings,
     cancel: CancellationToken,
     with_post: bool,
+    keep: Option<&mut Option<WebSocket>>,
 ) -> RunResult {
     let c = input.collection;
     let env = input.env;
@@ -425,17 +446,44 @@ async fn run_phases(
     }
     let mut sent = Some(request.clone());
 
-    let resp = match engine
-        .send_with_auth(request, prepared.auth, cancel.clone())
-        .await
-    {
-        Ok(done) => {
-            // The request as sent includes what its auth added.
-            if let (Some(sent), Some(auth)) = (&mut sent, done.auth) {
-                sent.url = auth.url;
-                sent.headers.extend(auth.headers);
+    let websocket = eff.request.method == Method::WebSocket;
+    let done = if websocket {
+        engine
+            .open_websocket(request, prepared.auth, cancel.clone())
+            .await
+            .map(|w| (w.response, w.auth, w.headers, w.socket))
+    } else {
+        engine
+            .send_with_auth(request, prepared.auth, cancel.clone())
+            .await
+            .map(|s| (s.response, s.auth, Vec::new(), None))
+    };
+    let resp = match done {
+        Ok((response, auth, handshake, socket)) => {
+            // The request as sent includes what its auth and the WebSocket
+            // handshake added.
+            if let Some(sent) = &mut sent {
+                sent.headers
+                    .retain(|(n, _)| !handshake.iter().any(|(h, _)| h.eq_ignore_ascii_case(n)));
+                sent.headers.extend(handshake);
+                if let Some(AuthSent { url, headers }) = auth {
+                    sent.url = url;
+                    sent.headers.extend(headers);
+                }
             }
-            done.response
+            match (keep, socket) {
+                (Some(keep), socket) => *keep = socket,
+                (None, Some(socket)) => socket.close_now().await,
+                (None, None) if websocket => {
+                    let err = Err(RunError::NoWebSocket {
+                        status: response.status,
+                        reason: response.reason,
+                    });
+                    return st.finish(unresolved, sent, err, Vec::new(), Vec::new());
+                }
+                (None, None) => {}
+            }
+            response
         }
         Err(e) => {
             let err = Err(RunError::Http(e));

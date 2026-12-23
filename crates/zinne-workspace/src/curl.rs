@@ -83,6 +83,8 @@ pub fn resolve_for_copy(
             }
         }
     }
+    // cURL has no way to send them.
+    r.messages.clear();
     match &mut r.body {
         Body::None => {}
         Body::Json(s) | Body::Text(s) | Body::Xml(s) => *s = x.text(s),

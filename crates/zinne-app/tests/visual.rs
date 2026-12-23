@@ -50,7 +50,9 @@ mod mac {
     use zinne_app::shell::Shell;
     use zinne_app::theme::{apply_theme_for, load_themes};
     use zinne_core::collection::RelPath;
-    use zinne_core::model::{Auth, AwsSigV4, Body, GraphQl, KeyValue};
+    use zinne_core::model::{
+        Auth, AwsSigV4, Body, GraphQl, KeyValue, Message, MessageKind, Method,
+    };
     use zinne_history::HistoryHandle;
     use zinne_testserver::TestServer;
     use zinne_workspace::runner::RunnerState;
@@ -83,6 +85,7 @@ mod mac {
             ("response_body_preview", response_body_preview),
             ("headers_sent_automatically", headers_sent_automatically),
             ("headers_auth_types", headers_auth_types),
+            ("websocket", websocket),
             ("response_body_selection", response_body_selection),
             ("response_body_wrap", response_body_wrap),
             ("empty_state_actions", empty_state_actions),
@@ -306,31 +309,33 @@ mod mac {
     /// A path ending in `.png` gets a 160 × 100 red PNG instead.
     fn mock_api() -> axum::Router {
         use axum::response::IntoResponse as _;
-        axum::Router::new().fallback(|uri: axum::http::Uri| async move {
-            let path = uri.path_and_query().map_or("/", |p| p.as_str()).to_string();
-            let json = (axum::http::header::CONTENT_TYPE, "application/json");
-            if path == "/graphql" {
-                let schema = zinne_testserver::introspection_response("").to_string();
-                return ([json], schema.into_bytes()).into_response();
-            }
-            if path.ends_with(".png") {
-                return ([(axum::http::header::CONTENT_TYPE, "image/png")], red_png())
-                    .into_response();
-            }
-            if path.starts_with("/status/401") {
-                return (
-                    axum::http::StatusCode::UNAUTHORIZED,
+        axum::Router::new()
+            .merge(zinne_testserver::websocket_routes())
+            .fallback(|uri: axum::http::Uri| async move {
+                let path = uri.path_and_query().map_or("/", |p| p.as_str()).to_string();
+                let json = (axum::http::header::CONTENT_TYPE, "application/json");
+                if path == "/graphql" {
+                    let schema = zinne_testserver::introspection_response("").to_string();
+                    return ([json], schema.into_bytes()).into_response();
+                }
+                if path.ends_with(".png") {
+                    return ([(axum::http::header::CONTENT_TYPE, "image/png")], red_png())
+                        .into_response();
+                }
+                if path.starts_with("/status/401") {
+                    return (
+                        axum::http::StatusCode::UNAUTHORIZED,
+                        [json],
+                        br#"{"error":"unauthorized"}"#.to_vec(),
+                    )
+                        .into_response();
+                }
+                (
                     [json],
-                    br#"{"error":"unauthorized"}"#.to_vec(),
+                    format!(r#"{{"path":"{path}","access_token":"t0k3n"}}"#).into_bytes(),
                 )
-                    .into_response();
-            }
-            (
-                [json],
-                format!(r#"{{"path":"{path}","access_token":"t0k3n"}}"#).into_bytes(),
-            )
-                .into_response()
-        })
+                    .into_response()
+            })
     }
 
     const RED: Rgba<u8> = Rgba([220, 20, 20, 255]);
@@ -1328,6 +1333,86 @@ mod mac {
                 )
             );
             shot(&mut s, &format!("headers-sent-automatically-{name}"), None);
+        }
+    }
+
+    /// A WebSocket before connecting, in conversation with a message open,
+    /// and closed by the server.
+    fn websocket() {
+        for (name, choice, appearance) in THEMES {
+            let mut s = open((choice, appearance), |_| {});
+            let t = open_request(&mut s, "auth/login.toml");
+            let model = s.model.clone();
+            let edit = |s: &mut Setup, f: &dyn Fn(&mut zinne_core::model::Request)| {
+                s.cx.update(|cx| {
+                    model.update(cx, |m, cx| {
+                        m.ws.update_draft(t, f);
+                        cx.notify();
+                    })
+                });
+                settle(s);
+            };
+            let message = |name: &str, kind, content: &str| Message {
+                name: name.into(),
+                kind,
+                content: content.into(),
+            };
+            edit(&mut s, &|r| {
+                r.method = Method::WebSocket;
+                r.url = "{{baseUrl}}/ws/echo".into();
+                r.messages = vec![
+                    message(
+                        "Subscribe",
+                        MessageKind::Json,
+                        "{\n  \"type\": \"subscribe\",\n  \"channels\": [\"orders\", \"{{room}}\"]\n}",
+                    ),
+                    message("", MessageKind::Text, "ping"),
+                    message("Bytes", MessageKind::Binary, "AAEC/w=="),
+                ];
+            });
+            let shell = shell(&mut s);
+            s.cx.update_window(s.window, |_, _, cx| {
+                let editor = shell.read(cx).request_editor().clone();
+                editor.update(cx, |e, cx| e.select(SubTab::Body, cx));
+            })
+            .unwrap();
+            rest(&mut s);
+            shot(&mut s, &format!("websocket-idle-{name}"), None);
+
+            send_and_wait(&mut s, t);
+            for ix in [1, 2, 0] {
+                s.cx.update(|cx| {
+                    model.update(cx, |m, cx| {
+                        m.ws.ws_select(t, ix);
+                        m.send_message(t, cx);
+                    })
+                });
+                settle(&mut s);
+            }
+            let count = |s: &mut Setup| {
+                s.cx.update(|cx| model.read(cx).ws.tab(t).unwrap().ws.log.messages())
+            };
+            wait_until(&mut s, "echoes", |s| count(s) == 6);
+            rest(&mut s);
+            shot(&mut s, &format!("websocket-open-{name}"), None);
+            click(&mut s, ("ws-row", 6usize));
+            rest(&mut s);
+            assert!(find(&mut s, "ws-detail-title").is_some());
+            shot(&mut s, &format!("websocket-message-{name}"), None);
+
+            s.cx.update(|cx| model.update(cx, |m, cx| m.disconnect(t, cx)));
+            let closed = |s: &mut Setup| {
+                !s.cx
+                    .update(|cx| model.read(cx).ws.tab(t).unwrap().ws.is_connected())
+            };
+            wait_until(&mut s, "close", closed);
+            edit(&mut s, &|r| {
+                r.url = "{{baseUrl}}/ws/close/1008/token%20expired".into()
+            });
+            send_and_wait(&mut s, t);
+            wait_until(&mut s, "server close", closed);
+            rest(&mut s);
+            shot(&mut s, &format!("websocket-closed-{name}"), None);
         }
     }
 

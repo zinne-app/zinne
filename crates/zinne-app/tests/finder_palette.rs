@@ -269,6 +269,7 @@ fn applicability_rule() {
         read_only: false,
         runner_tab: false,
         history_row: false,
+        connected: false,
         folder_gone: false,
         env_target: None,
     };
@@ -296,6 +297,12 @@ fn applicability_rule() {
     }
     assert!(!applies(CommandId::Cancel, &tab));
     assert!(applies(CommandId::Cancel, &running));
+    assert!(!applies(CommandId::Disconnect, &tab));
+    let connected = Situation {
+        connected: true,
+        ..tab.clone()
+    };
+    assert!(applies(CommandId::Disconnect, &connected));
     assert!(!applies(CommandId::ReloadFromDisk, &none));
     assert!(applies(CommandId::ReloadFromDisk, &collection));
 

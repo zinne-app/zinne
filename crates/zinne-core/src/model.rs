@@ -10,12 +10,15 @@ pub enum Method {
     Delete,
     Head,
     Options,
+    /// Not an HTTP method: the request opens a WebSocket (its handshake is a
+    /// `GET`).
+    WebSocket,
     Custom(String),
 }
 
 impl Method {
-    /// The seven methods with their own variant, in menu order.
-    pub const KNOWN: [Method; 7] = [
+    /// The methods with their own variant, in menu order.
+    pub const KNOWN: [Method; 8] = [
         Method::Get,
         Method::Post,
         Method::Put,
@@ -23,6 +26,7 @@ impl Method {
         Method::Delete,
         Method::Head,
         Method::Options,
+        Method::WebSocket,
     ];
 
     /// The method for a wire name: a known name gets its variant, anything
@@ -34,7 +38,7 @@ impl Method {
             .unwrap_or_else(|| Method::Custom(name.to_string()))
     }
 
-    /// The wire form of the method, e.g. `GET`.
+    /// The wire form of the method, e.g. `GET`; `WS` for a WebSocket.
     pub fn as_str(&self) -> &str {
         match self {
             Method::Get => "GET",
@@ -44,6 +48,7 @@ impl Method {
             Method::Delete => "DELETE",
             Method::Head => "HEAD",
             Method::Options => "OPTIONS",
+            Method::WebSocket => "WS",
             Method::Custom(s) => s,
         }
     }
@@ -80,6 +85,42 @@ pub struct GraphQl {
     /// Which operation of `query` to run, sent as `operationName`; blank
     /// sends none.
     pub operation: String,
+}
+
+/// A saved WebSocket message. `content` may hold `{{var}}`s.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct Message {
+    /// What the message list shows; blank shows its number.
+    pub name: String,
+    pub kind: MessageKind,
+    pub content: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum MessageKind {
+    #[default]
+    Text,
+    /// Sent as a text frame, exactly as written.
+    Json,
+    /// Base64, sent as a binary frame.
+    Binary,
+}
+
+impl MessageKind {
+    /// What the file stores.
+    pub fn id(self) -> &'static str {
+        match self {
+            MessageKind::Text => "text",
+            MessageKind::Json => "json",
+            MessageKind::Binary => "binary",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<MessageKind> {
+        [MessageKind::Text, MessageKind::Json, MessageKind::Binary]
+            .into_iter()
+            .find(|k| k.id() == id)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -323,6 +364,9 @@ pub struct Request {
     pub headers: Vec<KeyValue>,
     pub auth: Auth,
     pub body: Body,
+    /// Messages to send over a WebSocket. Only used with
+    /// [`Method::WebSocket`].
+    pub messages: Vec<Message>,
     pub asserts: Vec<Assert>,
     pub captures: Vec<Capture>,
     pub scripts: Scripts,

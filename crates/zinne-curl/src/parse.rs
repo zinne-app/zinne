@@ -11,6 +11,15 @@ use crate::{CurlError, split_command};
 /// The header that carries temporary AWS credentials' session token.
 pub(crate) const SESSION_TOKEN: &str = "X-Amz-Security-Token";
 
+/// The headers every WebSocket handshake makes anew.
+const HANDSHAKE: [&str; 5] = [
+    "Connection",
+    "Upgrade",
+    "Sec-WebSocket-Key",
+    "Sec-WebSocket-Version",
+    "Sec-WebSocket-Extensions",
+];
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct CurlImport {
     pub request: Request,
@@ -451,7 +460,22 @@ fn finish(mut st: State, raw_url: &str, trailing: Option<String>) -> Result<Curl
     let mut params = decode_pairs(query);
 
     let has_body_flags = !st.data.is_empty() || !st.parts.is_empty();
-    let method = if let Some(m) = &st.method {
+    let scheme = url.split_once("://").map(|(s, _)| s.to_ascii_lowercase());
+    let websocket = matches!(scheme.as_deref(), Some("ws" | "wss"))
+        || st
+            .header("upgrade")
+            .is_some_and(|h| h.value.eq_ignore_ascii_case("websocket"));
+    if websocket {
+        // A browser's copied command has the handshake; Zinne makes its own.
+        st.headers.retain(|h| {
+            !HANDSHAKE
+                .iter()
+                .any(|name| h.name.eq_ignore_ascii_case(name))
+        });
+    }
+    let method = if websocket {
+        Method::WebSocket
+    } else if let Some(m) = &st.method {
         Method::from_name(m)
     } else if st.head {
         Method::Head

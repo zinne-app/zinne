@@ -73,6 +73,15 @@ enum Exit {
     Exited,
 }
 
+/// How many WebSocket events are taken in at once.
+const EVENT_BATCH: usize = 512;
+
+/// After a batch larger than this the next one waits [`BUSY_PAUSE`], so a
+/// busy server costs a few redraws a second, not one per message.
+const BUSY_BATCH: usize = 16;
+
+const BUSY_PAUSE: Duration = Duration::from_millis(50);
+
 /// How long quitting waits for disk work in flight before exiting anyway.
 const QUIT_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -131,6 +140,8 @@ pub enum ModelEvent {
     /// A run could not start (no HTTP runtime), or its task died without a
     /// result; the tab is idle.
     RunFailed { tab: TabId, message: String },
+    /// A WebSocket message wasn't sent.
+    MessageNotSent { tab: TabId, message: String },
     /// A collection run could not start (no HTTP runtime), or its task died
     /// without ending; the runner tab is Done as Cancelled, or still idle.
     RunnerFailed { tab: TabId, message: String },
@@ -855,13 +866,67 @@ impl WorkspaceModel {
         .detach();
     }
 
-    /// Send the tab's draft on the [`RunnerGlobal`] runtime. The result
+    /// Close the tab's WebSocket.
+    pub fn disconnect(&mut self, tab: TabId, cx: &mut Context<Self>) {
+        self.ws.ws_disconnect(tab);
+        cx.notify();
+    }
+
+    /// Empty the tab's message log.
+    pub fn clear_messages(&mut self, tab: TabId, cx: &mut Context<Self>) {
+        self.ws.ws_clear_log(tab);
+        cx.notify();
+    }
+
+    /// Send the selected message over the tab's WebSocket. One that can't be
+    /// sent emits [`ModelEvent::MessageNotSent`].
+    pub fn send_message(&mut self, tab: TabId, cx: &mut Context<Self>) {
+        if let Err(e) = self.ws.ws_send(tab) {
+            cx.emit(ModelEvent::MessageNotSent {
+                tab,
+                message: e.to_string(),
+            });
+        }
+        cx.notify();
+    }
+
+    /// Bring what arrives over the WebSocket the tab just opened, if it did,
+    /// into its log, until the connection ends or is let go.
+    fn pump_socket(&mut self, tab: TabId, cx: &mut Context<Self>) {
+        let Some((conn, mut events)) = self.ws.ws_take_events(tab) else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let mut batch = Vec::new();
+            while events.recv_many(&mut batch, EVENT_BATCH).await > 0 {
+                let busy = batch.len() > BUSY_BATCH;
+                let kept = this.update(cx, |m, cx| {
+                    let kept = batch.drain(..).all(|e| m.ws.ws_event(tab, conn, e));
+                    cx.notify();
+                    kept
+                });
+                if !matches!(kept, Ok(true)) {
+                    return;
+                }
+                if busy {
+                    cx.background_executor().timer(BUSY_PAUSE).await;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Send the tab's draft on the [`RunnerGlobal`] runtime; with an open
+    /// WebSocket, its selected message instead. The result
     /// lands in the tab on the UI thread; captured values are then written to
     /// `.local/state.toml` off it. A missing runtime or a run whose task dies
     /// emits [`ModelEvent::RunFailed`], a failed write
     /// [`ModelEvent::RuntimeSaveFailed`], and the first failed history write
     /// of the session [`ModelEvent::HistorySaveFailed`].
     pub fn send(&mut self, tab: TabId, cx: &mut Context<Self>) {
+        if self.ws.tab(tab).is_some_and(|t| t.ws.is_connected()) {
+            return self.send_message(tab, cx);
+        }
         let Some(rt) = cx.try_global::<RunnerGlobal>().map(|r| r.0.handle()) else {
             cx.emit(ModelEvent::RunFailed {
                 tab,
@@ -897,6 +962,7 @@ impl WorkspaceModel {
                         if let (Some(save), Some(c)) = (save, c) {
                             m.save_runtime(c, save, cx);
                         }
+                        m.pump_socket(tab, cx);
                     }
                     Err(e) => {
                         if m.ws.abandon_run(tab, run_id) {

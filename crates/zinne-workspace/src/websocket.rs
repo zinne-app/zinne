@@ -1,0 +1,436 @@
+//! A tab's WebSocket: the open connection, the messages that went over it,
+//! and sending the draft's messages.
+
+use std::collections::VecDeque;
+use std::sync::Arc;
+use std::time::SystemTime;
+
+use tokio::sync::mpsc;
+use zinne_core::model::{Message, MessageKind, Request};
+use zinne_core::vars::VarContext;
+use zinne_http::{WebSocket, WsClose, WsCommand, WsEvent, WsPayload, close_code_name};
+use zinne_runner::{MessageError, RunResult, message_payload};
+
+use crate::sent_mask::{MASK, SentMask};
+use crate::workspace::{TabId, Workspace};
+
+/// A log keeps at most this many entries, dropping the oldest.
+pub const MAX_ENTRIES: usize = 10_000;
+
+/// And at most this many bytes of messages, though always the newest one.
+pub const MAX_BYTES: usize = 50 << 20;
+
+/// How many events wait for the app before the server is held back.
+const EVENT_BUFFER: usize = 256;
+
+/// Whether `url` starts with `ws://` or `wss://`.
+pub fn is_ws_url(url: &str) -> bool {
+    url.trim_start()
+        .split_once("://")
+        .is_some_and(|(s, _)| s.eq_ignore_ascii_case("ws") || s.eq_ignore_ascii_case("wss"))
+}
+
+/// The app's end of an open connection. Dropping it closes the connection.
+pub struct WsLink {
+    commands: mpsc::UnboundedSender<WsCommand>,
+    events: mpsc::Receiver<WsEvent>,
+}
+
+/// Run `socket` on the current tokio runtime.
+pub(crate) fn link(socket: WebSocket) -> WsLink {
+    let (commands, rx) = mpsc::unbounded_channel();
+    let (tx, events) = mpsc::channel(EVENT_BUFFER);
+    tokio::spawn(socket.run(rx, tx));
+    WsLink { commands, events }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LogKind {
+    Connected,
+    /// The server answered the handshake with something else: its status.
+    Refused(String),
+    /// A message as sent, secrets masked, and the variables in it that had no
+    /// value.
+    Sent {
+        payload: WsPayload,
+        unresolved: Vec<String>,
+    },
+    Received(WsPayload),
+    Closed(WsClose),
+    Failed(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LogEntry {
+    /// Counts up within a tab, also across a clear.
+    pub id: u64,
+    pub at: SystemTime,
+    pub kind: LogKind,
+}
+
+impl LogEntry {
+    /// The message, for an entry that is one.
+    pub fn payload(&self) -> Option<&WsPayload> {
+        match &self.kind {
+            LogKind::Sent { payload, .. } | LogKind::Received(payload) => Some(payload),
+            _ => None,
+        }
+    }
+
+    fn size(&self) -> usize {
+        self.payload().map_or(0, WsPayload::len)
+    }
+}
+
+/// What a close reads as, e.g. `Closed by the server · 1001 Going away`.
+pub fn close_text(close: &WsClose) -> String {
+    let mut text = String::from(if close.by_server {
+        "Closed by the server"
+    } else {
+        "Disconnected"
+    });
+    if let Some(code) = close.code {
+        text.push_str(&format!(" · {code}"));
+        if let Some(name) = close_code_name(code) {
+            text.push_str(&format!(" {name}"));
+        }
+    }
+    if !close.reason.is_empty() {
+        text.push_str(&format!(" · {}", close.reason));
+    }
+    text
+}
+
+/// The newest entries of a tab, oldest first.
+#[derive(Debug, Default)]
+pub struct MessageLog {
+    entries: VecDeque<Arc<LogEntry>>,
+    bytes: usize,
+    next_id: u64,
+}
+
+impl MessageLog {
+    fn push(&mut self, kind: LogKind, at: SystemTime) {
+        let entry = LogEntry {
+            id: self.next_id,
+            at,
+            kind,
+        };
+        self.next_id += 1;
+        self.bytes += entry.size();
+        self.entries.push_back(Arc::new(entry));
+        while self.entries.len() > MAX_ENTRIES || (self.bytes > MAX_BYTES && self.entries.len() > 1)
+        {
+            let oldest = self.entries.pop_front().expect("more than one entry");
+            self.bytes -= oldest.size();
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.entries.clear();
+        self.bytes = 0;
+    }
+
+    pub fn entries(&self) -> &VecDeque<Arc<LogEntry>> {
+        &self.entries
+    }
+
+    /// The entries added since the one numbered `id` was the next.
+    pub fn since(&self, id: u64) -> impl Iterator<Item = &Arc<LogEntry>> {
+        let from = self.entries.partition_point(|e| e.id < id);
+        self.entries.range(from..)
+    }
+
+    /// The id the next entry gets.
+    pub fn next_id(&self) -> u64 {
+        self.next_id
+    }
+
+    /// How many entries are messages.
+    pub fn messages(&self) -> usize {
+        self.entries
+            .iter()
+            .filter(|e| e.payload().is_some())
+            .count()
+    }
+}
+
+#[derive(Debug)]
+struct Conn {
+    /// The run that opened it.
+    id: u64,
+    commands: mpsc::UnboundedSender<WsCommand>,
+    /// Taken by whoever pumps them into the workspace.
+    events: Option<mpsc::Receiver<WsEvent>>,
+    since: SystemTime,
+    closing: bool,
+}
+
+/// Where a tab's connection stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WsStatus {
+    /// Never opened, or closed; the log's last entry says how.
+    Closed,
+    Open {
+        since: SystemTime,
+    },
+    Closing,
+}
+
+/// A tab's WebSocket. Dropping it closes the connection.
+#[derive(Debug, Default)]
+pub struct WsState {
+    conn: Option<Conn>,
+    pub log: MessageLog,
+    /// The index of the draft message the editor shows and Send sends.
+    pub selected: usize,
+}
+
+impl WsState {
+    pub fn status(&self) -> WsStatus {
+        match &self.conn {
+            None => WsStatus::Closed,
+            Some(c) if c.closing => WsStatus::Closing,
+            Some(c) => WsStatus::Open { since: c.since },
+        }
+    }
+
+    /// Whether there is a connection, closing or not.
+    pub fn is_connected(&self) -> bool {
+        self.conn.is_some()
+    }
+
+    /// Take over what run `run_id` opened, and log how it went.
+    pub(crate) fn landed(
+        &mut self,
+        run_id: u64,
+        result: &RunResult,
+        mask: &SentMask,
+        link: Option<WsLink>,
+        at: SystemTime,
+    ) {
+        if let Some(WsLink { commands, events }) = link {
+            self.conn = Some(Conn {
+                id: run_id,
+                commands,
+                events: Some(events),
+                since: at,
+                closing: false,
+            });
+            self.log.push(LogKind::Connected, at);
+        } else {
+            let kind = match &result.response {
+                Ok(r) if r.status != 101 => {
+                    LogKind::Refused(format!("{} {}", r.status, r.reason).trim_end().into())
+                }
+                // Cancelled as it opened.
+                Ok(_) => return,
+                Err(e) => LogKind::Failed(mask.text(&e.to_string())),
+            };
+            self.log.push(kind, at);
+        }
+    }
+}
+
+/// Why a message wasn't sent.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SendError {
+    #[error("not connected")]
+    NotConnected,
+    #[error("there is no message to send")]
+    NoMessage,
+    #[error(transparent)]
+    Message(#[from] MessageError),
+}
+
+impl Workspace {
+    /// The events of the connection the tab just opened, once: the caller
+    /// feeds them to [`Workspace::ws_event`] with the id given here.
+    pub fn ws_take_events(&mut self, tab: TabId) -> Option<(u64, mpsc::Receiver<WsEvent>)> {
+        let conn = self.tab_mut(tab)?.ws.conn.as_mut()?;
+        Some((conn.id, conn.events.take()?))
+    }
+
+    /// Log an event of connection `conn`. `false` when the tab is gone or has
+    /// moved on to another connection.
+    pub fn ws_event(&mut self, tab: TabId, conn: u64, event: WsEvent) -> bool {
+        let Some(t) = self.tab_mut(tab) else {
+            return false;
+        };
+        if t.ws.conn.as_ref().is_none_or(|c| c.id != conn) {
+            return false;
+        }
+        let kind = match event {
+            WsEvent::Received(payload) => LogKind::Received(payload),
+            WsEvent::Closed(close) => {
+                t.ws.conn = None;
+                LogKind::Closed(close)
+            }
+            WsEvent::Failed(error) => {
+                t.ws.conn = None;
+                LogKind::Failed(error)
+            }
+        };
+        t.ws.log.push(kind, SystemTime::now());
+        true
+    }
+
+    /// Send the draft's selected message, its variables filled in from the
+    /// environment active now.
+    pub fn ws_send(&mut self, tab: TabId) -> Result<(), SendError> {
+        let t = self.tab(tab).ok_or(SendError::NotConnected)?;
+        let Some(conn) = t.ws.conn.as_ref().filter(|c| !c.closing) else {
+            return Err(SendError::NotConnected);
+        };
+        let message = t.draft.messages.get(t.ws.selected);
+        let message = message.ok_or(SendError::NoMessage)?;
+        let open = self
+            .collection(t.collection)
+            .ok_or(SendError::NotConnected)?;
+        let env = open.active_env.as_deref();
+        let vars = VarContext::new(&open.collection, env, &open.runtime);
+        // The message goes through this once; the log must show what was
+        // sent, and `{{$guid}}` differs each time.
+        let (payload, unresolved) = message_payload(message, &vars)?;
+        let only = Request {
+            messages: vec![message.clone()],
+            ..Request::default()
+        };
+        let mask = SentMask::compute(
+            &open.collection,
+            &t.effective_location(),
+            &only,
+            env,
+            &open.runtime,
+            None,
+        );
+        let shown = masked(&payload, message, &vars, &mask, &t.sent_mask);
+        if conn.commands.send(WsCommand::Send(payload)).is_err() {
+            // It just ended; its last event is on the way.
+            return Err(SendError::NotConnected);
+        }
+        let kind = LogKind::Sent {
+            payload: shown,
+            unresolved,
+        };
+        let t = self.tab_mut(tab).expect("checked above");
+        t.ws.log.push(kind, SystemTime::now());
+        Ok(())
+    }
+
+    pub fn ws_clear_log(&mut self, tab: TabId) {
+        if let Some(t) = self.tab_mut(tab) {
+            t.ws.log.clear();
+        }
+    }
+
+    pub fn ws_select(&mut self, tab: TabId, message: usize) {
+        if let Some(t) = self.tab_mut(tab) {
+            t.ws.selected = message;
+        }
+    }
+
+    /// Say goodbye to the server; the connection is gone once it answers, or
+    /// after a moment.
+    pub fn ws_disconnect(&mut self, tab: TabId) {
+        if let Some(conn) = self.tab_mut(tab).and_then(|t| t.ws.conn.as_mut()) {
+            conn.closing = true;
+            let _ = conn.commands.send(WsCommand::Close);
+        }
+    }
+
+    /// Let go of the tab's connection, which closes it.
+    pub(crate) fn ws_drop(&mut self, tab: TabId) {
+        if let Some(t) = self.tab_mut(tab)
+            && t.ws.conn.take().is_some()
+        {
+            let close = WsClose {
+                code: None,
+                reason: String::new(),
+                by_server: false,
+            };
+            t.ws.log.push(LogKind::Closed(close), SystemTime::now());
+        }
+    }
+}
+
+/// `payload` for the log: secrets masked in text; a binary message with a
+/// secret in it is hidden whole, because the secret is there decoded.
+fn masked(
+    payload: &WsPayload,
+    message: &Message,
+    vars: &VarContext,
+    own: &SentMask,
+    handshake: &SentMask,
+) -> WsPayload {
+    let mask = |text: &str| handshake.text(&own.text(text));
+    match payload {
+        WsPayload::Text(text) => WsPayload::Text(mask(text)),
+        WsPayload::Binary(bytes) => {
+            debug_assert_eq!(message.kind, MessageKind::Binary);
+            let written = vars.interpolate(&message.content).text;
+            let decoded = String::from_utf8_lossy(bytes);
+            if mask(&written) == written && mask(&decoded) == decoded {
+                WsPayload::Binary(bytes.clone())
+            } else {
+                WsPayload::Text(MASK.into())
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text(s: &str) -> LogKind {
+        LogKind::Received(WsPayload::Text(s.into()))
+    }
+
+    #[test]
+    fn the_log_keeps_the_newest() {
+        let mut log = MessageLog::default();
+        for i in 0..MAX_ENTRIES + 5 {
+            log.push(text(&i.to_string()), SystemTime::UNIX_EPOCH);
+        }
+        assert_eq!(log.entries().len(), MAX_ENTRIES);
+        assert_eq!(log.entries()[0].id, 5);
+        assert_eq!(log.since(log.next_id() - 2).count(), 2);
+        assert_eq!(log.since(0).count(), MAX_ENTRIES);
+
+        let big = "x".repeat(MAX_BYTES);
+        log.push(text(&big), SystemTime::UNIX_EPOCH);
+        assert_eq!(log.entries().len(), 1);
+        log.push(text("y"), SystemTime::UNIX_EPOCH);
+        assert_eq!((log.entries().len(), log.bytes), (1, 1));
+        log.clear();
+        assert_eq!((log.entries().len(), log.bytes), (0, 0));
+        assert!(log.next_id() > MAX_ENTRIES as u64);
+    }
+
+    #[test]
+    fn close_texts() {
+        let close = |code, reason: &str, by_server| {
+            close_text(&WsClose {
+                code,
+                reason: reason.into(),
+                by_server,
+            })
+        };
+        assert_eq!(
+            close(Some(1000), "", false),
+            "Disconnected · 1000 Normal closure"
+        );
+        assert_eq!(
+            close(Some(4001), "bye", true),
+            "Closed by the server · 4001 · bye"
+        );
+        assert_eq!(close(None, "", true), "Closed by the server");
+    }
+
+    #[test]
+    fn ws_urls() {
+        assert!(is_ws_url("ws://h") && is_ws_url("WSS://h") && is_ws_url(" ws://"));
+        assert!(!is_ws_url("http://h?u=ws://x") && !is_ws_url("ws:/") && !is_ws_url("{{u}}"));
+    }
+}

@@ -384,7 +384,7 @@ impl Workspace {
                     started: step.started,
                     data: row,
                 };
-                let FinishedRun { result, mask, .. } = finish_send(sent, step.result, record);
+                let FinishedRun { result, mask, .. } = finish_send(sent, step.result, record, None);
                 // The receiver is gone once the app stops listening; the
                 // run then just finishes unobserved.
                 let _ = tx.send(RunnerEvent::Step(RunStep {

@@ -17,4 +17,5 @@ pub mod runner;
 pub mod runs;
 pub mod sent_mask;
 pub mod settings;
+pub mod websocket;
 pub mod workspace;

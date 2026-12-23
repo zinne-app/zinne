@@ -205,6 +205,28 @@ For an endpoint that refuses introspection, choose **Use a Schema File…** in t
 
 Subscriptions aren't supported.
 
+## WebSocket
+
+Pick `WS` as the method, or type a `ws://` or `wss://` URL, and **Send** becomes **Connect**. An `http` URL works too, so `{{baseUrl}}/events` can be shared with the other requests. Params, headers, auth, cookies, the proxy, TLS settings and scripts apply to the handshake as to any request; put subprotocols in a `Sec-WebSocket-Protocol` header. If the server refuses, its answer shows as a normal response.
+
+The **Messages** sub-tab holds the messages to send, saved with the request:
+
+```toml
+method = "WS"
+url = "wss://example.com/orders"
+
+[[message]]
+name = "Subscribe"            # optional
+type = "json"                 # text (default), json, or binary (Base64)
+content = '{"type": "subscribe", "room": "{{room}}"}'
+```
+
+Once connected, **Send** next to the message, or the Send shortcut, sends the selected one with its variables filled in from the current environment. JSON is sent exactly as written, not checked. The response pane's **Messages** tab lists what was sent and received with a filter; click a row to see the whole message, search it, copy it or save it. Secrets are masked in sent messages but not in received ones, as with response bodies. The list keeps the newest 10,000 entries, up to 50 MB, for as long as the tab is open. It is never written to disk; History keeps the handshake, and the request as written with its secrets masked.
+
+**Disconnect** or closing the tab closes the connection. Zinne doesn't reconnect by itself. In a collection run and in `zinne-cli`, a WebSocket request connects, runs its scripts, asserts and captures against the handshake (`res.status` is 101), and closes without sending its messages.
+
+Not supported: Socket.IO, message compression, plain `ws://` through an HTTP proxy that doesn't pass upgrades on (`wss://` goes through any proxy), and scripts or asserts on messages. A message over 64 MB ends the connection. *Copy as cURL* copies the handshake only.
+
 ## Path params
 
 **Path params.** A `:name` that starts a URL path segment is a path param: `{{baseUrl}}/users/:id`. The name is `[A-Za-z_][A-Za-z0-9_]*`, so `/x:batchGet` has no param, and neither do ports, the query or the fragment. To send a literal `:name` segment, write `%3Aname`. The **Params** tab shows a **Path** section above **Query** with one row per name in the URL. The name is read-only and the value is saved in the request's `[path_params]` table. Values may use `{{var}}`. A value is always percent-encoded as one segment (`/` becomes `%2F`, a space `%20`, and a typed `%20` is sent as `%2520`). An empty value is sent as an empty segment and flagged, but the send is not blocked. Renaming `:id` by typing over it keeps its value; deleting the whole name first drops it. OpenAPI import writes `:name` and fills in each parameter's example; collections imported earlier keep their `{{name}}` URLs.

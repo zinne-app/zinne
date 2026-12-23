@@ -25,6 +25,10 @@ percent-encoding = { workspace = true }
 sha2 = { workspace = true }
 # `Stream`, to read a multipart form's bytes before signing it.
 futures-core = "0.3"
+# WebSockets, over a connection reqwest upgraded.
+tokio-tungstenite = { workspace = true }
+futures-util = { workspace = true }
+sha1 = { workspace = true }
 
 [dev-dependencies]
 zinne-testserver = { workspace = true }

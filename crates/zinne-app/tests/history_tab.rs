@@ -339,7 +339,10 @@ fn history_tab_empty_state_is_reachable(cx: &mut TestAppContext) {
         "Show Request History",
         CommandId::ShowRequestHistory,
     );
-    assert_eq!(s.dock.read_with(s.vcx, |d, _| d.active()), DockTab::History);
+    assert_eq!(
+        s.dock.read_with(s.vcx, |d, cx| d.active(cx)),
+        DockTab::History
+    );
     assert_eq!(tab_labels(&mut s)[5], "History");
     assert_eq!(
         label(&mut s, "history-empty").as_deref(),
@@ -543,7 +546,10 @@ fn palette_dispatches_history_commands(cx: &mut TestAppContext) {
         "Show Request History",
         CommandId::ShowRequestHistory,
     );
-    assert_eq!(s.dock.read_with(s.vcx, |d, _| d.active()), DockTab::History);
+    assert_eq!(
+        s.dock.read_with(s.vcx, |d, cx| d.active(cx)),
+        DockTab::History
+    );
     // Back to Latest is disabled until a send is open.
     press(&mut s, CommandId::CommandPalette);
     s.vcx.simulate_input("Back to Latest");

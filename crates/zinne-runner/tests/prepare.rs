@@ -59,6 +59,7 @@ fn req(url: &str) -> Request {
         headers: vec![],
         auth: Auth::None,
         body: Body::None,
+        messages: vec![],
         asserts: vec![],
         captures: vec![],
         scripts: Scripts::default(),

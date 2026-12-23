@@ -34,13 +34,17 @@ const CONTENT_SHA256: HeaderName = HeaderName::from_static("x-amz-content-sha256
 
 /// Headers that proxies rewrite, or that the HTTP client sets later. AWS
 /// doesn't need them signed, and signing them makes signatures fail.
-const UNSIGNED: [&str; 8] = [
+const UNSIGNED: [&str; 12] = [
     "accept-encoding",
     "authorization",
     "connection",
     "content-length",
     "expect",
+    "sec-websocket-extensions",
+    "sec-websocket-key",
+    "sec-websocket-version",
     "transfer-encoding",
+    "upgrade",
     "user-agent",
     "x-amzn-trace-id",
 ];

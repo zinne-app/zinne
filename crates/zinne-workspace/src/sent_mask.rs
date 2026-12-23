@@ -193,6 +193,10 @@ impl SentMask {
             }
         }
 
+        for m in &req.messages {
+            f.secret(&m.content, 0);
+        }
+
         let mask = SentMask {
             headers,
             ..SentMask::default()

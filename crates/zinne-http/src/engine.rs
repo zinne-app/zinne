@@ -12,7 +12,7 @@ use crate::{
     CookieInfo, HttpError, HttpResponse, HttpSettings, PreparedBody, PreparedPart,
     PreparedPartKind, PreparedRequest, RedirectHop, SigV4,
 };
-use crate::{digest, redirect, sigv4, tls};
+use crate::{digest, redirect, sigv4, tls, ws};
 
 /// Auth worked out while sending, because it depends on the final request or
 /// on the server's answer. No `Debug`: it holds secrets.
@@ -48,8 +48,9 @@ pub struct AuthSent {
 pub struct HttpEngine {
     settings: HttpSettings,
     cookies: Arc<CookieStoreMutex>,
-    /// Lazily built clients, keyed by `skip_tls_verify`.
-    clients: Mutex<HashMap<bool, Client>>,
+    /// Lazily built clients, keyed by `skip_tls_verify` and whether they
+    /// open WebSockets, which need HTTP/1.1.
+    clients: Mutex<HashMap<(bool, bool), Client>>,
 }
 
 impl HttpEngine {
@@ -60,27 +61,36 @@ impl HttpEngine {
             clients: Mutex::new(HashMap::new()),
         };
         // Build the verifying client eagerly so bad settings surface at construction.
-        engine.client(false)?;
+        engine.client(false, false)?;
         Ok(engine)
     }
 
-    fn client(&self, skip_tls_verify: bool) -> Result<Client, HttpError> {
+    pub(crate) fn client(
+        &self,
+        skip_tls_verify: bool,
+        websocket: bool,
+    ) -> Result<Client, HttpError> {
         let mut clients = self.clients.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(c) = clients.get(&skip_tls_verify) {
+        if let Some(c) = clients.get(&(skip_tls_verify, websocket)) {
             return Ok(c.clone());
         }
-        let client = self.build_client(skip_tls_verify)?;
-        clients.insert(skip_tls_verify, client.clone());
+        let client = self.build_client(skip_tls_verify, websocket)?;
+        clients.insert((skip_tls_verify, websocket), client.clone());
         Ok(client)
     }
 
-    fn build_client(&self, skip_tls_verify: bool) -> Result<Client, HttpError> {
+    fn build_client(&self, skip_tls_verify: bool, websocket: bool) -> Result<Client, HttpError> {
         // Redirects are followed by hand in `exchange` so every hop is recorded.
         let builder = Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .cookie_provider(self.cookies.clone())
             // A request's own `User-Agent` header replaces this.
             .user_agent(crate::DEFAULT_USER_AGENT);
+        let builder = if websocket {
+            builder.http1_only()
+        } else {
+            builder
+        };
         let builder = tls::apply_tls(builder, &self.settings, skip_tls_verify)?;
         let builder = tls::apply_proxy(builder, &self.settings.proxy)?;
         builder.build().map_err(|e| map_error(&e))
@@ -112,6 +122,10 @@ impl HttpEngine {
             .clear();
     }
 
+    pub(crate) fn timeout(&self, req: &PreparedRequest) -> std::time::Duration {
+        req.timeout.unwrap_or(self.settings.default_timeout)
+    }
+
     pub async fn send(
         &self,
         req: PreparedRequest,
@@ -130,8 +144,8 @@ impl HttpEngine {
         auth: Option<SendAuth>,
         cancel: CancellationToken,
     ) -> Result<Sent, HttpError> {
-        let client = self.client(req.skip_tls_verify)?;
-        let timeout = req.timeout.unwrap_or(self.settings.default_timeout);
+        let client = self.client(req.skip_tls_verify, false)?;
+        let timeout = self.timeout(&req);
         let start = Instant::now();
         let exchange = tokio::time::timeout(timeout, exchange(&client, req, auth, start));
         tokio::select! {
@@ -156,6 +170,30 @@ async fn exchange(
     auth: Option<SendAuth>,
     start: Instant,
 ) -> Result<Sent, HttpError> {
+    let answer = respond(client, req, auth, None).await?;
+    let response = read_response(answer.response, answer.redirects, start).await?;
+    Ok(Sent {
+        response,
+        auth: answer.auth,
+    })
+}
+
+/// The last response of a request, its body not read yet.
+pub(crate) struct Answer {
+    pub response: Response,
+    pub redirects: Vec<RedirectHop>,
+    pub auth: Option<AuthSent>,
+}
+
+/// Send the request and follow redirects, up to the last response's headers.
+/// With `websocket`, those headers replace the request's own of the same
+/// names and `ws`/`wss` URLs are asked over HTTP.
+pub(crate) async fn respond(
+    client: &Client,
+    req: PreparedRequest,
+    auth: Option<SendAuth>,
+    websocket: Option<HeaderMap>,
+) -> Result<Answer, HttpError> {
     let mut method = Method::from_bytes(req.method.as_bytes())
         .map_err(|e| HttpError::InvalidRequest(format!("method {:?}: {e}", req.method)))?;
     let mut url = Url::parse(&req.url)
@@ -167,6 +205,15 @@ async fn exchange(
         let value = HeaderValue::from_str(v)
             .map_err(|e| HttpError::InvalidRequest(format!("header {k:?} value: {e}")))?;
         headers.append(name, value);
+    }
+    let as_http = |url: &mut Url| {
+        if websocket.is_some() {
+            ws::to_http(url);
+        }
+    };
+    as_http(&mut url);
+    if let Some(own) = &websocket {
+        headers.extend(own.clone());
     }
     let mut body = match req.body {
         PreparedBody::None => SendBody::None,
@@ -188,7 +235,7 @@ async fn exchange(
     }
     let mut auth_sent = None;
 
-    let mut resp = loop {
+    let response = loop {
         let (resp, added) = match &auth {
             None => {
                 let resp = send_once(client, &method, &url, headers.clone(), &body).await?;
@@ -220,9 +267,10 @@ async fn exchange(
             break resp;
         }
         let status = resp.status().as_u16();
-        let Some(next) = redirect::next_hop(status, resp.headers(), &url, &method) else {
+        let Some(mut next) = redirect::next_hop(status, resp.headers(), &url, &method) else {
             break resp;
         };
+        as_http(&mut next.url);
         if redirects.len() == redirect::MAX_REDIRECTS {
             return Err(HttpError::TooManyRedirects);
         }
@@ -240,7 +288,19 @@ async fn exchange(
         method = next.method;
         url = next.url;
     };
+    Ok(Answer {
+        response,
+        redirects,
+        auth: auth_sent,
+    })
+}
 
+/// Read a response to the end of its body.
+pub(crate) async fn read_response(
+    mut resp: Response,
+    redirects: Vec<RedirectHop>,
+    start: Instant,
+) -> Result<HttpResponse, HttpError> {
     let status = resp.status();
     let final_url = resp.url().to_string();
     let headers = resp
@@ -252,7 +312,7 @@ async fn exchange(
     while let Some(chunk) = resp.chunk().await.map_err(|e| map_body_error(&e))? {
         body.extend_from_slice(&chunk);
     }
-    let response = HttpResponse {
+    Ok(HttpResponse {
         status: status.as_u16(),
         reason: status.canonical_reason().unwrap_or("").to_owned(),
         headers,
@@ -260,10 +320,6 @@ async fn exchange(
         elapsed: start.elapsed(),
         final_url,
         redirects,
-    };
-    Ok(Sent {
-        response,
-        auth: auth_sent,
     })
 }
 
@@ -423,7 +479,7 @@ fn has_rustls_error(err: &(dyn StdError + 'static)) -> bool {
     false
 }
 
-fn error_text(err: &reqwest::Error) -> String {
+pub(crate) fn error_text(err: &reqwest::Error) -> String {
     let mut text = err.to_string();
     let mut cur = err.source();
     while let Some(e) = cur {

@@ -7,7 +7,9 @@ pub mod serde_b64;
 mod sigv4;
 mod tls;
 mod types;
+mod ws;
 
 pub use engine::{AuthSent, HttpEngine, SendAuth, Sent};
 pub use sigv4::{SigV4, sends_payload_hash};
 pub use types::*;
+pub use ws::{WebSocket, WsClose, WsCommand, WsEvent, WsPayload, WsSent, close_code_name};

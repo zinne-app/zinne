@@ -1270,7 +1270,7 @@ fn detached_has_no_history_tab(cx: &mut TestAppContext) {
     );
     assert!(!exists(vcx, "history-list"));
     dock.update(vcx, |d, cx| d.select(DockTab::History, cx));
-    assert_eq!(dock.read_with(vcx, |d, _| d.active()), DockTab::Body);
+    assert_eq!(dock.read_with(vcx, |d, cx| d.active(cx)), DockTab::Body);
 }
 
 #[gpui_kit::test]

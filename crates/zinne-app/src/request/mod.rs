@@ -11,6 +11,7 @@ pub mod graphql_assist;
 pub mod graphql_schema;
 pub mod header;
 pub mod kv_table;
+pub mod messages;
 pub mod path_params;
 pub mod schema_browser;
 pub mod scripts;
@@ -35,11 +36,14 @@ use gpui_kit::{
 };
 use tokio::task::AbortHandle;
 use zinne_core::inherit::{InheritedHeader, inherited_auth, inherited_headers, inherited_scripts};
-use zinne_core::model::{Auth, KeyValue, Request};
+use zinne_core::model::{Auth, Body, KeyValue, Method, Request};
 use zinne_core::path_params::{path_param_names, path_param_rows};
-use zinne_runner::{AutoHeader, TokenStatus, automatic_headers, token_generation};
+use zinne_runner::{
+    AutoHeader, TokenStatus, automatic_headers, token_generation, websocket_headers,
+};
 use zinne_workspace::commands::CommandId;
 use zinne_workspace::env_edit::EnvEdit;
+use zinne_workspace::websocket::WsStatus;
 use zinne_workspace::workspace::{CloseOutcome, Tab, TabId, Workspace, WorkspaceError};
 
 use crate::actions::{CloseTab, CopyAsCurl};
@@ -54,6 +58,7 @@ use asserts::{AssertsEditor, AssertsEvent};
 use auth::{AuthEditor, TokenAction, token_status_text};
 use body::BodyEditor;
 use kv_table::KvTable;
+use messages::{MessagesEditor, MessagesEvent};
 use path_params::PathParamsTable;
 use scripts::ScriptsEditor;
 
@@ -143,6 +148,9 @@ impl TabBar {
                 }
             }
             ModelEvent::RunFailed { message, .. } => format!("The request failed: {message}"),
+            ModelEvent::MessageNotSent { message, .. } => {
+                format!("The message wasn't sent: {message}")
+            }
             ModelEvent::RunnerFailed { message, .. } => format!("The run failed: {message}"),
             ModelEvent::EnvEditFinished {
                 collection,
@@ -447,6 +455,9 @@ impl SubTab {
                 enabled(&request.params) + path_param_names(&request.url).len(),
             ),
             SubTab::Headers => ("Headers", enabled(&request.headers)),
+            SubTab::Body if request.method == Method::WebSocket => {
+                ("Messages", request.messages.len())
+            }
             SubTab::Body => ("Body", 0),
             SubTab::Auth => ("Auth", 0),
             SubTab::Script => ("Scripts", 0),
@@ -525,6 +536,8 @@ pub struct RequestEditor {
     path_params: Entity<PathParamsTable>,
     headers: Entity<KvTable>,
     body: Entity<BodyEditor>,
+    /// In place of the body for a WebSocket.
+    messages: Entity<MessagesEditor>,
     auth: Entity<AuthEditor>,
     scripts: Entity<ScriptsEditor>,
     asserts: Entity<AssertsEditor>,
@@ -544,6 +557,7 @@ impl RequestEditor {
         let path_params = cx.new(|_| PathParamsTable::new());
         let headers = cx.new(|cx| KvTable::new("headers-table", ("Name", "Value"), window, cx));
         let body = cx.new(|cx| BodyEditor::new(model.clone(), window, cx));
+        let messages = cx.new(|cx| MessagesEditor::new(window, cx));
         let auth = cx.new(|cx| AuthEditor::new(window, cx));
         let scripts = cx.new(|cx| ScriptsEditor::new(window, cx));
         let asserts = cx.new(|cx| AssertsEditor::new(window, cx));
@@ -565,6 +579,22 @@ impl RequestEditor {
             cx.subscribe(&body, |this, _, b, cx| {
                 let b = b.clone();
                 this.edit(cx, |r| r.body = b)
+            }),
+            cx.subscribe(&messages, |this, _, event, cx| {
+                let Some(tab) = this.shown else {
+                    return;
+                };
+                match event {
+                    MessagesEvent::Changed(messages) => {
+                        let messages = messages.clone();
+                        this.edit(cx, |r| r.messages = messages)
+                    }
+                    MessagesEvent::Select(ix) => this.model.update(cx, |m, cx| {
+                        m.ws.ws_select(tab, *ix);
+                        cx.notify();
+                    }),
+                    MessagesEvent::Send => this.model.update(cx, |m, cx| m.send_message(tab, cx)),
+                }
             }),
             cx.subscribe(&auth, |this, _, a: &Auth, cx| {
                 let a = a.clone();
@@ -600,6 +630,7 @@ impl RequestEditor {
             path_params,
             headers,
             body,
+            messages,
             auth,
             scripts,
             asserts,
@@ -748,6 +779,10 @@ impl RequestEditor {
         &self.body
     }
 
+    pub fn messages(&self) -> &Entity<MessagesEditor> {
+        &self.messages
+    }
+
     pub fn auth(&self) -> &Entity<AuthEditor> {
         &self.auth
     }
@@ -795,7 +830,12 @@ impl RequestEditor {
             Auth::Inherit => self.inherited_auth.as_ref().unwrap_or(&Auth::None),
             own => own,
         };
-        automatic_headers(&d.headers, &self.inherited, auth, &d.body)
+        if d.method != Method::WebSocket {
+            return automatic_headers(&d.headers, &self.inherited, auth, &d.body);
+        }
+        let mut rows = automatic_headers(&d.headers, &self.inherited, auth, &Body::None);
+        rows.extend(websocket_headers());
+        rows
     }
 
     /// Change the shown tab's draft.
@@ -837,6 +877,13 @@ impl RequestEditor {
         let headers =
             differs(self.headers.read(cx).entries() == d.headers).map(|_| d.headers.clone());
         let body = differs(*self.body.read(cx).body() == d.body).map(|_| d.body.clone());
+        // A message deleted elsewhere (a reload) leaves the last one shown.
+        let at = tab.ws.selected.min(d.messages.len().saturating_sub(1));
+        let shown = self.messages.read(cx);
+        let messages = differs(shown.messages() == d.messages && shown.selected() == at)
+            .map(|_| (d.messages.clone(), at));
+        let moved = (at != tab.ws.selected).then_some((tab.id, at));
+        let connected = matches!(tab.ws.status(), WsStatus::Open { .. });
         let auth = differs(*self.auth.read(cx).auth() == d.auth).map(|_| d.auth.clone());
         let scripts =
             differs(*self.scripts.read(cx).scripts() == d.scripts).map(|_| d.scripts.clone());
@@ -875,6 +922,15 @@ impl RequestEditor {
         }
         if let Some(v) = body {
             self.body.update(cx, |e, cx| e.set_body(&v, window, cx));
+        }
+        self.messages.update(cx, |e, cx| {
+            if let Some((messages, at)) = messages {
+                e.set(&messages, at, window, cx);
+            }
+            e.set_connected(connected, cx);
+        });
+        if let Some((tab, at)) = moved {
+            self.model.update(cx, |m, _| m.ws.ws_select(tab, at));
         }
         if let Some(v) = auth {
             self.auth.update(cx, |e, cx| e.set_auth(&v, window, cx));
@@ -980,6 +1036,14 @@ impl RequestEditor {
             .into_any_element()
     }
 
+    /// Whether the shown request opens a WebSocket.
+    fn is_websocket(&self, cx: &App) -> bool {
+        let ws = &self.model.read(cx).ws;
+        self.shown
+            .and_then(|t| ws.tab(t))
+            .is_some_and(|t| t.draft.method == Method::WebSocket)
+    }
+
     fn render_content(&self, cx: &App) -> AnyElement {
         match self.active {
             SubTab::Params => self.render_params(cx),
@@ -988,6 +1052,7 @@ impl RequestEditor {
                 .child(self.headers.clone())
                 .child(self.render_automatic(cx))
                 .into_any_element(),
+            SubTab::Body if self.is_websocket(cx) => self.messages.clone().into_any_element(),
             SubTab::Body => self.body.clone().into_any_element(),
             SubTab::Auth => self.auth.clone().into_any_element(),
             SubTab::Script => self.scripts.clone().into_any_element(),

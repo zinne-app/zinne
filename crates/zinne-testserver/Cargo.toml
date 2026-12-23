@@ -7,7 +7,7 @@ repository.workspace = true
 publish = false
 
 [dependencies]
-axum = { workspace = true, features = ["multipart"] }
+axum = { workspace = true, features = ["multipart", "ws"] }
 tokio = { workspace = true }
 serde_json = { workspace = true }
 axum-server = { workspace = true }

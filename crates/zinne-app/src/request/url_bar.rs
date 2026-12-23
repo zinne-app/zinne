@@ -15,7 +15,7 @@ use gpui_kit::component::searchable_list::{
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, IconName, IndexPath, Sizable as _, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Icon, IconName, IndexPath, Sizable as _, h_flex, v_flex,
 };
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, Focusable as _, HighlightStyle, Hsla,
@@ -29,6 +29,7 @@ use zinne_core::vars::VarSource;
 use zinne_workspace::commands::CommandId;
 use zinne_workspace::env_edit::VarChip;
 use zinne_workspace::sent_mask::MASK;
+use zinne_workspace::websocket::WsStatus;
 use zinne_workspace::workspace::{RunState, TabId};
 
 use crate::curl::paste_into_tab;
@@ -529,6 +530,11 @@ impl Render for UrlBar {
         let running = tab
             .and_then(|t| ws.tab(t))
             .is_some_and(|t| matches!(t.run, RunState::Running { .. }));
+        let websocket = tab
+            .and_then(|t| ws.tab(t))
+            .is_some_and(|t| t.draft.method == Method::WebSocket);
+        let status = tab.and_then(|t| ws.tab(t)).map(|t| t.ws.status());
+        let connected = !running && !matches!(status, None | Some(WsStatus::Closed));
         let has_chips = !self.chips.is_empty() || !self.path_chip_views(cx).is_empty();
         let model = self.model.clone();
         let paste_model = self.model.clone();
@@ -548,12 +554,24 @@ impl Render for UrlBar {
                         }
                     }),
             )
+        } else if connected {
+            div().id("disconnect").test_support().child(
+                Button::new("disconnect-button")
+                    .label("Disconnect")
+                    .disabled(status == Some(WsStatus::Closing))
+                    .on_click(move |_, _, cx| {
+                        if let Some(tab) = tab {
+                            model.update(cx, |m, cx| m.disconnect(tab, cx));
+                        }
+                    }),
+            )
         } else {
+            let label = if websocket { "Connect" } else { "Send" };
             div().id("send").test_support().child(
                 Button::new("send-button")
                     .primary()
-                    .label("Send")
-                    .accessibility_label("Send")
+                    .label(label)
+                    .accessibility_label(label)
                     .children(keystroke(CommandId::Send).map(|key| {
                         div()
                             .id("send-key")

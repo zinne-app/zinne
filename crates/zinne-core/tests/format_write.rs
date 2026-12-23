@@ -82,6 +82,12 @@ fn unknown_keys_preserved() {
             })
         },
         |r| r.settings.timeout_ms = None,
+        |r| {
+            r.messages.push(Message {
+                content: "hi".into(),
+                ..Message::default()
+            })
+        },
         |r| r.scripts.post = "console.log(1);\n".into(),
     ];
     for (n, edit) in edits.iter().enumerate() {
@@ -114,6 +120,19 @@ fn full_request() -> Request {
         ],
         auth: Auth::Inherit,
         body: Body::None,
+        messages: vec![
+            Message {
+                name: "Subscribe".into(),
+                kind: MessageKind::Json,
+                content: "{\n  \"id\": \"{{id}}\"\n}\n".into(),
+            },
+            Message::default(),
+            Message {
+                name: String::new(),
+                kind: MessageKind::Binary,
+                content: "AAEC".into(),
+            },
+        ],
         asserts: vec![
             Assert {
                 expr: "res.status".into(),

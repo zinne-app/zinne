@@ -382,3 +382,33 @@ fn digest_and_aws_signature_round_trip() {
     assert!(!text.contains("secret_key"), "{text}");
     assert_eq!(parse_request(&text).unwrap(), digest);
 }
+
+#[test]
+fn websocket_messages() {
+    let text = r#"name = "Chat"
+method = "WS"
+url = "wss://chat.example.com"
+
+# Said first.
+[[message]]
+content = "hello"
+
+[[message]]
+name = "Join"
+type = "json"
+content = '{"room": "{{room}}"}'
+"#;
+    let mut r = parse_request(text).unwrap();
+    assert_eq!(r.method, Method::WebSocket);
+    assert_eq!(r.messages[0].kind, MessageKind::Text);
+    assert_eq!(r.messages[1].kind, MessageKind::Json);
+    assert_eq!(r.messages[1].name, "Join");
+    // Left alone, the file stays byte for byte; a change keeps the comment.
+    assert_eq!(write_request(&r, Some(text)), text);
+    r.messages[0].content = "bye".into();
+    let out = write_request(&r, Some(text));
+    assert_eq!(out, text.replace("\"hello\"", "\"bye\""));
+
+    let e = parse_request("name = \"x\"\n[[message]]\ntype = \"video\"\n").unwrap_err();
+    assert!(e.to_string().contains("video"), "{e}");
+}

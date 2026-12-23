@@ -68,6 +68,11 @@ fn seconds(ms: u64) -> String {
 /// Renders the request as a multi-line cURL command that `parse_curl` reads back.
 pub fn to_curl(req: &Request) -> String {
     let url = full_url(req);
+    let websocket = req.method == Method::WebSocket;
+    let url = match url.strip_prefix("http") {
+        Some(rest) if websocket => format!("ws{rest}"),
+        _ => url,
+    };
     let mut args = vec![quote(&url)];
     if url.contains(['[', ']', '{', '}']) {
         // Without -g, curl treats these as URL globs and fails.
@@ -76,6 +81,7 @@ pub fn to_curl(req: &Request) -> String {
 
     // Only a body that emits data flags makes curl switch to POST.
     let has_body = match &req.body {
+        _ if websocket => false,
         Body::None => false,
         Body::FormUrlEncoded(fields) => fields.iter().any(|f| f.enabled),
         Body::Multipart(parts) => parts.iter().any(|p| p.enabled),
@@ -83,7 +89,7 @@ pub fn to_curl(req: &Request) -> String {
     };
     match (&req.method, has_body) {
         (Method::Head, _) => args.push("-I".into()),
-        (Method::Get, false) | (Method::Post, true) => {}
+        (Method::Get | Method::WebSocket, false) | (Method::Post, true) => {}
         (m, _) => args.push(format!("-X {}", quote(m.as_str()))),
     }
 
@@ -132,7 +138,8 @@ pub fn to_curl(req: &Request) -> String {
         _ => {}
     }
 
-    let implied_type = match &req.body {
+    let body = if websocket { &Body::None } else { &req.body };
+    let implied_type = match body {
         Body::Json(_) | Body::GraphQl(_) => Some("application/json"),
         Body::Text(_) => Some("text/plain"),
         Body::Xml(_) => Some("application/xml"),
@@ -143,7 +150,7 @@ pub fn to_curl(req: &Request) -> String {
     {
         args.push(header_arg("Content-Type", ct));
     }
-    match &req.body {
+    match body {
         Body::None => {}
         Body::Json(s) | Body::Text(s) | Body::Xml(s) => {
             args.push(format!("--data-raw {}", quote(s)))

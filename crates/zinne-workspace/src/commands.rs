@@ -7,6 +7,7 @@ use fuzzy_matcher::skim::SkimMatcherV2;
 pub enum CommandId {
     Send,
     Cancel,
+    Disconnect,
     Save,
     SaveAs,
     NewRequest,
@@ -64,9 +65,10 @@ pub enum CommandId {
 }
 
 impl CommandId {
-    pub const ALL: [CommandId; 56] = [
+    pub const ALL: [CommandId; 57] = [
         CommandId::Send,
         CommandId::Cancel,
+        CommandId::Disconnect,
         CommandId::Save,
         CommandId::SaveAs,
         CommandId::NewRequest,
@@ -312,6 +314,7 @@ pub const COMMANDS: &[CommandInfo] = &[
     ),
     plain(CommandId::NewRequestFromCurl, "New Request from cURL…"),
     plain(CommandId::CopyAsCurl, "Copy as cURL"),
+    plain(CommandId::Disconnect, "Disconnect WebSocket"),
     plain(CommandId::RevealInSidebar, "Reveal in Sidebar"),
     plain(CommandId::ImportOpenApi, "Import OpenAPI…"),
     plain(CommandId::UpdateFromOpenApi, "Update from OpenAPI…"),

@@ -14,6 +14,8 @@ pub enum AutoSource {
     Auth,
     Body,
     Default,
+    /// Part of a WebSocket handshake.
+    WebSocket,
 }
 
 impl AutoSource {
@@ -24,6 +26,7 @@ impl AutoSource {
             AutoSource::Auth => "From Auth".into(),
             AutoSource::Body => "From Body".into(),
             AutoSource::Default => "Zinne default".into(),
+            AutoSource::WebSocket => "WebSocket handshake".into(),
         }
     }
 }
@@ -40,6 +43,23 @@ pub struct AutoHeader {
     /// A header of the request's own (or, for auth, body and default, an
     /// inherited one) takes its place, so it isn't sent.
     pub overridden: bool,
+}
+
+/// The headers a WebSocket handshake sets. They replace the request's own.
+pub fn websocket_headers() -> Vec<AutoHeader> {
+    [
+        ("Connection", "Upgrade"),
+        ("Upgrade", "websocket"),
+        ("Sec-WebSocket-Version", "13"),
+        ("Sec-WebSocket-Key", "‹random›"),
+    ]
+    .map(|(name, value)| AutoHeader {
+        name: name.into(),
+        value: value.into(),
+        source: AutoSource::WebSocket,
+        overridden: false,
+    })
+    .to_vec()
 }
 
 /// The automatic headers of a request with these own `headers`, the

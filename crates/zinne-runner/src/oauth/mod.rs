@@ -466,6 +466,10 @@ pub(crate) fn mask_error(e: RunError, secrets: &[String]) -> RunError {
         RunError::Prepare(PrepareError::InvalidUrl(s)) => PrepareError::InvalidUrl(t(s)).into(),
         RunError::Prepare(other) => other.into(),
         RunError::Auth(s) => RunError::Auth(t(s)),
+        RunError::NoWebSocket { status, reason } => RunError::NoWebSocket {
+            status,
+            reason: t(reason),
+        },
         RunError::Http(h) => RunError::Http(match h {
             HttpError::Connect(s) => HttpError::Connect(t(s)),
             HttpError::Tls(s) => HttpError::Tls(t(s)),
