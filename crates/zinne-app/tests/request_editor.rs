@@ -2035,3 +2035,55 @@ fn graphql_query_suggests_from_the_schema(cx: &mut TestAppContext) {
         "{docs:?}"
     );
 }
+
+#[gpui_kit::test]
+fn graphql_query_shows_its_first_problem(cx: &mut TestAppContext) {
+    const PROBLEM: &str = "graphql-query-problem";
+    let mut s = open(cx, |_| {});
+    let t = open_tab(&mut s, "auth/login.toml");
+    select(&mut s, SubTab::Body);
+    let set = |s: &mut Setup, query: &str| {
+        s.model.update(s.vcx, |m, cx| {
+            m.ws.update_draft(t, |r| {
+                r.body = Body::GraphQl(Box::new(GraphQl {
+                    query: query.into(),
+                    ..GraphQl::default()
+                }))
+            });
+            cx.notify();
+        });
+        s.vcx.run_until_parked();
+    };
+    set(&mut s, "{ users { id } }");
+    assert_eq!(label(&mut s, PROBLEM), None);
+    set(&mut s, "{\n  users(limit: ) { id }\n}");
+    assert_eq!(
+        label(&mut s, PROBLEM).as_deref(),
+        Some("Line 2: Expected a value, found `)`")
+    );
+    let body = s.vcx.update(|_, cx| s.editor.read(cx).body().clone());
+    let g = body.read_with(s.vcx, |b, _| b.graphql().clone());
+    let query = g.read_with(s.vcx, |g, _| g.query().clone());
+    let underlined = |s: &mut Setup| {
+        query.read_with(s.vcx, |q, _| {
+            let set = q.diagnostics().expect("a code editor");
+            set.iter().map(|d| d.range.clone()).collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(underlined(&mut s), vec![17..18]);
+
+    // Clicking it goes there; the mended query is checked after a pause.
+    s.vcx.update(|window, cx| window.click(PROBLEM, cx));
+    s.vcx.run_until_parked();
+    s.vcx.simulate_input("5");
+    s.vcx.run_until_parked();
+    assert!(label(&mut s, PROBLEM).is_some());
+    s.vcx.executor().advance_clock(Duration::from_millis(500));
+    s.vcx.run_until_parked();
+    assert_eq!(label(&mut s, PROBLEM), None);
+    assert!(underlined(&mut s).is_empty());
+    let Body::GraphQl(saved) = draft(&mut s, t).body else {
+        panic!("not GraphQL");
+    };
+    assert_eq!(saved.query, "{\n  users(limit: 5) { id }\n}");
+}

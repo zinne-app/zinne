@@ -1,9 +1,11 @@
-//! Suggestions and hover docs in the GraphQL query editor. What to show is
+//! Suggestions, hover docs and errors in the GraphQL query editor. What to show is
 //! worked out by `zinne-graphql`; this turns it into the editor's types.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use anyhow::Result;
+use gpui_kit::component::highlighter::{Diagnostic, DiagnosticSeverity};
 use gpui_kit::component::input::{
     CompletionProvider, EditorState, HoverProvider, Rope, RopeExt as _, ShowCompletions,
 };
@@ -13,7 +15,8 @@ use lsp_types::{
     CompletionTriggerKind, Documentation, Hover, HoverContents, MarkupContent, MarkupKind, Range,
     TextEdit,
 };
-use zinne_graphql::{Item, ItemKind, analyze, complete};
+use zinne_core::model::GraphQl;
+use zinne_graphql::{Item, ItemKind, Problem, Severity, analyze, complete};
 
 use super::graphql_schema::SchemaBar;
 
@@ -34,19 +37,64 @@ pub fn key_bindings() -> Vec<KeyBinding> {
 }
 
 /// Give `query` suggestions and docs from the schema `bar` shows.
-pub fn install(query: &Entity<EditorState>, bar: &Entity<SchemaBar>, cx: &mut App) {
-    let assist = Rc::new(Assist { bar: bar.clone() });
+pub fn install(query: &Entity<EditorState>, bar: &Entity<SchemaBar>, cx: &mut App) -> Rc<Assist> {
+    let assist = Rc::new(Assist {
+        bar: bar.clone(),
+        problems: RefCell::default(),
+    });
     query.update(cx, |state, _| {
         let lsp = state.lsp_mut();
         lsp.completion_provider = Some(assist.clone());
-        lsp.hover_provider = Some(assist);
+        lsp.hover_provider = Some(assist.clone());
         // Room for a field and its type.
         lsp.completion_menu.max_width = px(400.);
     });
+    assist
 }
 
-struct Assist {
+pub struct Assist {
     bar: Entity<SchemaBar>,
+    /// What is underlined now.
+    problems: RefCell<Vec<Problem>>,
+}
+
+impl Assist {
+    /// Underline what is wrong with `value`, whose query `query` shows, and
+    /// give it.
+    pub fn check(
+        &self,
+        value: &GraphQl,
+        query: &Entity<EditorState>,
+        cx: &mut App,
+    ) -> Vec<Problem> {
+        let cached = self.bar.read(cx).schema();
+        let schema = cached.as_deref().map(|c| &c.schema);
+        let problems = analyze(schema, &value.query, &value.variables, &value.operation).problems;
+        query.update(cx, |state, cx| {
+            let text = state.text().clone();
+            let shown = problems.iter().map(|p| {
+                let start = text.offset_to_position(p.span.start);
+                let end = text.offset_to_position(p.span.end);
+                let severity = match p.severity {
+                    Severity::Error => DiagnosticSeverity::Error,
+                    Severity::Warning => DiagnosticSeverity::Warning,
+                };
+                Diagnostic::new(start..end, p.message.clone()).with_severity(severity)
+            });
+            if let Some(set) = state.diagnostics_mut() {
+                set.reset(&text);
+                set.extend(shown);
+            }
+            cx.notify();
+        });
+        self.problems.replace(problems.clone());
+        problems
+    }
+
+    /// The query is being edited, which removes the underlines.
+    pub fn clear(&self) {
+        self.problems.borrow_mut().clear();
+    }
 }
 
 impl CompletionProvider for Assist {
@@ -130,6 +178,11 @@ impl HoverProvider for Assist {
         _: &mut Window,
         cx: &mut App,
     ) -> Task<Result<Option<Hover>>> {
+        // The problem's own popup shows there.
+        let mut problems = self.problems.borrow().clone().into_iter();
+        if problems.any(|p| p.span.contains(&offset)) {
+            return Task::ready(Ok(None));
+        }
         let cached = self.bar.read(cx).schema();
         let query = text.to_string();
         let found = analyze(cached.as_deref().map(|c| &c.schema), &query, "", "");

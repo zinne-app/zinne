@@ -177,7 +177,9 @@ operation = "Users"                  # optional
 
 **Autocomplete and docs.** With a schema, the query editor suggests fields, arguments, enum values, types, fragments, directives and declared `$variables` as you type; deprecated ones are struck through. Press Enter to take one and Escape to close the menu. `ctrl-space`, or `cmd-i` on macOS, opens it without typing. Point at a name for its type and description. Without a schema only keywords and what the query itself declares are suggested.
 
-The editor doesn't check the query against the schema yet. Subscriptions aren't supported.
+**Errors.** Mistakes are underlined once you stop typing, and the first one is shown above the editor; click it to go there, or point at an underline for its message. Syntax is always checked. With a schema, so are names, arguments, value types, variables and fragments, and a variable that must have a value but isn't in the variables JSON is a warning. `{{var}}` is never an error, but where one stands for whole fields or arguments, the query isn't checked at all. None of this stops a request from being sent.
+
+Subscriptions aren't supported.
 
 ## Path params
 

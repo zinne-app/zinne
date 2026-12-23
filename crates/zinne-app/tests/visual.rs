@@ -612,6 +612,26 @@ mod mac {
             settle(&mut s);
             rest(&mut s);
             shot(&mut s, &format!("graphql-hover-{name}"), None);
+
+            // An error under the pointer, and a warning below it.
+            s.cx.update(|cx| {
+                model.update(cx, |m, cx| {
+                    m.ws.update_draft(t, |r| {
+                        r.body = Body::GraphQl(Box::new(GraphQl {
+                            query: "query ($n: Int) { usres(limit: 5) { id }\n  users(limt: 5) { id }\n}"
+                                .into(),
+                            ..GraphQl::default()
+                        }))
+                    });
+                    cx.notify();
+                })
+            });
+            settle(&mut s);
+            let at = query.origin + gpui_kit::point(gpui_kit::px(215.), gpui_kit::px(16.));
+            s.cx.simulate_mouse_move(s.window, at, None, Modifiers::none());
+            rest(&mut s);
+            assert!(find(&mut s, "graphql-query-problem").is_some());
+            shot(&mut s, &format!("graphql-problem-{name}"), None);
         }
     }
 
