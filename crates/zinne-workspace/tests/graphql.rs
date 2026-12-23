@@ -169,3 +169,53 @@ async fn an_unreadable_cache_is_no_schema() {
     fs::write(&file, "{").unwrap();
     assert!(key.load().is_none());
 }
+
+#[tokio::test]
+async fn a_schema_can_come_from_a_file() {
+    let (_server, dir, ws, _c, t) = setup().await;
+    let key = ws.schema_key(t).unwrap().unwrap();
+    let types = |s: &FetchedSchema| s.cached.schema.types.len();
+    write(dir.path(), "s.graphql", "type Query { a: Int }");
+    let file = dir.path().join("s.graphql");
+    let used = key.use_file(&file).unwrap();
+    assert_eq!(used.save_error, None);
+    assert_eq!(used.cached.file.as_ref(), Some(&file));
+    assert_eq!(key.load(), Some(used.cached.clone()));
+
+    // Read again the next time, or as it was if it can't be.
+    write(
+        dir.path(),
+        "s.graphql",
+        "type Query { a: Int b: A } type A { a: Int }",
+    );
+    let next = key.load().unwrap();
+    assert_eq!(next.schema.types.len(), types(&used) + 1);
+    write(dir.path(), "s.graphql", "type Query {");
+    assert_eq!(key.load(), Some(used.cached.clone()));
+    assert_eq!(
+        key.use_file(&file).unwrap_err(),
+        "line 1: expected a field, found the end of the file"
+    );
+    fs::remove_file(&file).unwrap();
+    assert_eq!(key.load(), Some(used.cached.clone()));
+
+    // An introspection result, whole or only its data.
+    let schema = serde_json::to_string(&used.cached.schema).unwrap();
+    for text in [
+        format!("{{\"__schema\": {schema}}}"),
+        format!("\u{feff}\n{{\"data\": {{\"__schema\": {schema}}}}}"),
+    ] {
+        write(dir.path(), "s.json", &text);
+        let read = key.use_file(&dir.path().join("s.json")).unwrap();
+        assert_eq!(read.cached.schema, used.cached.schema);
+    }
+    write(dir.path(), "s.json", "{\"a\": 1}");
+    assert_eq!(
+        key.use_file(&dir.path().join("s.json")).unwrap_err(),
+        "the JSON isn't an introspection result"
+    );
+
+    // Fetching goes back to the endpoint's own.
+    assert_eq!(fetch(&ws, t).await.unwrap().cached.file, None);
+    assert_eq!(key.load().unwrap().file, None);
+}

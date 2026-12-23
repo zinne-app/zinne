@@ -1,9 +1,9 @@
-//! Fetching a GraphQL endpoint's schema and keeping it in the collection's
+//! Fetching a GraphQL endpoint's schema, or reading it from a file, and keeping it in the collection's
 //! `.local/graphql/`, which is never committed.
 
 use std::fs;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -20,6 +20,7 @@ use zinne_core::graphql_schema::{
 use zinne_core::inherit::resolve_effective;
 use zinne_core::model::{Auth, Body, GraphQl, Method, Request, Scripts};
 use zinne_core::vars::VarContext;
+use zinne_graphql::parse_sdl;
 use zinne_runner::{Iteration, RunInput, prepare, run_without_post};
 
 use crate::history::{collection_secrets, mask_error};
@@ -31,6 +32,9 @@ pub(crate) const SCHEMA_DIR: &str = ".local/graphql";
 
 /// Changes when a cached file can no longer be read; older ones are ignored.
 const CACHE_VERSION: u32 = 1;
+
+/// A schema file larger than this isn't read.
+const MAX_FILE: u64 = 64 * 1024 * 1024;
 
 /// The longest server message shown.
 const MAX_MESSAGE: usize = 300;
@@ -52,10 +56,36 @@ impl SchemaKey {
     }
 
     /// The schema kept on disk; `None` when there is none, or it can't be
-    /// read. Reads and parses a file: call it off the UI thread.
+    /// read. One that came from a file is read from it again, if that still
+    /// works. Reads and parses files: call it off the UI thread.
     pub fn load(&self) -> Option<CachedSchema> {
         let file: CacheFile = serde_json::from_slice(&fs::read(self.file()).ok()?).ok()?;
-        (file.version == CACHE_VERSION).then_some(file.cached)
+        if file.version != CACHE_VERSION {
+            return None;
+        }
+        let kept = file.cached;
+        let current = kept.file.as_deref().and_then(|f| read_file(f).ok());
+        Some(match current {
+            Some(schema) => CachedSchema { schema, ..kept },
+            None => kept,
+        })
+    }
+
+    /// Use the schema in `path` for this endpoint: GraphQL's own language,
+    /// or an introspection result as JSON. An error is text to show. Reads
+    /// and writes files: call it off the UI thread.
+    pub fn use_file(&self, path: &Path) -> Result<FetchedSchema, String> {
+        let cached = CachedSchema {
+            fetched_at: now(),
+            file: Some(path.to_path_buf()),
+            schema: read_file(path)?,
+        };
+        Ok(self.keep(cached))
+    }
+
+    fn keep(&self, cached: CachedSchema) -> FetchedSchema {
+        let save_error = self.save(&cached).err().map(|e| e.to_string());
+        FetchedSchema { cached, save_error }
     }
 
     fn save(&self, cached: &CachedSchema) -> io::Result<()> {
@@ -74,6 +104,9 @@ impl SchemaKey {
 pub struct CachedSchema {
     /// Seconds since the Unix epoch.
     pub fetched_at: u64,
+    /// The file it was read from; `None` when the endpoint sent it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<PathBuf>,
     pub schema: Schema,
 }
 
@@ -205,13 +238,11 @@ impl Workspace {
                     shorten(mask.text(&text))
                 })?;
                 let cached = CachedSchema {
-                    fetched_at: SystemTime::now()
-                        .duration_since(UNIX_EPOCH)
-                        .map_or(0, |d| d.as_secs()),
+                    fetched_at: now(),
+                    file: None,
                     schema,
                 };
-                let save_error = saved_as.save(&cached).err().map(|e| e.to_string());
-                Ok(FetchedSchema { cached, save_error })
+                Ok(saved_as.keep(cached))
             };
             // A large schema takes a while to parse and write.
             tokio::task::spawn_blocking(work)
@@ -220,6 +251,29 @@ impl Workspace {
         });
         Some((key, join))
     }
+}
+
+/// Seconds since the Unix epoch.
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+fn read_file(path: &Path) -> Result<Schema, String> {
+    let size = fs::metadata(path).map_err(|e| e.to_string())?.len();
+    if size > MAX_FILE {
+        return Err("the file is too large to be a schema".into());
+    }
+    let text = fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let text = text.trim_start_matches('\u{feff}');
+    if text.trim_start().starts_with('{') {
+        return Schema::from_response(text.as_bytes()).map_err(|e| match e {
+            SchemaError::NotGraphQl => "the JSON isn't an introspection result".into(),
+            _ => e.to_string(),
+        });
+    }
+    parse_sdl(text).map_err(|e| e.to_string())
 }
 
 /// `draft` with the introspection query in place of its own.

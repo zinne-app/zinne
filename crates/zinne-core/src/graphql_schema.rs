@@ -288,13 +288,14 @@ pub enum SchemaError {
 
 impl Schema {
     /// Reads the response to [`INTROSPECTION_QUERY`]. A schema that came
-    /// with errors is still used.
+    /// with errors is still used. Files saved by some tools hold only the
+    /// response's `data`.
     pub fn from_response(body: &[u8]) -> Result<Schema, SchemaError> {
         let mut response: Value =
             serde_json::from_slice(body).map_err(|_| SchemaError::NotGraphQl)?;
-        let schema = response
-            .pointer_mut("/data/__schema")
-            .map(Value::take)
+        let schema = ["/data/__schema", "/__schema"]
+            .into_iter()
+            .find_map(|at| response.pointer_mut(at).map(Value::take))
             .filter(|s| !s.is_null());
         if let Some(schema) = schema {
             return serde_json::from_value(schema)

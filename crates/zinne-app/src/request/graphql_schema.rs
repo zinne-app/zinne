@@ -1,23 +1,26 @@
 //! The schema line of a GraphQL body: what is known of the endpoint's
-//! schema, and the button that fetches it. Nothing is sent until it is
-//! pressed; a schema fetched earlier is read back from disk.
+//! schema, and the button that fetches it or reads it from a file. Nothing
+//! is sent until it is pressed; a schema from earlier is read back from disk.
 
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui_kit::component::button::Button;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _, h_flex};
 use gpui_kit::{
     AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
-    TestSupportExt as _, Window, div,
+    PathPromptOptions, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, TestSupportExt as _, Window, div,
 };
 use tokio::task::AbortHandle;
-use zinne_workspace::graphql::{CachedSchema, EndpointError, SchemaKey};
+use zinne_workspace::graphql::{CachedSchema, EndpointError, FetchedSchema, SchemaKey};
 use zinne_workspace::workspace::TabId;
 
 use crate::model::{RunnerGlobal, WorkspaceModel};
+use crate::ui::buttons::icon_button;
 
 /// What is known of one endpoint.
 #[derive(Default)]
@@ -120,9 +123,78 @@ impl SchemaBar {
         let running = self.key().cloned().and_then(|k| self.fetches.remove(&k));
         if running.is_some() {
             cx.notify();
+        } else if let Some(file) = self.schema().and_then(|s| s.file.clone()) {
+            self.use_file(file, cx);
         } else {
             self.fetch(cx);
         }
+    }
+
+    /// Ask for a schema file for the shown endpoint.
+    fn choose_file(&mut self, cx: &mut Context<Self>) {
+        let Some(key) = self.key().cloned() else {
+            return;
+        };
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Use".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else {
+                return;
+            };
+            if let Some(path) = paths.into_iter().next() {
+                this.update(cx, |this, cx| this.use_file_for(key, path, cx))
+                    .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Use the schema in `path` for the shown endpoint.
+    pub fn use_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if let Some(key) = self.key().cloned() {
+            self.use_file_for(key, path, cx);
+        }
+    }
+
+    fn use_file_for(&mut self, key: SchemaKey, path: PathBuf, cx: &mut Context<Self>) {
+        // The file was chosen later.
+        self.fetches.remove(&key);
+        let (from, file) = (key.clone(), path.clone());
+        let read = cx.background_spawn(async move { from.use_file(&file) });
+        cx.spawn(async move |this, cx| {
+            let result = read.await;
+            this.update(cx, |this, cx| {
+                let result = result.map_err(|e| format!("Couldn't use {}: {e}", file_name(&path)));
+                this.show(key, result, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Show what a fetch or a file gave. An error is the whole message.
+    fn show(
+        &mut self,
+        key: SchemaKey,
+        result: Result<FetchedSchema, String>,
+        cx: &mut Context<Self>,
+    ) {
+        let known = self.known.entry(key).or_default();
+        match result {
+            Ok(fetched) => {
+                known.schema = Some(Arc::new(fetched.cached));
+                known.error = fetched
+                    .save_error
+                    .map(|e| format!("Couldn't keep the schema for next time: {e}"));
+            }
+            // The schema from before is still worth having.
+            Err(e) => known.error = Some(e),
+        }
+        cx.notify();
     }
 
     /// Fetch the shown endpoint's schema, unless a fetch is running.
@@ -154,18 +226,7 @@ impl SchemaBar {
             };
             this.update(cx, |this, cx| {
                 this.fetches.remove(&key);
-                let known = this.known.entry(key).or_default();
-                match result {
-                    Ok(fetched) => {
-                        known.schema = Some(Arc::new(fetched.cached));
-                        known.error = fetched
-                            .save_error
-                            .map(|e| format!("Couldn't keep the schema for next time: {e}"));
-                    }
-                    // The schema fetched before is still worth having.
-                    Err(e) => known.error = Some(fetch_failed(&e)),
-                }
-                cx.notify();
+                this.show(key, result.map_err(|e| fetch_failed(&e)), cx);
             })
             .ok();
         })
@@ -192,6 +253,10 @@ impl SchemaBar {
         let text = match &known.schema {
             Some(cached) => {
                 let types = cached.schema.types.len();
+                if let Some(file) = &cached.file {
+                    let text = format!("Schema: {types} types · from {}", file_name(file));
+                    return (text, known.error.clone());
+                }
                 let now = SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .map_or(0, |d| d.as_secs());
@@ -206,6 +271,11 @@ impl SchemaBar {
 
 fn fetch_failed(why: &str) -> String {
     format!("Couldn't fetch the schema: {why}")
+}
+
+fn file_name(path: &Path) -> String {
+    let name = path.file_name().unwrap_or(path.as_os_str());
+    name.to_string_lossy().into_owned()
 }
 
 /// How long ago, e.g. `5 min ago`.
@@ -228,11 +298,27 @@ impl Render for SchemaBar {
         let error = error.map(SharedString::from);
         let label = if self.fetching() {
             "Cancel"
-        } else if self.schema().is_some() {
-            "Refresh schema"
         } else {
-            "Fetch schema"
+            match self.schema() {
+                Some(s) if s.file.is_some() => "Reload file",
+                Some(_) => "Refresh schema",
+                None => "Fetch schema",
+            }
         };
+        let (no_key, bar) = (self.key().is_none(), cx.entity());
+        let more = icon_button("button", IconName::Ellipsis, "Schema Source")
+            .disabled(no_key)
+            .dropdown_menu(move |menu, _, _| {
+                let (fetch, choose) = (bar.clone(), bar.clone());
+                menu.item(
+                    PopupMenuItem::new("Fetch from the Endpoint")
+                        .on_click(move |_, _, cx| fetch.update(cx, |bar, cx| bar.fetch(cx))),
+                )
+                .item(
+                    PopupMenuItem::new("Use a Schema File…")
+                        .on_click(move |_, _, cx| choose.update(cx, |bar, cx| bar.choose_file(cx))),
+                )
+            });
         let theme = cx.theme();
         div()
             .id("graphql-schema")
@@ -266,6 +352,13 @@ impl Render for SchemaBar {
                                         cx.listener(|this, _, _, cx| this.fetch_or_cancel(cx)),
                                     ),
                             ),
+                    )
+                    .child(
+                        div()
+                            .id("graphql-schema-more")
+                            .test_support()
+                            .flex_none()
+                            .child(more),
                     ),
             )
             .children(error.map(|error| {
