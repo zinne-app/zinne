@@ -26,8 +26,8 @@ pub use oauth::{
 pub use prepare::{PrepareError, Prepared, prepare};
 pub use response_view::ResponseView;
 pub use run::{
-    RunError, RunInput, RunResult, apply_captures, run, run_keeping_socket, run_without_post,
-    step_passed,
+    Interactive, RunError, RunInput, RunResult, apply_captures, run, run_interactive,
+    run_without_post, step_passed,
 };
 pub use subscription::{OpenSocket, is_ws_url, subscribes};
 pub use zinne_core::data_file::DataRow;

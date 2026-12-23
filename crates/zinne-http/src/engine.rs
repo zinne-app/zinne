@@ -1,13 +1,14 @@
 use std::collections::HashMap;
 use std::error::Error as StdError;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use reqwest::{Client, Method, Response, Url, multipart};
 use reqwest_cookie_store::CookieStoreMutex;
 use tokio_util::sync::CancellationToken;
 
+use crate::sse::{self, Live, LiveEvent};
 use crate::{
     CookieInfo, HttpError, HttpResponse, HttpSettings, PreparedBody, PreparedPart,
     PreparedPartKind, PreparedRequest, RedirectHop, SigV4,
@@ -144,13 +145,26 @@ impl HttpEngine {
         auth: Option<SendAuth>,
         cancel: CancellationToken,
     ) -> Result<Sent, HttpError> {
+        self.send_live(req, auth, cancel, None).await
+    }
+
+    /// As [`HttpEngine::send_with_auth`], telling `live` of the events of an
+    /// event stream as they arrive. The timeout then covers only the wait
+    /// for the stream to open, and the body is what arrived until its end,
+    /// up to [`crate::MAX_STREAM_BODY`].
+    pub async fn send_live(
+        &self,
+        req: PreparedRequest,
+        auth: Option<SendAuth>,
+        cancel: CancellationToken,
+        live: Option<&Live>,
+    ) -> Result<Sent, HttpError> {
         let client = self.client(req.skip_tls_verify, false)?;
         let timeout = self.timeout(&req);
         let start = Instant::now();
-        let exchange = tokio::time::timeout(timeout, exchange(&client, req, auth, start));
         tokio::select! {
             _ = cancel.cancelled() => Err(HttpError::Cancelled),
-            r = exchange => r.unwrap_or(Err(HttpError::Timeout)),
+            r = exchange(&client, req, auth, start, timeout, live) => r,
         }
     }
 }
@@ -163,19 +177,40 @@ enum SendBody {
 }
 
 /// Send the request and follow redirects (when enabled), then read the final
-/// body. The caller's timeout and cancellation cover this whole chain.
+/// body. The timeout covers this whole chain, but not reading a stream that
+/// `live` follows.
 async fn exchange(
     client: &Client,
     req: PreparedRequest,
     auth: Option<SendAuth>,
     start: Instant,
+    timeout: Duration,
+    live: Option<&Live>,
 ) -> Result<Sent, HttpError> {
-    let answer = respond(client, req, auth, None).await?;
-    let response = read_response(answer.response, answer.redirects, start).await?;
-    Ok(Sent {
-        response,
-        auth: answer.auth,
-    })
+    let read = async {
+        let answer = respond(client, req, auth, None).await?;
+        let auth = answer.auth;
+        match live {
+            Some(live) if sse::is_event_stream(&answer.response) => {
+                let response = response_head(&answer.response, answer.redirects, start);
+                Ok((response, auth, Some((answer.response, live))))
+            }
+            _ => {
+                let response = read_response(answer.response, answer.redirects, start).await?;
+                Ok((response, auth, None))
+            }
+        }
+    };
+    let (mut response, auth, stream) = tokio::time::timeout(timeout, read)
+        .await
+        .unwrap_or(Err(HttpError::Timeout))?;
+    if let Some((body, live)) = stream {
+        let opened = LiveEvent::Opened(Box::new(response.clone()));
+        let _ = live.events.send(opened).await;
+        response.body = sse::read_stream(body, live).await?.into();
+        response.elapsed = start.elapsed();
+    }
+    Ok(Sent { response, auth })
 }
 
 /// The last response of a request, its body not read yet.
@@ -301,26 +336,34 @@ pub(crate) async fn read_response(
     redirects: Vec<RedirectHop>,
     start: Instant,
 ) -> Result<HttpResponse, HttpError> {
-    let status = resp.status();
-    let final_url = resp.url().to_string();
-    let headers = resp
-        .headers()
-        .iter()
-        .map(|(k, v)| (k.as_str().to_owned(), text(v)))
-        .collect();
+    let head = response_head(&resp, redirects, start);
     let mut body = Vec::new();
     while let Some(chunk) = resp.chunk().await.map_err(|e| map_body_error(&e))? {
         body.extend_from_slice(&chunk);
     }
     Ok(HttpResponse {
-        status: status.as_u16(),
-        reason: status.canonical_reason().unwrap_or("").to_owned(),
-        headers,
         body: body.into(),
         elapsed: start.elapsed(),
-        final_url,
-        redirects,
+        ..head
     })
+}
+
+/// A response without its body.
+fn response_head(resp: &Response, redirects: Vec<RedirectHop>, start: Instant) -> HttpResponse {
+    let status = resp.status();
+    HttpResponse {
+        status: status.as_u16(),
+        reason: status.canonical_reason().unwrap_or("").to_owned(),
+        headers: resp
+            .headers()
+            .iter()
+            .map(|(k, v)| (k.as_str().to_owned(), text(v)))
+            .collect(),
+        body: Default::default(),
+        elapsed: start.elapsed(),
+        final_url: resp.url().to_string(),
+        redirects,
+    }
 }
 
 impl SendBody {
@@ -506,7 +549,7 @@ fn map_error(err: &reqwest::Error) -> HttpError {
     }
 }
 
-fn map_body_error(err: &reqwest::Error) -> HttpError {
+pub(crate) fn map_body_error(err: &reqwest::Error) -> HttpError {
     if err.is_timeout() {
         HttpError::Timeout
     } else {

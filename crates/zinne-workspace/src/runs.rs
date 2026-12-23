@@ -17,7 +17,8 @@ use zinne_core::model::{Method, Request};
 use zinne_core::runtime::RuntimeVars;
 use zinne_core::vars::VarContext;
 use zinne_runner::{
-    Iteration, REDACTED, RunInput, RunResult, TestOutcome, apply_captures, run_keeping_socket,
+    Interactive, Iteration, REDACTED, RunInput, RunResult, TestOutcome, apply_captures,
+    run_interactive,
 };
 
 use zinne_history::{Owner, SendMeta};
@@ -332,6 +333,7 @@ impl Workspace {
         if let Some(cell) = &cell {
             self.register_inflight(run_id, Arc::clone(cell));
         }
+        let live = self.tab_mut(tab)?.ws.watch(run_id);
         let join = rt.spawn(async move {
             let started = Instant::now();
             let input = RunInput {
@@ -345,8 +347,13 @@ impl Workspace {
                 browser,
             };
             let mut socket = None;
-            let result =
-                run_keeping_socket(input, &runtime, &engine, &defaults, token, &mut socket).await;
+            let to = Interactive {
+                socket: &mut socket,
+                live: &live,
+            };
+            let result = run_interactive(input, &runtime, &engine, &defaults, token, to).await;
+            // Whoever takes the events waits for the last one.
+            drop(live);
             let socket = socket.map(link);
             let sent = SendSnapshot {
                 collection,
@@ -453,6 +460,7 @@ impl Workspace {
             let link = socket.filter(|_| !cancelled);
             t.ws.landed(run_id, &result, &mask, link, at);
         }
+        t.ws.stream_landed(run_id, &result, &mask, at);
         t.run = RunState::Done(result);
         t.sent_mask = mask;
         (FinishEffect::Applied, save)
@@ -500,7 +508,8 @@ impl Workspace {
         match self.tab_mut(tab) {
             Some(t) if matches!(t.run, RunState::Running { run_id: current, .. } if current == run_id) =>
             {
-                t.run = RunState::Idle;
+                self.ws_drop(tab);
+                self.tab_mut(tab).expect("matched above").run = RunState::Idle;
                 true
             }
             _ => false,

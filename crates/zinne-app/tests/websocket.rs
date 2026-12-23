@@ -11,7 +11,7 @@ use gpui_kit::base::Root;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
 use tempfile::TempDir;
-use zinne_app::actions::{Disconnect, Send, keymap};
+use zinne_app::actions::{Cancel, Disconnect, Send, keymap};
 use zinne_app::model::{ModelEvent, RunnerGlobal, WorkspaceModel};
 use zinne_app::request::{RequestEditor, SubTab};
 use zinne_app::response::{DockTab, ResponseDock};
@@ -455,4 +455,101 @@ fn a_graphql_subscription(cx: &mut TestAppContext) {
     s.vcx.run_until_parked();
     assert!(!s.exists("graphql-connection"));
     assert_eq!(s.dock_labels()[0], "Body");
+}
+
+#[gpui_kit::test]
+fn an_event_stream(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    let t = s.open_tab("plain.toml");
+    let to = |s: &mut Setup, path: &str| {
+        let url = format!("{{{{baseUrl}}}}{path}");
+        s.model.update(s.vcx, |m, cx| {
+            m.ws.set_draft_url(t, url);
+            cx.notify();
+        });
+        s.vcx.run_until_parked();
+    };
+    to(&mut s, "/sse/quiet");
+    s.connect(t);
+    s.wait("events", |s| s.rows().len() == 9);
+    assert_eq!(s.rows()[0], "Connected");
+    assert_eq!(s.rows()[2], r#"Received: tick: {"n":2}"#);
+    // Live: the messages first, the headers there already.
+    assert!(s.exists("disconnect") && !s.exists("cancel") && !s.exists("send"));
+    let status = s.label("response-status").unwrap();
+    assert!(status.starts_with("200 OK · Connected since"), "{status}");
+    assert_eq!(s.dock_labels().len(), 3);
+    s.click(("ws-row", 2usize));
+    let title = s.label("ws-detail-title").unwrap();
+    assert!(title.ends_with(" · tick · id 2"), "{title}");
+
+    s.click("disconnect");
+    s.wait("end", |s| s.exists("send"));
+    assert_eq!(s.rows().last().unwrap(), "Disconnected");
+    let labels = s.dock_labels();
+    assert!(
+        labels[0].starts_with("Messages, ") && labels[1] == "Body",
+        "{labels:?}"
+    );
+    let active = |s: &mut Setup| s.dock.read_with(s.vcx, |d, cx| d.active(cx));
+    assert_eq!(active(&mut s), DockTab::Messages);
+    let status = s.label("response-status").unwrap();
+    assert!(
+        status.starts_with("200 OK · ") && !status.contains("onnected"),
+        "{status}"
+    );
+    let body = s.dock.read_with(s.vcx, |d, _| d.body_view().clone());
+    s.wait("body", |s| {
+        body.read_with(s.vcx, |b, _| b.text().is_some_and(|t| t.contains("id: 2")))
+    });
+
+    // Escape, the Cancel command, ends one the same way.
+    s.connect(t);
+    s.vcx.dispatch_action(Cancel);
+    s.wait("end", |s| s.exists("send"));
+    let ok = s.model.read_with(
+        s.vcx,
+        |m, _| matches!(&m.ws.tab(t).unwrap().run, RunState::Done(r) if r.response.is_ok()),
+    );
+    assert!(ok);
+
+    // Every event of a fast stream lands, in order, before the response.
+    let before = s.rows().len();
+    to(&mut s, "/sse/burst");
+    s.click("send");
+    s.wait("all", |s| s.exists("send"));
+    let rows = s.rows();
+    assert_eq!(rows.len(), before + 5002);
+    assert_eq!(rows[rows.len() - 2], r#"Received: tick: {"n":5000}"#);
+    assert_eq!(rows[rows.len() - 1], "Completed by the server");
+
+    // An ordinary response is back to its body.
+    to(&mut s, "/status/200");
+    s.click("send");
+    s.wait("response", |s| s.exists("send"));
+    assert_eq!(s.dock_labels()[0], "Body");
+    assert_eq!(active(&mut s), DockTab::Body);
+}
+
+/// A subscription that asks for an event stream goes over HTTP.
+#[gpui_kit::test]
+fn a_graphql_subscription_over_sse(cx: &mut TestAppContext) {
+    let mut s = open(cx);
+    let t = s.open_tab("sub.toml");
+    s.model.update(s.vcx, |m, cx| {
+        m.ws.update_draft(t, |r| {
+            r.headers.push(zinne_core::model::KeyValue {
+                name: "Accept".into(),
+                value: "text/event-stream".into(),
+                enabled: true,
+            })
+        });
+        cx.notify();
+    });
+    s.vcx.run_until_parked();
+    s.click("send");
+    s.wait("end", |s| s.rows().len() == 6);
+    assert_eq!(s.rows()[3], r#"Received: next: {"data":{"count":3}}"#);
+    assert_eq!(s.rows()[4], "Received: complete: ");
+    assert_eq!(s.rows()[5], "Completed by the server");
 }

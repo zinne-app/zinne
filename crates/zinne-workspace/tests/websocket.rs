@@ -374,3 +374,126 @@ async fn a_ws_url_has_a_schema() {
     let (_, join) = s.ws.fetch_schema(s.tab, &Handle::current()).unwrap();
     join.await.unwrap().expect("a schema");
 }
+
+impl Setup {
+    /// Send to `path`, feed the stream's events in until it is over or
+    /// `n` were taken (then `act`), and land the run.
+    async fn stream(&mut self, path: &str, n: usize, act: fn(&mut Workspace, TabId)) {
+        let url = format!("{}{path}", self.server.base_url);
+        self.ws.set_draft_url(self.tab, url);
+        self.edit(|r| r.method = Method::Get);
+        let ticket = self.ws.start_run(self.tab, &Handle::current()).unwrap();
+        let (id, mut events) = self.ws.stream_take_events(self.tab).unwrap();
+        assert_eq!(id, ticket.run_id);
+        assert!(self.ws.stream_take_events(self.tab).is_none(), "taken once");
+        let mut taken = 0;
+        while let Some(event) = tokio::time::timeout(Duration::from_secs(5), events.recv())
+            .await
+            .expect("an event in time")
+        {
+            assert!(self.ws.stream_event(self.tab, id, event));
+            taken += 1;
+            if taken == n {
+                act(&mut self.ws, self.tab);
+            }
+        }
+        let done = ticket.join.await.unwrap();
+        let effect = self
+            .ws
+            .finish_run(self.tab, ticket.run_id, ticket.env_at_send, done);
+        assert_eq!(effect, FinishEffect::Applied);
+        assert_eq!(self.status(), WsStatus::Closed);
+    }
+
+    fn response(&self) -> Result<String, String> {
+        let RunState::Done(result) = &self.ws.tab(self.tab).unwrap().run else {
+            panic!("not done")
+        };
+        let response = result.response.as_ref();
+        response
+            .map(|r| String::from_utf8_lossy(&r.body).into_owned())
+            .map_err(|e| e.to_string())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_event_stream() {
+    let mut s = setup("").await;
+    s.edit(|r| {
+        r.scripts.post =
+            "pm.environment.set('events', pm.response.text().split('data:').length - 1)".into()
+    });
+    s.stream("/sse/3", 2, |ws, tab| {
+        let state = &ws.tab(tab).unwrap().ws;
+        assert!(matches!(state.status(), WsStatus::Open { .. }));
+        assert!(state.stream_head().is_some_and(|r| r.status == 200));
+        assert!(!state.takes_messages());
+        assert!(matches!(ws.tab(tab).unwrap().run, RunState::Running { .. }));
+    })
+    .await;
+    let log = s.log();
+    assert_eq!(log.len(), 5, "{log:?}");
+    assert_eq!(log[0], LogKind::Connected);
+    let last = LogKind::Event {
+        name: "tick".into(),
+        id: Some("3".into()),
+        data: WsPayload::Text(r#"{"n":3}"#.into()),
+    };
+    assert_eq!(log[3], last);
+    assert_eq!(log[4], LogKind::Completed);
+    let tab = s.ws.tab(s.tab).unwrap();
+    assert!(tab.ws.streamed().is_some());
+    // The post script saw the whole stream.
+    let open = s.ws.collection(tab.collection).unwrap();
+    assert_eq!(open.runtime.env_vars("local").unwrap()["events"], "3");
+
+    // Stopped by the user: what arrived is the response.
+    s.stream("/sse/forever", 4, |ws, tab| {
+        ws.ws_disconnect(tab);
+        assert_eq!(ws.tab(tab).unwrap().ws.status(), WsStatus::Closing);
+    })
+    .await;
+    assert!(matches!(s.log().last(), Some(LogKind::Closed(c)) if !c.by_server));
+    assert!(s.response().unwrap().contains(r#"{"n":3}"#));
+
+    // Cancelled, and broken off.
+    s.stream("/sse/forever", 4, |ws, tab| ws.cancel_run(tab))
+        .await;
+    assert!(matches!(s.log().last(), Some(LogKind::Closed(_))));
+    assert!(s.response().is_err());
+    s.stream("/sse/cut", 99, |_, _| ()).await;
+    assert!(matches!(s.log().last(), Some(LogKind::Failed(_))));
+    assert!(s.response().is_err());
+
+    // An ordinary response has nothing to do with it.
+    let before = s.log().len();
+    s.stream("/status/200", 99, |_, _| ()).await;
+    assert_eq!(s.log().len(), before);
+    assert_eq!(s.ws.tab(s.tab).unwrap().ws.streamed(), None);
+}
+
+/// Sending again lets go of the stream that is open.
+#[tokio::test(flavor = "multi_thread")]
+async fn sending_again_replaces_an_event_stream() {
+    let mut s = setup("").await;
+    let url = format!("{}/sse/forever", s.server.base_url);
+    s.ws.set_draft_url(s.tab, url);
+    s.edit(|r| r.method = Method::Get);
+    let first = s.ws.start_run(s.tab, &Handle::current()).unwrap();
+    let (id, mut events) = s.ws.stream_take_events(s.tab).unwrap();
+    let opened = events.recv().await.unwrap();
+    assert!(s.ws.stream_event(s.tab, id, opened));
+    let second = s.ws.start_run(s.tab, &Handle::current()).unwrap();
+    assert_eq!(s.status(), WsStatus::Closed);
+    assert_eq!(s.log().len(), 2);
+    if let Some(event) = events.recv().await {
+        assert!(!s.ws.stream_event(s.tab, id, event));
+    }
+    drop(events);
+    let done = first.join.await.unwrap();
+    let effect = s.ws.finish_run(s.tab, first.run_id, None, done);
+    assert_eq!(effect, FinishEffect::Stale);
+    assert_eq!(s.log().len(), 2);
+    s.ws.cancel_run(s.tab);
+    second.join.await.unwrap();
+}

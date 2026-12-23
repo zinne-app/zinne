@@ -87,6 +87,7 @@ mod mac {
             ("headers_auth_types", headers_auth_types),
             ("websocket", websocket),
             ("graphql_subscription", graphql_subscription),
+            ("response_body_events", response_body_events),
             ("response_body_selection", response_body_selection),
             ("response_body_wrap", response_body_wrap),
             ("empty_state_actions", empty_state_actions),
@@ -312,6 +313,7 @@ mod mac {
         use axum::response::IntoResponse as _;
         axum::Router::new()
             .merge(zinne_testserver::websocket_routes())
+            .merge(zinne_testserver::event_stream_routes())
             .fallback(|uri: axum::http::Uri| async move {
                 let path = uri.path_and_query().map_or("/", |p| p.as_str()).to_string();
                 let json = (axum::http::header::CONTENT_TYPE, "application/json");
@@ -1375,6 +1377,35 @@ mod mac {
             click(&mut s, ("ws-row", 4usize));
             rest(&mut s);
             shot(&mut s, &format!("subscription-done-{name}"), None);
+        }
+    }
+
+    /// An event stream while it runs, and after, with an event open.
+    fn response_body_events() {
+        for (name, choice, appearance) in THEMES {
+            let mut s = open((choice, appearance), |_| {});
+            let t = open_request(&mut s, "auth/login.toml");
+            let model = s.model.clone();
+            s.cx.update(|cx| {
+                model.update(cx, |m, cx| {
+                    m.ws.update_draft(t, |r| {
+                        r.url = "{{baseUrl}}/sse/quiet".into();
+                    });
+                    m.send(t, cx);
+                })
+            });
+            wait_until(&mut s, "events", |s| {
+                s.cx.update(|cx| model.read(cx).ws.tab(t).unwrap().ws.log.messages() == 8)
+            });
+            rest(&mut s);
+            shot(&mut s, &format!("events-live-{name}"), None);
+            s.cx.update(|cx| model.update(cx, |m, cx| m.disconnect(t, cx)));
+            wait_until(&mut s, "end", |s| {
+                s.cx.update(|cx| matches!(model.read(cx).ws.tab(t).unwrap().run, RunState::Done(_)))
+            });
+            click(&mut s, ("ws-row", 2usize));
+            rest(&mut s);
+            shot(&mut s, &format!("events-done-{name}"), None);
         }
     }
 

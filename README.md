@@ -214,7 +214,7 @@ query = "subscription { orderAdded { id } }"
 connection = '{"authorization": "Bearer {{token}}"}'   # optional
 ```
 
-A collection run and `zinne-cli` only check that the connection opens. *Copy as cURL* gives the plain HTTP request, as cURL can't subscribe. Subscriptions over server-sent events or multipart responses aren't supported: with an `Accept: text/event-stream` header the request is sent over HTTP, but its results show only once the server ends the response.
+A collection run and `zinne-cli` only check that the connection opens. *Copy as cURL* gives the plain HTTP request, as cURL can't subscribe. For a server that offers subscriptions over server-sent events instead (`graphql-sse`'s "distinct connections" mode), add an `Accept: text/event-stream` header: the operation then goes out as an ordinary `POST`, and its results show as [events](#server-sent-events). Subscriptions over multipart responses aren't supported.
 
 ## WebSocket
 
@@ -237,6 +237,16 @@ Once connected, **Send** next to the message, or the Send shortcut, sends the se
 **Disconnect** or closing the tab closes the connection. Zinne doesn't reconnect by itself. In a collection run and in `zinne-cli`, a WebSocket request connects, runs its scripts, asserts and captures against the handshake (`res.status` is 101), and closes without sending its messages.
 
 Not supported: Socket.IO, message compression, plain `ws://` through an HTTP proxy that doesn't pass upgrades on (`wss://` goes through any proxy), and scripts or asserts on messages. A message over 64 MB ends the connection. *Copy as cURL* copies the handshake only.
+
+## Server-sent events
+
+When a successful response has the type `text/event-stream`, its events show in the response pane's **Messages** tab as they arrive, with the type each one names. There is nothing to set up, though some servers only stream when asked with an `Accept: text/event-stream` header or a field in the body. Click an event to see its data in full, formatted when it is JSON, and its id.
+
+The request runs until the server ends the stream or you press **Disconnect** (or Escape), and keeps no time limit once the stream has opened: the timeout covers the wait for that. Then the response is complete, whoever ended it: scripts, asserts and captures run once, over the whole body, and History keeps it like any other. If the connection breaks off, the request fails, and the events that arrived stay in **Messages**. The body keeps the first 50 MB of a stream; **Messages** keeps the newest 10,000 entries, up to 50 MB.
+
+A collection run and `zinne-cli` don't follow a stream. They read it to its end, within the request's timeout, so one that never ends fails with a timeout.
+
+Zinne doesn't reconnect by itself: `retry` is ignored, and to resume, set a `Last-Event-ID` header yourself. As the standard has it, an event the stream ends in the middle of isn't shown, but its text is in the body.
 
 ## Path params
 

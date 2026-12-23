@@ -1,5 +1,5 @@
-//! The Messages tab of a WebSocket request: what went over the connection as
-//! a filtered virtual list, newest last, and the selected message in full.
+//! The Messages tab of a WebSocket or an event stream: what went over it as a
+//! filtered virtual list, newest last, and the selected message in full.
 
 use std::collections::VecDeque;
 use std::ops::Range;
@@ -37,6 +37,11 @@ fn entry_text(entry: &LogEntry) -> String {
             WsPayload::Text(text) => text.clone(),
             WsPayload::Binary(bytes) => format!("Binary, {}", format_size(bytes.len())),
         },
+        LogKind::Event {
+            data: WsPayload::Text(text),
+            ..
+        } => text.clone(),
+        LogKind::Event { name, .. } => name.clone(),
         LogKind::Completed => "Completed by the server".into(),
         LogKind::Closed(close) => close_text(close),
         LogKind::Failed(error) => format!("Connection failed: {error}"),
@@ -67,6 +72,14 @@ fn one_line(entry: &LogEntry) -> String {
     }
 }
 
+/// The type a server-sent event names.
+fn event_name(entry: &LogEntry) -> Option<&str> {
+    match &entry.kind {
+        LogKind::Event { name, .. } if !name.is_empty() => Some(name),
+        _ => None,
+    }
+}
+
 /// What a row reads as, e.g. `Sent 12:01:02: hello`.
 fn row_label(entry: &LogEntry) -> String {
     let at = format_time(entry.at);
@@ -77,6 +90,10 @@ fn row_label(entry: &LogEntry) -> String {
         }
         LogKind::Sent { .. } => format!("Sent {at}: {text}"),
         LogKind::Received(_) => format!("Received {at}: {text}"),
+        LogKind::Event { name, .. } if !name.is_empty() => {
+            format!("Received {at}: {name}: {text}")
+        }
+        LogKind::Event { .. } => format!("Received {at}: {text}"),
         _ => format!("{at}: {text}"),
     }
 }
@@ -189,7 +206,11 @@ impl MessagesView {
         let before = self.rows.len();
         self.rows.extend(
             log.since(self.seen)
-                .filter(|e| query.is_empty() || entry_text(e).to_lowercase().contains(&query))
+                .filter(|e| {
+                    query.is_empty()
+                        || entry_text(e).to_lowercase().contains(&query)
+                        || event_name(e).is_some_and(|n| n.to_lowercase().contains(&query))
+                })
                 .cloned(),
         );
         self.seen = log.next_id();
@@ -242,7 +263,7 @@ impl MessagesView {
                         let color = if unresolved.is_empty() { fg } else { warning };
                         ("↑", sent, color)
                     }
-                    LogKind::Received(_) => ("↓", received, fg),
+                    LogKind::Received(_) | LogKind::Event { .. } => ("↓", received, fg),
                     LogKind::Failed(_) | LogKind::Refused(_) => ("×", danger, danger),
                     LogKind::Connected | LogKind::Completed | LogKind::Closed(_) => {
                         ("·", muted, muted)
@@ -273,6 +294,14 @@ impl MessagesView {
                             .text_color(muted)
                             .child(format_time(entry.at)),
                     )
+                    .children(event_name(&entry).map(|name| {
+                        div()
+                            .flex_none()
+                            .max_w(px(160.))
+                            .truncate()
+                            .text_color(sent)
+                            .child(name.to_string())
+                    }))
                     .child(
                         div()
                             .flex_1()
@@ -299,10 +328,19 @@ impl MessagesView {
         let (muted, border, warning) = (theme.muted_foreground, theme.border, theme.warning);
         let (what, unresolved) = match &entry.kind {
             LogKind::Sent { unresolved, .. } => ("Sent", unresolved.join(", ")),
-            LogKind::Received(_) => ("Received", String::new()),
+            LogKind::Received(_) | LogKind::Event { .. } => ("Received", String::new()),
             _ => ("Connection", String::new()),
         };
-        let title = SharedString::from(format!("{what} at {}", format_time(entry.at)));
+        let mut title = format!("{what} at {}", format_time(entry.at));
+        if let LogKind::Event { name, id, .. } = &entry.kind {
+            if !name.is_empty() {
+                title.push_str(&format!(" · {name}"));
+            }
+            if let Some(id) = id {
+                title.push_str(&format!(" · id {id}"));
+            }
+        }
+        let title = SharedString::from(title);
         v_flex()
             .id("ws-detail")
             .flex_1()
@@ -322,6 +360,8 @@ impl MessagesView {
                             .aria_label(title.clone())
                             .test_support()
                             .flex_1()
+                            .min_w_0()
+                            .truncate()
                             .child(title),
                     )
                     .when(!unresolved.is_empty(), |el| {

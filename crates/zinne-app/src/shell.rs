@@ -1093,7 +1093,12 @@ impl Shell {
             .is_some_and(|t| matches!(t.run, RunState::Running { .. }))
         {
             self.model.update(cx, |m, cx| {
-                m.ws.cancel_run(tab);
+                // An open event stream keeps what arrived.
+                if m.ws.tab(tab).is_some_and(|t| t.ws.is_connected()) {
+                    m.ws.ws_disconnect(tab);
+                } else {
+                    m.ws.cancel_run(tab);
+                }
                 cx.notify();
             });
         } else {

@@ -1,15 +1,19 @@
-//! A tab's WebSocket: the open connection, the messages that went over it,
-//! and sending the draft's messages.
+//! A tab's live connection: its WebSocket or event stream, the messages that
+//! went over it, and sending the draft's messages.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::SystemTime;
 
 use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
 use zinne_core::model::{Message, MessageKind, Method, Request};
 use zinne_core::vars::VarContext;
-use zinne_http::{WsClose, WsCommand, WsEvent, WsPayload, close_code_name};
-use zinne_runner::{MessageError, OpenSocket, RunResult, message_payload, subscribes};
+use zinne_http::{
+    HttpError, HttpResponse, Live, LiveEvent, WsClose, WsCommand, WsEvent, WsPayload,
+    close_code_name,
+};
+use zinne_runner::{MessageError, OpenSocket, RunError, RunResult, message_payload, subscribes};
 
 pub use zinne_runner::is_ws_url;
 
@@ -63,7 +67,14 @@ pub enum LogKind {
         unresolved: Vec<String>,
     },
     Received(WsPayload),
-    /// The server ended the GraphQL operation.
+    /// A server-sent event, its data always text.
+    Event {
+        /// Empty unless the event names its type.
+        name: String,
+        id: Option<String>,
+        data: WsPayload,
+    },
+    /// The server ended the GraphQL operation or the event stream.
     Completed,
     Closed(WsClose),
     Failed(String),
@@ -81,7 +92,9 @@ impl LogEntry {
     /// The message, for an entry that is one.
     pub fn payload(&self) -> Option<&WsPayload> {
         match &self.kind {
-            LogKind::Sent { payload, .. } | LogKind::Received(payload) => Some(payload),
+            LogKind::Sent { payload, .. }
+            | LogKind::Received(payload)
+            | LogKind::Event { data: payload, .. } => Some(payload),
             _ => None,
         }
     }
@@ -177,6 +190,34 @@ struct Conn {
     subscription: bool,
 }
 
+/// The event stream a run may turn out to be.
+#[derive(Debug)]
+struct Stream {
+    run_id: u64,
+    stop: CancellationToken,
+    /// Taken by whoever pumps them into the workspace.
+    events: Option<mpsc::Receiver<LiveEvent>>,
+    phase: StreamPhase,
+}
+
+#[derive(Debug)]
+enum StreamPhase {
+    /// No response yet, or it is an ordinary one.
+    Unknown,
+    Open {
+        since: SystemTime,
+        head: Box<HttpResponse>,
+        closing: bool,
+    },
+    Ended,
+}
+
+const NOT_BY_SERVER: WsClose = WsClose {
+    code: None,
+    reason: String::new(),
+    by_server: false,
+};
+
 /// Where a tab's connection stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WsStatus {
@@ -188,10 +229,13 @@ pub enum WsStatus {
     Closing,
 }
 
-/// A tab's WebSocket. Dropping it closes the connection.
+/// A tab's connection. Dropping it closes a WebSocket; an event stream ends
+/// with its run.
 #[derive(Debug, Default)]
 pub struct WsState {
     conn: Option<Conn>,
+    /// Of the tab's latest run.
+    stream: Option<Stream>,
     pub log: MessageLog,
     /// The index of the draft message the editor shows and Send sends.
     pub selected: usize,
@@ -199,16 +243,71 @@ pub struct WsState {
 
 impl WsState {
     pub fn status(&self) -> WsStatus {
-        match &self.conn {
-            None => WsStatus::Closed,
-            Some(c) if c.closing => WsStatus::Closing,
-            Some(c) => WsStatus::Open { since: c.since },
+        let (since, closing) = match (&self.conn, self.stream.as_ref().map(|s| &s.phase)) {
+            (Some(c), _) => (c.since, c.closing),
+            (None, Some(StreamPhase::Open { since, closing, .. })) => (*since, *closing),
+            _ => return WsStatus::Closed,
+        };
+        if closing {
+            WsStatus::Closing
+        } else {
+            WsStatus::Open { since }
         }
     }
 
     /// Whether there is a connection, closing or not.
     pub fn is_connected(&self) -> bool {
-        self.conn.is_some()
+        self.status() != WsStatus::Closed
+    }
+
+    /// The tab's latest run, when it opened an event stream.
+    pub fn streamed(&self) -> Option<u64> {
+        let stream = self.stream.as_ref()?;
+        (!matches!(stream.phase, StreamPhase::Unknown)).then_some(stream.run_id)
+    }
+
+    /// The status and headers of the event stream open now.
+    pub fn stream_head(&self) -> Option<&HttpResponse> {
+        match &self.stream.as_ref()?.phase {
+            StreamPhase::Open { head, .. } => Some(head),
+            _ => None,
+        }
+    }
+
+    /// Watch run `run_id` for an event stream.
+    pub(crate) fn watch(&mut self, run_id: u64) -> Live {
+        let (events, rx) = mpsc::channel(EVENT_BUFFER);
+        let stop = CancellationToken::new();
+        self.stream = Some(Stream {
+            run_id,
+            stop: stop.clone(),
+            events: Some(rx),
+            phase: StreamPhase::Unknown,
+        });
+        Live { events, stop }
+    }
+
+    /// Run `run_id` is over; if its stream is still open here, log how that
+    /// ended.
+    pub(crate) fn stream_landed(
+        &mut self,
+        run_id: u64,
+        result: &RunResult,
+        mask: &SentMask,
+        at: SystemTime,
+    ) {
+        let Some(stream) = self.stream.as_mut().filter(|s| s.run_id == run_id) else {
+            return;
+        };
+        if matches!(stream.phase, StreamPhase::Open { .. }) {
+            stream.phase = StreamPhase::Ended;
+            let kind = match &result.response {
+                Ok(_) => LogKind::Completed,
+                Err(RunError::Http(HttpError::Cancelled)) => LogKind::Closed(NOT_BY_SERVER),
+                Err(e) => LogKind::Failed(mask.text(&e.to_string())),
+            };
+            self.log.push(kind, at);
+        }
     }
 
     /// Whether there is a connection that messages can be sent over.
@@ -305,6 +404,51 @@ impl Workspace {
         true
     }
 
+    /// The events of the tab's run, once, should it open an event stream: the
+    /// caller feeds them to [`Workspace::stream_event`] with the id given
+    /// here, and lands the run after the last. The run waits for that.
+    pub fn stream_take_events(&mut self, tab: TabId) -> Option<(u64, mpsc::Receiver<LiveEvent>)> {
+        let stream = self.tab_mut(tab)?.ws.stream.as_mut()?;
+        Some((stream.run_id, stream.events.take()?))
+    }
+
+    /// Log an event of run `run_id`. `false` when the tab is gone or has
+    /// moved on to another run.
+    pub fn stream_event(&mut self, tab: TabId, run_id: u64, event: LiveEvent) -> bool {
+        let Some(ws) = self.tab_mut(tab).map(|t| &mut t.ws) else {
+            return false;
+        };
+        let Some(stream) = ws.stream.as_mut().filter(|s| s.run_id == run_id) else {
+            return false;
+        };
+        let at = SystemTime::now();
+        let kind = match event {
+            LiveEvent::Opened(head) => {
+                stream.phase = StreamPhase::Open {
+                    since: at,
+                    head,
+                    closing: false,
+                };
+                LogKind::Connected
+            }
+            LiveEvent::Event(e) => LogKind::Event {
+                name: e.event,
+                id: e.id,
+                data: WsPayload::Text(e.data),
+            },
+            LiveEvent::Ended { by_server } => {
+                stream.phase = StreamPhase::Ended;
+                if by_server {
+                    LogKind::Completed
+                } else {
+                    LogKind::Closed(NOT_BY_SERVER)
+                }
+            }
+        };
+        ws.log.push(kind, at);
+        true
+    }
+
     /// Send the draft's selected message, its variables filled in from the
     /// environment active now.
     pub fn ws_send(&mut self, tab: TabId) -> Result<(), SendError> {
@@ -361,25 +505,32 @@ impl Workspace {
     }
 
     /// Say goodbye to the server; the connection is gone once it answers, or
-    /// after a moment.
+    /// after a moment. An event stream just ends, and its run goes on with
+    /// what arrived.
     pub fn ws_disconnect(&mut self, tab: TabId) {
-        if let Some(conn) = self.tab_mut(tab).and_then(|t| t.ws.conn.as_mut()) {
+        let Some(ws) = self.tab_mut(tab).map(|t| &mut t.ws) else {
+            return;
+        };
+        if let Some(conn) = &mut ws.conn {
             conn.closing = true;
             let _ = conn.commands.send(WsCommand::Close);
+        } else if let Some(stream) = &mut ws.stream
+            && let StreamPhase::Open { closing, .. } = &mut stream.phase
+        {
+            *closing = true;
+            stream.stop.cancel();
         }
     }
 
     /// Let go of the tab's connection, which closes it.
     pub(crate) fn ws_drop(&mut self, tab: TabId) {
         if let Some(t) = self.tab_mut(tab)
-            && t.ws.conn.take().is_some()
+            && t.ws.is_connected()
         {
-            let close = WsClose {
-                code: None,
-                reason: String::new(),
-                by_server: false,
-            };
-            t.ws.log.push(LogKind::Closed(close), SystemTime::now());
+            t.ws.conn = None;
+            t.ws.stream = None;
+            t.ws.log
+                .push(LogKind::Closed(NOT_BY_SERVER), SystemTime::now());
         }
     }
 }

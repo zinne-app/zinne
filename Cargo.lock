@@ -10068,6 +10068,7 @@ dependencies = [
  "axum-server",
  "base64 0.23.1",
  "flate2",
+ "futures-util",
  "md-5 0.11.0",
  "percent-encoding",
  "rcgen",

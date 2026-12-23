@@ -65,7 +65,7 @@ enum DockMode {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DockTab {
-    /// What went over a WebSocket.
+    /// What went over a WebSocket or an event stream.
     Messages,
     Body,
     Headers,
@@ -95,8 +95,12 @@ impl DockTab {
         DockTab::History,
     ];
 
-    /// The tabs of one the server refused, whose answer may have a body.
-    pub const REFUSED: [DockTab; 7] = [
+    /// The tabs of an event stream while it is open.
+    pub const STREAMING: [DockTab; 3] = [DockTab::Messages, DockTab::Headers, DockTab::History];
+
+    /// The tabs of an event stream that ended, and of a WebSocket request the
+    /// server refused, whose answer may have a body.
+    pub const WITH_BODY: [DockTab; 7] = [
         DockTab::Messages,
         DockTab::Body,
         DockTab::Headers,
@@ -257,6 +261,8 @@ pub struct ResponseDock {
     /// sign-in, as of the token cache's `generation`.
     signing_in: Option<TabId>,
     generation: u64,
+    /// The latest run whose event stream this dock turned to.
+    stream: u64,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -316,6 +322,7 @@ impl ResponseDock {
             ticker: None,
             signing_in: None,
             generation: 0,
+            stream: 0,
             _subscriptions: subscriptions,
         };
         if mode == DockMode::Docked {
@@ -356,19 +363,25 @@ impl ResponseDock {
         // A saved or older send shows as any response: its messages aren't
         // kept.
         let ws = &self.model.read(cx).ws;
-        let websocket = self
-            .followed_tab(cx)
-            .and_then(|t| ws.tab(t))
-            .is_some_and(|t| {
-                let used = stays_open(&t.draft) || t.ws.is_connected();
-                used && t.history_entry.is_none()
-            });
+        let tab = self.followed_tab(cx).and_then(|t| ws.tab(t));
+        let tab = tab.filter(|t| t.history_entry.is_none());
+        if let Some(t) = tab
+            && t.ws.streamed().is_some()
+            && self.viewing.is_none()
+        {
+            return if t.ws.is_connected() {
+                &DockTab::STREAMING
+            } else {
+                &DockTab::WITH_BODY
+            };
+        }
+        let websocket = tab.is_some_and(|t| stays_open(&t.draft) || t.ws.is_connected());
         if !websocket || self.viewing.is_some() {
             return &DockTab::ALL;
         }
         let answer = self.shown.as_ref().map(|s| &s.result.response);
         match answer {
-            Some(Ok(r)) if r.status != 101 => &DockTab::REFUSED,
+            Some(Ok(r)) if r.status != 101 => &DockTab::WITH_BODY,
             _ => &DockTab::WEBSOCKET,
         }
     }
@@ -548,6 +561,15 @@ impl ResponseDock {
             .and_then(|t| ws.tab(t))
             .filter(|t| t.runner.is_none());
         let active_id = active.map(|t| t.id);
+        // Its events are what to look at first, instead of a body.
+        if let Some(run) = active.and_then(|t| t.ws.streamed())
+            && run > self.stream
+        {
+            self.stream = run;
+            if self.active == DockTab::Body {
+                self.active = DockTab::Messages;
+            }
+        }
         let running = active.is_some_and(|t| matches!(t.run, RunState::Running { .. }));
         let done = active.and_then(|t| match &t.run {
             RunState::Done(result) => Some((t.id, Arc::clone(result), Arc::clone(&t.sent_mask))),
@@ -671,6 +693,23 @@ impl ResponseDock {
     fn render_status(&self, tab: Option<TabId>, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let row = h_flex().gap_2().px_2().py_1().text_sm();
+        let ws = &self.model.read(cx).ws;
+        if let Some(head) = tab.and_then(|t| ws.tab(t)?.ws.stream_head())
+            && let Some(state) = self.socket_text(tab, cx)
+        {
+            let status = format!("{} {}", head.status, head.reason);
+            return row
+                .child(
+                    h_flex()
+                        .id("response-status")
+                        .aria_label(SharedString::from(format!("{status} · {state}")))
+                        .test_support()
+                        .gap_2()
+                        .child(status_badge(head.status, status, cx))
+                        .child(div().text_color(theme.muted_foreground).child(state)),
+                )
+                .into_any_element();
+        }
         if let Some((_, start)) = tab.and_then(|t| self.starts.get(&t)) {
             let text = if tab.is_some() && tab == self.signing_in {
                 WAITING_FOR_SIGN_IN.to_string()
@@ -802,8 +841,18 @@ impl ResponseDock {
                 .into_any_element()
         };
         let Some(shown) = &self.shown else {
-            // Running or never sent: only the Console has something to show.
+            let ws = &self.model.read(cx).ws;
+            let tab = self.followed_tab(cx).and_then(|t| ws.tab(t));
+            // Running or never sent: only the Console has something to show,
+            // and an open event stream its headers.
             return match active {
+                DockTab::Headers if let Some(head) = tab.and_then(|t| t.ws.stream_head()) => div()
+                    .id("dock-content")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .p_2()
+                    .child(headers::render(&head.headers, cx))
+                    .into_any_element(),
                 DockTab::Console => console(),
                 DockTab::History if self.mode == DockMode::Docked => self.history.render(cx),
                 _ => div().into_any_element(),

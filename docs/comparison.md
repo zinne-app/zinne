@@ -23,10 +23,11 @@ Legend: ✅ supported · ⚠️ partial · ❌ not supported
 |---|---|---|---|
 | HTTP/REST (all methods and custom ones) | ✅ | ✅ | ✅ |
 | Path params (`:id`) | ✅ | ✅ | ✅ |
-| GraphQL | ⚠️ Query, variables, operation name, schema introspection or file, schema browser, autocomplete, hover docs, inline errors and subscriptions over WebSocket; not over SSE or multipart | ✅ | ✅ |
+| GraphQL | ⚠️ Query, variables, operation name, schema introspection or file, schema browser, autocomplete, hover docs, inline errors and subscriptions over WebSocket or SSE; not over multipart | ✅ | ✅ |
 | WebSocket / Socket.IO | ⚠️ WebSocket with saved messages; no Socket.IO, or scripts on messages | ✅ | ⚠️ WebSocket in newer versions |
 | gRPC | ❌ | ✅ | ✅ |
-| MQTT / SSE / SOAP-specific | ❌ | ✅ | ⚠️ |
+| Server-sent events | ✅ Shown live, with scripts and asserts on the whole stream | ✅ | ⚠️ |
+| MQTT / SOAP-specific | ❌ | ✅ | ⚠️ |
 | Bodies: JSON, text, XML, form-urlencoded, multipart, file | ✅ | ✅ | ✅ |
 
 ## Auth and network
@@ -106,4 +107,4 @@ Legend: ✅ supported · ⚠️ partial · ❌ not supported
 
 ## Done from the earlier list
 
-The headless CLI (`zinne-cli`), OAuth 2.0 (client credentials, authorization code and password grants), Digest and AWS SigV4 auth, response preview, the JSON filter, the GraphQL body type with autocomplete and validation, WebSocket, and GraphQL subscriptions are done.
+The headless CLI (`zinne-cli`), OAuth 2.0 (client credentials, authorization code and password grants), Digest and AWS SigV4 auth, response preview, the JSON filter, the GraphQL body type with autocomplete and validation, WebSocket, GraphQL subscriptions, and server-sent events are done.

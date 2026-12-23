@@ -10,6 +10,7 @@ use std::time::Duration;
 use gpui_kit::{
     AnyWeakEntity, AppContext as _, AsyncApp, Context, EventEmitter, Global, Task, WeakEntity,
 };
+use tokio::sync::mpsc;
 use zinne_core::collection::{Collection, Folder, LoadError, Node, RelPath};
 use zinne_history::Owner;
 use zinne_openapi::{ApplySummary, Choices, SyncPlan};
@@ -256,6 +257,31 @@ pub fn load_settings(path: Option<PathBuf>) -> StartupSettings {
                 "Settings file is invalid: {e}; changes won't be saved"
             )),
         },
+    }
+}
+
+/// Bring `events` into the model as they arrive, until they end or `take`
+/// has no use for them any more.
+async fn pump<E: 'static>(
+    this: &WeakEntity<WorkspaceModel>,
+    cx: &mut AsyncApp,
+    mut events: mpsc::Receiver<E>,
+    take: impl Fn(&mut WorkspaceModel, E) -> bool,
+) {
+    let mut batch = Vec::new();
+    while events.recv_many(&mut batch, EVENT_BATCH).await > 0 {
+        let busy = batch.len() > BUSY_BATCH;
+        let kept = this.update(cx, |m, cx| {
+            let kept = batch.drain(..).all(|e| take(m, e));
+            cx.notify();
+            kept
+        });
+        if !matches!(kept, Ok(true)) {
+            return;
+        }
+        if busy {
+            cx.background_executor().timer(BUSY_PAUSE).await;
+        }
     }
 }
 
@@ -866,7 +892,7 @@ impl WorkspaceModel {
         .detach();
     }
 
-    /// Close the tab's WebSocket.
+    /// Close the tab's WebSocket or event stream.
     pub fn disconnect(&mut self, tab: TabId, cx: &mut Context<Self>) {
         self.ws.ws_disconnect(tab);
         cx.notify();
@@ -893,33 +919,18 @@ impl WorkspaceModel {
     /// Bring what arrives over the WebSocket the tab just opened, if it did,
     /// into its log, until the connection ends or is let go.
     fn pump_socket(&mut self, tab: TabId, cx: &mut Context<Self>) {
-        let Some((conn, mut events)) = self.ws.ws_take_events(tab) else {
+        let Some((conn, events)) = self.ws.ws_take_events(tab) else {
             return;
         };
         cx.spawn(async move |this, cx| {
-            let mut batch = Vec::new();
-            while events.recv_many(&mut batch, EVENT_BATCH).await > 0 {
-                let busy = batch.len() > BUSY_BATCH;
-                let kept = this.update(cx, |m, cx| {
-                    let kept = batch.drain(..).all(|e| m.ws.ws_event(tab, conn, e));
-                    cx.notify();
-                    kept
-                });
-                if !matches!(kept, Ok(true)) {
-                    return;
-                }
-                if busy {
-                    cx.background_executor().timer(BUSY_PAUSE).await;
-                }
-            }
+            pump(&this, cx, events, |m, e| m.ws.ws_event(tab, conn, e)).await;
         })
         .detach();
     }
 
     /// Send the tab's draft on the [`RunnerGlobal`] runtime; with an open
-    /// WebSocket, its selected message instead. An open subscription starts
-    /// over. The result
-    /// lands in the tab on the UI thread; captured values are then written to
+    /// WebSocket, its selected message instead. An open subscription or event
+    /// stream starts over. The result lands in the tab on the UI thread; captured values are then written to
     /// `.local/state.toml` off it. A missing runtime or a run whose task dies
     /// emits [`ModelEvent::RunFailed`], a failed write
     /// [`ModelEvent::RuntimeSaveFailed`], and the first failed history write
@@ -945,8 +956,12 @@ impl WorkspaceModel {
         else {
             return;
         };
+        let stream = self.ws.stream_take_events(tab);
         cx.notify();
         cx.spawn(async move |this, cx| {
+            if let Some((run, events)) = stream {
+                pump(&this, cx, events, |m, e| m.ws.stream_event(tab, run, e)).await;
+            }
             let joined = join.await;
             this.update(cx, |m, cx| {
                 cx.notify();

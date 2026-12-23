@@ -12,7 +12,9 @@ use zinne_core::inherit::{inherited_scripts, resolve_effective};
 use zinne_core::model::{Auth, Method, Request, Scripts};
 use zinne_core::runtime::{RuntimeOp, RuntimeScope, RuntimeVars};
 use zinne_core::vars::VarContext;
-use zinne_http::{AuthSent, HttpEngine, HttpError, HttpResponse, HttpSettings, PreparedRequest};
+use zinne_http::{
+    AuthSent, HttpEngine, HttpError, HttpResponse, HttpSettings, Live, PreparedRequest,
+};
 use zinne_script::{
     CancelCheck, FailureKind, Iteration, Limits, NextRequest, Phase, PhaseInput, PhaseOutput,
     Script, ScriptFailure, ScriptReport, ScriptResponse, TestOutcome, VarOp, VarTarget, Vars,
@@ -272,19 +274,30 @@ pub async fn run(
     run_phases(input, runtime, engine, defaults, cancel, true, None).await
 }
 
-/// As [`run`], for a request that may open a WebSocket: the open connection
-/// is left in `socket`, and a response that refuses to open one is a
-/// response like any other. The other ways of running close the connection
+/// Where a run someone watches puts what outlasts an ordinary response.
+pub struct Interactive<'a> {
+    /// Gets the WebSocket the request opened.
+    pub socket: &'a mut Option<OpenSocket>,
+    /// Told of server-sent events as they arrive.
+    pub live: &'a Live,
+}
+
+/// As [`run`], for a request that may open a WebSocket or an event stream.
+/// The open WebSocket is left to the caller, and a response that refuses to
+/// open one is a response like any other; the other ways of running close it
 /// as soon as it opened, and take a refusal as a [`RunError::NoWebSocket`].
-pub async fn run_keeping_socket(
+/// An event stream runs until it ends or is stopped, without a time limit;
+/// then the post scripts, asserts and captures see all of it. The other ways
+/// of running read it as any body, in the time a request has.
+pub async fn run_interactive(
     input: RunInput<'_>,
     runtime: &RuntimeVars,
     engine: &HttpEngine,
     defaults: &HttpSettings,
     cancel: CancellationToken,
-    socket: &mut Option<OpenSocket>,
+    to: Interactive<'_>,
 ) -> RunResult {
-    run_phases(input, runtime, engine, defaults, cancel, true, Some(socket)).await
+    run_phases(input, runtime, engine, defaults, cancel, true, Some(to)).await
 }
 
 /// As [`run`], but no post-response script runs, inherited ones included:
@@ -306,8 +319,9 @@ async fn run_phases(
     defaults: &HttpSettings,
     cancel: CancellationToken,
     with_post: bool,
-    keep: Option<&mut Option<OpenSocket>>,
+    to: Option<Interactive<'_>>,
 ) -> RunResult {
+    let (keep, live) = to.map(|t| (t.socket, t.live)).unzip();
     let c = input.collection;
     let env = input.env;
     let mut eff = resolve_effective(c, input.location, input.request);
@@ -453,7 +467,7 @@ async fn run_phases(
             .map(|w| (w.response, w.auth, w.headers, w.socket))
     } else {
         engine
-            .send_with_auth(request, prepared.auth, cancel.clone())
+            .send_live(request, prepared.auth, cancel.clone(), live)
             .await
             .map(|s| (s.response, s.auth, Vec::new(), None))
     };

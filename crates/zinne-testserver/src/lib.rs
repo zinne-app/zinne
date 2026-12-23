@@ -2,8 +2,10 @@
 
 mod digest;
 mod oauth;
+mod sse;
 mod ws;
 
+pub use sse::routes as event_stream_routes;
 pub use ws::routes as websocket_routes;
 
 use std::collections::HashMap;
@@ -50,7 +52,8 @@ pub fn router() -> Router {
         .route("/digest", any(digest::digest))
         .route("/gzip", get(gzip))
         .merge(ws::routes())
-        .route("/graphql", post(graphql).get(ws::graphql))
+        .merge(sse::routes())
+        .route("/graphql", post(sse::graphql).get(ws::graphql))
         .layer(axum::middleware::from_fn(handle_time))
 }
 
@@ -90,7 +93,7 @@ pub fn introspection_response(note: &str) -> Value {
 
 /// Answers an introspection query with a small schema, noting the request's
 /// `Authorization`; one without that header is refused.
-async fn graphql(
+pub(crate) async fn graphql(
     headers: axum::http::HeaderMap,
     axum::Json(body): axum::Json<Value>,
 ) -> axum::Json<Value> {

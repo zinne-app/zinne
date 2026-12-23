@@ -537,14 +537,15 @@ impl Render for UrlBar {
             _ => "Send",
         };
         let status = tab.and_then(|t| ws.tab(t)).map(|t| t.ws.status());
-        let connected = !running && !matches!(status, None | Some(WsStatus::Closed));
+        // Also while an event stream runs.
+        let connected = !matches!(status, None | Some(WsStatus::Closed));
         let has_chips = !self.chips.is_empty() || !self.path_chip_views(cx).is_empty();
         let model = self.model.clone();
         let paste_model = self.model.clone();
         let url = Input::new(&self.url).on_paste(move |item, window, cx| {
             tab.is_some_and(|tab| paste_into_tab(&paste_model, tab, item, window, cx))
         });
-        let action = if running {
+        let action = if running && !connected {
             div().id("cancel").test_support().child(
                 Button::new("cancel-button")
                     .label("Cancel")

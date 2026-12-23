@@ -605,3 +605,29 @@ async fn subscriptions_open_a_websocket() {
     let e = r.response.unwrap_err().to_string();
     assert!(e.contains("connection params"), "{e}");
 }
+
+/// Where nobody watches, an event stream is a body like any other, within
+/// the request's time.
+#[tokio::test]
+async fn event_streams_in_an_unattended_run() {
+    let s = zinne_testserver::spawn().await;
+    let (_d, c) = make_collection(
+        &s.base_url,
+        &[
+            ("three.toml", "name = \"T\"\nurl = \"{{baseUrl}}/sse/3\"\n"),
+            (
+                "forever.toml",
+                "name = \"F\"\nurl = \"{{baseUrl}}/sse/forever\"\n\n[settings]\ntimeout_ms = 300\n",
+            ),
+        ],
+    );
+    let rt = RuntimeVars::default();
+    let r = run_req(&c, "three.toml", Some("local"), &rt).await;
+    let body = r.response.unwrap().body;
+    assert!(String::from_utf8_lossy(&body).contains("{\"n\":3}"));
+    let r = run_req(&c, "forever.toml", Some("local"), &rt).await;
+    assert_eq!(
+        r.response,
+        Err(RunError::Http(zinne_http::HttpError::Timeout))
+    );
+}
